@@ -1,4 +1,4 @@
-import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag } from '@srivarsank/core';
+import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasLanding } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -10,7 +10,7 @@ export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' |
   | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft'
   | 'display' | 'flexDirection' | 'flexWrap' | 'justifyContent' | 'alignItems' | 'rowGap' | 'columnGap'
   | 'flexGrow' | 'flexShrink' | 'flexBasis'
-  | 'translate' | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
+  | 'translate' | 'position' | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
 
 export interface Layer {
   id: string;
@@ -95,6 +95,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   const restoredFiles = new Set<string>();
   const listeners = new Set<() => void>();
   const canvasDragListeners = new Set<(event: WorkbenchDrag) => void>();
+  const landingQueries = new Map<string, (landings?: CanvasLanding[]) => void>();
   let frame: HTMLIFrameElement | null = null;
   let socket: WebSocket | null = null;
   let remapsWaitingForRender: SelectionRemap[][] = [];
@@ -388,6 +389,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const wasPrimary = snapshot.selection?.instanceId === data.instanceId;
       update({ selectedIds, actionError: null, ...(wasPrimary ? { selection: null, sourceReady: false } : {}) });
       refreshMapping();
+    } else if (data.type === 'glide:workbench-landings-result' && typeof data.requestId === 'string') {
+      landingQueries.get(data.requestId)?.(Array.isArray(data.candidates) ? data.candidates.slice(0, 12) : undefined);
     } else if (data.type === 'glide:workbench-drag') {
       if (['start', 'move', 'end', 'cancel'].includes(data.phase) && typeof data.instanceId === 'string'
           && Number.isInteger(data.pointerId) && Number.isFinite(data.clientX) && Number.isFinite(data.clientY)
@@ -583,7 +586,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     return { id, source, layers: snapshot.layers, revision: layerRevision(ref.file) };
   }
 
-  async function reorderLayer(move: LayerMove, targetId: string, position: LayerDropPosition) {
+  async function reorderLayer(move: LayerMove, targetId: string, position: LayerDropPosition,
+    flow?: { position: boolean; translate: boolean }) {
     if (move.id === targetId) return;
     update({ actionError: null });
     try {
@@ -612,21 +616,26 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       if (sources.some(source => sourceRef(source)?.file !== ref.file || findLayers(move.layers, source, true).length !== 1)) {
         throw new Error('These layers need distinct source elements in the same file.');
       }
+      const selected = snapshot.selection;
+      const restoreFlowHere = () => selected && selected.instanceId === move.id && flow &&
+        (flow.position || flow.translate) ? writeStyles(selected, {
+          ...(flow.position && { position: 'static' }), ...(flow.translate && { translate: 'none' }),
+        }) : undefined;
       let change;
       if (reorder) {
         const originalIndex = peers.indexOf(sourceLayer);
         const destinationIndex = peers.indexOf(anchor);
-        if (destinationIndex - originalIndex === (position === 'before' ? 1 : -1)) return;
+        if (destinationIndex - originalIndex === (position === 'before' ? 1 : -1)) return await restoreFlowHere();
         change = { type: 'reorder-sibling', siblingId: sibling, position };
       } else {
         if (!parent || !authoredParent || !canReparentLayer(sourceLayer.name, parent.name)) {
           throw new Error('Choose an editable container for this layer.');
         }
-        if (inside && parent === from.at(-2) && peers.at(-1) === sourceLayer) return;
+        if (inside && parent === from.at(-2) && peers.at(-1) === sourceLayer) return await restoreFlowHere();
         change = { type: 'reparent', parentId: authoredParent,
           ...(sibling && { siblingId: sibling, position }) };
       }
-      await submit({ type: 'edit', ...ref, expectedDigest, change }, remaps => {
+      await submit({ type: 'edit', ...ref, expectedDigest, change: { ...change, flow } }, remaps => {
         restoreIndex = undefined;
         selectAfterRender = { source: mapping.remap(move.source, remaps), parent: false };
       });
@@ -666,6 +675,23 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     setCanvasDragTarget(instanceId: string | null, scale: number) {
       sendToPreview({ type: 'glide:workbench-drag-target', instanceId, scale });
     },
+    canvasPoint(clientX: number, clientY: number, scale: number) {
+      const rect = frame?.getBoundingClientRect();
+      return rect && { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
+    },
+    canvasLandings(instanceId: string, point: { x: number; y: number }) {
+      return new Promise<CanvasLanding[] | undefined>(resolve => {
+        const requestId = crypto.randomUUID();
+        const timer = setTimeout(() => complete(), 1200);
+        function complete(landings?: CanvasLanding[]) {
+          clearTimeout(timer);
+          landingQueries.delete(requestId);
+          resolve(landings);
+        }
+        landingQueries.set(requestId, complete);
+        sendToPreview({ type: 'glide:workbench-landings', instanceId, requestId, ...point });
+      });
+    },
     cancelCanvasDrag(pointerId: number) {
       sendToPreview({ type: 'glide:workbench-drag-cancel', pointerId });
     },
@@ -688,6 +714,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         transport.disconnected();
         sourceReads.forEach(complete => complete());
         sourcePreviews.forEach(request => request.finish());
+        landingQueries.forEach(complete => complete());
         update({ connection: 'disconnected' });
         finish('Glide disconnected before confirming the save. Reload the editor to check the current source.');
       };
@@ -700,6 +727,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         }
         sourceReads.forEach(complete => complete());
         sourcePreviews.forEach(request => request.finish());
+        landingQueries.forEach(complete => complete());
         finish('The editor closed before the save was confirmed.');
       };
     },

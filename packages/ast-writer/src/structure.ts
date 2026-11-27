@@ -18,6 +18,7 @@ export interface StructuralChange {
   detached?: boolean;
   workspaceId?: string;
   direction?: 'row' | 'column';
+  flow?: { position?: boolean; translate?: boolean };
 }
 
 export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'auto-layout', 'ungroup', 'remove-auto-layout', 'reorder', 'reorder-sibling', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position']);

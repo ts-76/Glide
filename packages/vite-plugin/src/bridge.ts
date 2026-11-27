@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag, canvasLandings) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -1465,6 +1465,14 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
     if (!e.data) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
+    if (e.data.type === 'glide:workbench-landings') {
+      var moving = e.data.instanceId && elementInstances.find(e.data.instanceId);
+      var candidates = moving && !interactionMode
+        ? canvasLandings(window, moving, e.data.x, e.data.y, '__GLIDE_SOURCE_ATTR__', elementInstances.identify)
+        : [];
+      window.parent.postMessage({ type: 'glide:workbench-landings-result', requestId: e.data.requestId, candidates }, e.origin);
+      return;
+    }
     if (e.data.type === 'glide:workbench-drag-target') {
       workbenchDrag.setTarget(e.data.instanceId ? elementInstances.find(e.data.instanceId) : null, e.data.instanceId, e.data.scale);
       return;

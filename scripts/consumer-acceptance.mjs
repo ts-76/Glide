@@ -994,6 +994,51 @@ document.body.append(<section className="legacy-layout-fixture">
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
   assert.deepEqual(errors, []);
   console.log('PASS: the selection border moves a layer and retains the resize and inline text entry points');
+
+  fs.appendFileSync(appFile, `\ndocument.body.append(<section className="canvas-flow-demo" style={{ position: 'fixed', top: '70px', left: '110px', width: '440px' }}>
+    <div className="canvas-flow-source" style={{ display: 'flex', gap: '12px', padding: '12px', backgroundColor: '#eee' }}>
+      <div style={{ width: '110px', height: '58px', translate: '12px 0px' }}>Move this card</div>
+      <div style={{ width: '110px', height: '58px' }}>Stay in place</div>
+      <div style={{ width: '110px', height: '58px' }}>Last card</div>
+    </div>
+    <div className="canvas-flow-target" style={{ display: 'flex', flexDirection: 'column', minHeight: '100px', marginTop: '32px', padding: '12px', backgroundColor: '#eee' }} />
+  </section>);\n`);
+  const sourceContainer = reactFrame.locator('.canvas-flow-source');
+  const targetContainer = reactFrame.locator('.canvas-flow-target');
+  const card = reactFrame.getByText('Move this card', { exact: true });
+  const flowLayer = layersPanel.getByRole('button', { name: 'Move this card', exact: true });
+  await card.waitFor();
+  const beforeFlow = fs.readFileSync(appFile, 'utf8');
+  async function dragLayoutCard(destination, position = .5) {
+    await flowLayer.click();
+    await card.and(reactFrame.locator('[data-glide-workbench-draggable]')).waitFor();
+    const from = await card.boundingBox();
+    const to = await destination.boundingBox();
+    assert.ok(from && to);
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width * position, to.y + to.height / 2, { steps: 8 });
+    await page.locator('.canvas-drop-frame[data-insertion="true"]').waitFor();
+    await page.locator('.canvas-drop-line').waitFor();
+  }
+  await dragLayoutCard(sourceContainer.getByText('Stay in place', { exact: true }), .8);
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeFlow);
+  await page.mouse.up();
+  await sourceContainer.locator(':scope > div:nth-child(2)').filter({ hasText: 'Move this card' }).waitFor();
+  assert.equal(await card.evaluate(node => getComputedStyle(node).translate), 'none');
+  const afterReorder = fs.readFileSync(appFile, 'utf8');
+  await dragLayoutCard(targetContainer);
+  await page.mouse.up();
+  await targetContainer.getByText('Move this card', { exact: true }).waitFor();
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await sourceContainer.locator(':scope > div:nth-child(2)').filter({ hasText: 'Move this card' }).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), afterReorder);
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await sourceContainer.locator(':scope > div:first-child').filter({ hasText: 'Move this card' }).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeFlow);
+  assert.deepEqual(errors, []);
+  console.log('PASS: auto layout shows the destination and insertion line, reorders or reparents, and undoes atomically');
+
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

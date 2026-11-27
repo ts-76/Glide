@@ -598,6 +598,12 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
       default:
         if (!structuralKinds.has(change.type)) throw new Error('UNSUPPORTED_OPERATION: This operation kind is not supported.');
         mutateStructure(ast, targets[index], change, resolve);
+        if ((change.type === 'reparent' || change.type === 'reorder-sibling') && change.flow) {
+          const styles: Record<string, string> = {};
+          if (change.flow.position === true) styles.position = 'static';
+          if (change.flow.translate === true) styles.translate = 'none';
+          if (Object.keys(styles).length) mutateStyle(targets[index], styles, scope);
+        }
     }
   });
   const code = printEdited(source, ast);

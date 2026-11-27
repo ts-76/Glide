@@ -102,3 +102,20 @@
 
 .glide-canvas-snap-guide[data-axis="x"] { inset-block: 0; width: 1px; }
 .glide-canvas-snap-guide[data-axis="y"] { inset-inline: 0; height: 1px; }
+
+.canvas-drop-frame, .canvas-drop-line {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.canvas-drop-frame {
+  border: 1px dashed var(--canvas-selection);
+}
+.canvas-drop-frame[data-insertion='true'] {
+  border-style: solid;
+  background: color-mix(in srgb, var(--canvas-selection) 8%, transparent);
+}
+.canvas-drop-line { border-radius: 2px; background: var(--canvas-selection); }
+.canvas-drop-line[data-axis='x'] { min-width: 3px; transform: translateX(-50%); }
+.canvas-drop-line[data-axis='y'] { min-height: 3px; transform: translateY(-50%); }

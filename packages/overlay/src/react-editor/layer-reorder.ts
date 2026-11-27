@@ -1,3 +1,4 @@
+import type { CanvasLanding } from '@srivarsank/core';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { createSourceMapping, type SourceReference } from '../source-mapping.js';
 import type { EditorSession, Layer, LayerDropPosition, LayerMove } from './session.js';
@@ -97,6 +98,24 @@ export function findLayerDrop(targets: ReturnType<typeof layerMoveTargets>, from
   const reparent = parent?.file === source.file && canReparentLayer(source.tag, parent.tag);
   if (!reorder && !reparent) return null;
   return { id, position: offset < 0.5 ? 'before' : 'after' };
+}
+
+export function chooseCanvasLanding(targets: ReturnType<typeof layerMoveTargets>, from: string,
+  candidates: CanvasLanding[]): CanvasLanding | null {
+  const source = targets.get(from);
+  if (!source) return null;
+  let firstFrame: CanvasLanding | null = null;
+  for (const candidate of candidates) {
+    const container = targets.get(candidate.id);
+    if (!container || container.file !== source.file || candidate.id === from || container.ancestors.includes(from)
+        || (source.parent !== candidate.id && !canReparentLayer(source.tag, container.tag))) continue;
+    const insertion = candidate.insertion;
+    if (insertion?.position === 'inside' && insertion.id === candidate.id) return candidate;
+    const anchor = insertion && targets.get(insertion.id);
+    if (anchor?.parent === candidate.id && anchor.file === source.file && insertion?.id !== from) return candidate;
+    if (!firstFrame || (!firstFrame.flex && candidate.flex)) firstFrame = { ...candidate, insertion: undefined };
+  }
+  return firstFrame;
 }
 
 type Gesture = {

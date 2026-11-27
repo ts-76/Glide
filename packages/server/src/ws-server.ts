@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -440,6 +440,14 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     if (!(${trustedWindowMessage.toString()})(e, window.parent, editorUrl)) return;
     if (!e.data || !e.data.type) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
+    if (e.data.type === 'glide:workbench-landings') {
+      var moving = e.data.instanceId && elementInstances.find(e.data.instanceId);
+      var candidates = moving && !interactionMode
+        ? (${canvasLandings.toString()})(window, moving, e.data.x, e.data.y, '${sourceAttr}', elementInstances.identify)
+        : [];
+      window.parent.postMessage({ type: 'glide:workbench-landings-result', requestId: e.data.requestId, candidates }, e.origin);
+      return;
+    }
     if (e.data.type === 'glide:workbench-drag-target') {
       workbenchDrag.setTarget(e.data.instanceId ? elementInstances.find(e.data.instanceId) : null, e.data.instanceId, e.data.scale);
       return;

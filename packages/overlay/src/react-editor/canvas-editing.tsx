@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { WorkbenchDrag } from '@srivarsank/core';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import type { CanvasBox, CanvasLanding, WorkbenchDrag } from '@srivarsank/core';
 import { moveLayer, parseTranslate, type CanvasGuide, type Point } from './canvas-move.js';
-import { canEditCanvasSelection, type EditorSession, type Selection, type StyleProperty } from './session.js';
+import { canEditCanvasSelection, type EditorSession, type LayerMove, type Selection, type StyleProperty } from './session.js';
+import { chooseCanvasLanding, layerMoveTargets } from './layer-reorder.js';
 import { sizeStyles } from './sizing.js';
 import './canvas-editing.css';
 
@@ -34,6 +35,9 @@ interface Drag {
   frame?: number;
   preview?: { styles: Styles; alignment: Partial<Point> };
   previewed?: boolean;
+  layerMove?: LayerMove | null;
+  point?: Point;
+  checkingLanding?: boolean;
 }
 
 function resizeStyles(target: Selection, direction: Handle, x: number, y: number, draft = false): Styles {
@@ -67,6 +71,9 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
 }) {
   const { selection } = snapshot;
   const current = useRef<Drag | null>(null);
+  const settling = useRef(false);
+  const targets = useMemo(() => layerMoveTargets(snapshot.layers), [snapshot.layers]);
+  const [landing, setLanding] = useState<CanvasLanding | null>(null);
   const [alignment, setAlignment] = useState<Partial<Point>>({});
   const canEdit = canEditCanvasSelection(snapshot, selection);
   const rect = selection?.rect;
@@ -81,7 +88,6 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
     return () => editor.setCanvasDragTarget(null, 0);
   }, [editor, dragTarget, scale]);
 
-
   const reset = useCallback(() => {
     const resize = current.current;
     if (!resize) return;
@@ -90,6 +96,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
     if (resize.handle?.hasPointerCapture(resize.pointerId)) resize.handle.releasePointerCapture(resize.pointerId);
     if (!resize.handle) editor.cancelCanvasDrag(resize.pointerId);
     if (resize.previewed) editor.setCanvasStylePreview(resize.target);
+    setLanding(null);
     setAlignment(previous => previous.x === undefined && previous.y === undefined ? previous : {});
   }, [editor]);
 
@@ -123,7 +130,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
   }
 
   function begin(event: PointerEvent<HTMLButtonElement>, gesture: Gesture) {
-    if (current.current || !canEdit || !event.isPrimary || event.button !== 0) return;
+    if (current.current || settling.current || !canEdit || !event.isPrimary || event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.focus();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -154,40 +161,91 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
     return { styles: movement.changed || draft ? { translate: movement.translate } : {}, alignment: movement.alignment };
   }
 
+  function dragPoint(drag: Drag, event: DragPoint): Point | undefined {
+    return drag.handle ? editor.canvasPoint(event.clientX, event.clientY, drag.scale)
+      : { x: event.clientX, y: event.clientY };
+  }
+
+  async function inspectLanding(drag: Drag) {
+    if (!drag.point || drag.checkingLanding) return;
+    const point = drag.point;
+    drag.checkingLanding = true;
+    const candidates = await editor.canvasLandings(drag.target.instanceId, point);
+    drag.checkingLanding = false;
+    if (current.current !== drag) return;
+    setLanding(chooseCanvasLanding(targets, drag.target.instanceId, candidates ?? []));
+    if (point !== drag.point) void inspectLanding(drag);
+  }
+
   function move(event: DragPoint) {
     const resize = current.current;
     if (!resize || resize.pointerId !== event.pointerId) return;
     if (!resize.preview && !Object.keys(editAt(resize, event).styles).length) return;
     resize.preview = editAt(resize, event, true);
+    if (!('direction' in resize.gesture)) {
+      if (resize.layerMove === undefined) resize.layerMove = editor.prepareLayerMove(resize.target.instanceId);
+      resize.point = dragPoint(resize, event);
+    }
     resize.frame ??= requestAnimationFrame(() => {
       resize.frame = undefined;
       if (!resize.preview) return;
       resize.previewed = true;
       editor.setCanvasStylePreview(resize.target, resize.preview.styles);
+      void inspectLanding(resize);
       const next = resize.preview.alignment;
       setAlignment(previous => previous.x === next.x && previous.y === next.y ? previous : next);
     });
   }
 
-  function finish(event: DragPoint) {
-    const resize = current.current;
-    if (!resize || resize.pointerId !== event.pointerId) return;
-    const { styles } = editAt(resize, event);
+  async function finish(event: DragPoint) {
+    const drag = current.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const { styles } = editAt(drag, event);
+    const point = 'direction' in drag.gesture || !drag.preview ? undefined : dragPoint(drag, event);
     reset();
-    void save(resize.target, styles);
+    if (!point) {
+      await save(drag.target, styles);
+      return;
+    }
+
+    settling.current = true;
+    try {
+      const candidates = await editor.canvasLandings(drag.target.instanceId, point);
+      const live = editor.getSnapshot();
+      if (!canEditCanvasSelection(live, drag.target)) return;
+      if (!candidates) throw new Error('The preview could not resolve this drop. Try again.');
+      const destination = chooseCanvasLanding(targets, drag.target.instanceId, candidates);
+      const insertion = destination?.insertion;
+      if (insertion && destination) {
+        if (live.stagedMode) throw new Error('Switch to Instant to change the layer order.');
+        if (!drag.layerMove) throw new Error('The source changed. Select the layer and drag it again.');
+        const flow = {
+          position: ['absolute', 'fixed'].includes(drag.target.styles.position ?? ''),
+          translate: !!drag.target.styles.translate && drag.target.styles.translate !== 'none',
+        };
+        await editor.reorderLayer(drag.layerMove, insertion.id, insertion.position, flow);
+      } else {
+        if (destination?.flex) throw new Error('This layout does not have a source-backed insertion point.');
+        await save(drag.target, styles);
+      }
+    } catch (error) {
+      editor.reportActionError(error instanceof Error ? error.message : 'Glide could not place the layer.');
+    } finally {
+      settling.current = false;
+    }
   }
 
   const receiveCanvasDrag = useEffectEvent((event: WorkbenchDrag) => {
     const active = current.current;
     if (event.phase === 'start') {
-      if (active || !canEdit || !movement || selection.instanceId !== event.instanceId) return;
+      if (active || settling.current || !canEdit || !movement || selection.instanceId !== event.instanceId) return;
       current.current = {
         target: selection, gesture: movement, pointerId: event.pointerId,
         x: event.clientX, y: event.clientY, scale,
       };
     } else if (active && !active.handle && active.pointerId === event.pointerId && active.target.instanceId === event.instanceId) {
       if (event.phase === 'move') move(event);
-      else if (event.phase === 'end') finish(event);
+      else if (event.phase === 'end') void finish(event);
       else reset();
     }
   });
@@ -220,9 +278,14 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
     onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => nudge(event, gesture),
   });
 
+  const layerBox = ({ x, y, width, height }: CanvasBox) => ({
+    left: x * scale, top: y * scale, width: width * scale, height: height * scale,
+  });
   return <>
-    {alignment.x !== undefined && <div className="glide-canvas-snap-guide" data-axis="x" style={{ left: alignment.x * scale }} />}
-    {alignment.y !== undefined && <div className="glide-canvas-snap-guide" data-axis="y" style={{ top: alignment.y * scale }} />}
+    {landing && <div className="canvas-drop-frame" data-insertion={!!landing.insertion} style={layerBox(landing.rect)} aria-hidden="true" />}
+    {landing?.insertion && <div className="canvas-drop-line" data-axis={landing.insertion.axis} style={layerBox(landing.insertion.line)} aria-hidden="true" />}
+    {!landing?.insertion && alignment.x !== undefined && <div className="glide-canvas-snap-guide" data-axis="x" style={{ left: alignment.x * scale }} />}
+    {!landing?.insertion && alignment.y !== undefined && <div className="glide-canvas-snap-guide" data-axis="y" style={{ top: alignment.y * scale }} />}
     <div className="glide-canvas-resize" style={{
       left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale,
     }}>
