@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -196,6 +196,23 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     var r = el.getBoundingClientRect();
     var cs = window.getComputedStyle(el);
     var styles = {
+      gridTemplateColumns: cs.gridTemplateColumns,
+      gridTemplateRows: cs.gridTemplateRows,
+      gridAutoFlow: cs.gridAutoFlow,
+      minWidth: cs.minWidth,
+      maxWidth: cs.maxWidth,
+      minHeight: cs.minHeight,
+      maxHeight: cs.maxHeight,
+      overflow: cs.overflow,
+      borderStyle: cs.borderStyle,
+      borderTopLeftRadius: cs.borderTopLeftRadius,
+      borderTopRightRadius: cs.borderTopRightRadius,
+      borderBottomRightRadius: cs.borderBottomRightRadius,
+      borderBottomLeftRadius: cs.borderBottomLeftRadius,
+      fontStyle: cs.fontStyle,
+      textDecorationLine: cs.textDecorationLine,
+      right: cs.right,
+      bottom: cs.bottom,
       tagName: el.tagName.toLowerCase(), display: cs.display,
       flexDirection: cs.flexDirection, justifyContent: cs.justifyContent,
       alignItems: cs.alignItems, flexWrap: cs.flexWrap, gap: cs.gap, rowGap: cs.rowGap, columnGap: cs.columnGap,
@@ -222,6 +239,9 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       rect: { x: r.left, y: r.top, width: r.width, height: r.height },
       isHover: type === 'glide:element-hovered', computedStyles: styles,
       sizing: type === 'glide:element-selected' ? (${previewSizing.toString()})(el, cs) : null,
+      textEditable: el instanceof HTMLElement && !el.children.length
+        && !/^(input|textarea|select|script|style)$/.test(el.localName)
+        && Array.prototype.some.call(el.childNodes, function(node) { return node.nodeType === 3; }),
       textContent: getElementTextContent(el)
     }, '*');
   }
@@ -445,6 +465,17 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
         var hit = resolveElementAtPoint(e.data.x, e.data.y);
         if (hit) selectElement(hit, !!e.data.isShift);
       }
+      return;
+    }
+    if (e.data.type === 'glide:refresh-inspector-selection') {
+      var refreshed = elementInstances.find(e.data.instanceId);
+      if (refreshed?.hasAttribute('${selectedAttr}')) sendMsgForAny('glide:element-selected', refreshed, false, true);
+      return;
+    }
+    if (e.data.type === 'glide:inspector-rules') {
+      var inspected = elementInstances.find(e.data.instanceId);
+      window.parent.postMessage({ type: 'glide:inspector-rules-result', requestId: e.data.requestId,
+        rules: inspected ? (${inspectorRules.toString()})(window, inspected) : [] }, e.origin);
       return;
     }
     if (e.data.type === 'glide:workbench-landings') {
@@ -1127,6 +1158,7 @@ export class GlideServer {
           try {
             if (fs.existsSync(filePath)) {
               const ext = path.extname(filePath).toLowerCase();
+              if (ext === '.css') this.broadcast({ type: 'style-file-changed', file: filePath });
               if (['.tsx', '.jsx', '.js', '.ts'].includes(ext)) {
                 const code = fs.readFileSync(filePath, 'utf-8');
                 const elements = parseJSXElements(code, filePath);
@@ -1259,6 +1291,22 @@ export class GlideServer {
                     tree: null,
                     error: `Invalid or unaccessible file: ${requestedFile}`
                   }));
+                }
+                return;
+              }
+
+              if (message.type === 'inspect-css-rule' || message.type === 'inspect-inline-styles') {
+                const { requestId } = message;
+                if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) return;
+                try {
+                  const styles = message.type === 'inspect-css-rule'
+                    ? this.mutations.inspectCssRule(message.file, { selector: message.selector, media: message.media })
+                    : this.mutations.inspectInlineStyles(message.file, {
+                      line: message.line, column: message.column, expectedDigest: message.expectedDigest,
+                    });
+                  ws.send(JSON.stringify({ type: 'inspector-style-source', requestId, styles }));
+                } catch (error) {
+                  ws.send(JSON.stringify({ type: 'inspector-style-source', requestId, error: error instanceof Error ? error.message : String(error) }));
                 }
                 return;
               }

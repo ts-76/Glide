@@ -1,4 +1,4 @@
-import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
+import { camelToKebab, editorShortcut, trustedWindowMessage, type InspectorRule, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -10,6 +10,10 @@ export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' |
   | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft'
   | 'display' | 'flexDirection' | 'flexWrap' | 'justifyContent' | 'alignItems' | 'rowGap' | 'columnGap'
   | 'flexGrow' | 'flexShrink' | 'flexBasis'
+  | 'gridTemplateColumns' | 'gridTemplateRows' | 'gridAutoFlow' | 'minWidth' | 'maxWidth' | 'minHeight' | 'maxHeight'
+  | 'alignSelf' | 'overflow' | 'borderColor' | 'borderWidth' | 'borderStyle'
+  | 'borderTopLeftRadius' | 'borderTopRightRadius' | 'borderBottomRightRadius' | 'borderBottomLeftRadius'
+  | 'boxShadow' | 'backgroundImage' | 'fontFamily' | 'letterSpacing' | 'fontStyle' | 'textDecorationLine'
   | 'translate' | 'position' | 'top' | 'right' | 'bottom' | 'left' | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
 
 export interface Layer {
@@ -32,6 +36,7 @@ export interface Selection {
   rect: { x: number; y: number; width: number; height: number } | null;
   tag: string;
   text?: string;
+  textEditable: boolean;
   sharedInstances: number;
 }
 
@@ -56,6 +61,18 @@ interface EditorSnapshot {
 }
 
 type HistoryAction = 'undo' | 'redo';
+export interface InspectorSource {
+  file: string;
+  digest: string;
+  declarations: Record<string, string>;
+  textEditable?: boolean;
+}
+
+export interface CssDestination {
+  rule: InspectorRule;
+  source: InspectorSource;
+}
+
 type ChangedFile = { path: string; newDigest: string };
 type Applied = (remaps: SelectionRemap[], files: ChangedFile[]) => void;
 export type LayerDropPosition = 'before' | 'after' | 'inside';
@@ -95,6 +112,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   const restoredFiles = new Set<string>();
   const listeners = new Set<() => void>();
   const canvasDragListeners = new Set<(event: WorkbenchDrag) => void>();
+  const inspectorReads = new Map<string, {
+    finish(data?: { rules?: InspectorRule[]; styles?: InspectorSource; error?: string }): void;
+    channel: 'preview' | 'server';
+  }>();
   const landingQueries = new Map<string, (placement?: CanvasPlacement) => void>();
   let frame: HTMLIFrameElement | null = null;
   let socket: WebSocket | null = null;
@@ -153,6 +174,26 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       sourcePreviews.set(requestId, { finish });
       send({ type: 'preview-batch', requestId, edits });
     });
+  }
+
+  function readInspector(channel: 'preview' | 'server', message: object) {
+    return new Promise<{ rules?: InspectorRule[]; styles?: InspectorSource }>((resolve, reject) => {
+      const requestId = crypto.randomUUID();
+      const timer = setTimeout(() => finish(), 3000);
+      function finish(data?: { rules?: InspectorRule[]; styles?: InspectorSource; error?: string }) {
+        clearTimeout(timer);
+        inspectorReads.delete(requestId);
+        if (data && !data.error) resolve(data);
+        else reject(new Error(data?.error?.replace(/^[A-Z_]+: /, '') || 'Glide could not read the style source.'));
+      }
+      inspectorReads.set(requestId, { channel, finish });
+      (channel === 'preview' ? sendToPreview : send)({ ...message, requestId });
+    });
+  }
+
+  function receiveInspector(channel: 'preview' | 'server', data: any) {
+    const request = inspectorReads.get(data.requestId);
+    if (request?.channel === channel) request.finish(data);
   }
 
   const staged = createStagedChanges({
@@ -277,6 +318,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
           update({ sourceReady: false, error: message.error });
         }
       }
+    } else if (message.type === 'inspector-style-source') {
+      receiveInspector('server', message);
     } else if (message.type === 'source-preview' && typeof message.requestId === 'string') {
       sourcePreviews.get(message.requestId)?.finish(message);
     } else if (message.type === 'status' && pending && message.transactionId === pending.id) {
@@ -292,6 +335,9 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       }
       transport.accept(message);
       finish(message.success ? undefined : message.error || 'Glide could not save the change.');
+    } else if (message.type === 'style-file-changed' && typeof message.file === 'string') {
+      digests.delete(canonical(message.file));
+      update({});
     } else if (message.type === 'scene_update' && !pending && typeof message.file === 'string') {
       digests.delete(canonical(message.file));
       refreshMapping();
@@ -301,6 +347,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   function receivePreview(event: MessageEvent) {
     if (!trustedWindowMessage(event, frame?.contentWindow, preview.href)) return;
     const data = event.data;
+    if (data.type === 'glide:inspector-rules-result') {
+      receiveInspector('preview', data);
+      return;
+    }
     if (pending && (pending.history || held.length || (data.type === 'glide:dom-tree' && data.rendered))
         && ['glide:ready', 'glide:dom-tree', 'glide:overlay', 'glide:clear-selection'].includes(data.type)) {
       held.push(event);
@@ -378,6 +428,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         rect: rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) ? rect : null,
         tag: typeof data.computedStyles.tagName === 'string' ? data.computedStyles.tagName : 'Element',
         text: typeof data.textContent === 'string' ? data.textContent : undefined,
+        textEditable: data.textEditable === true,
         sharedInstances: findLayers(snapshot.layers, source, true).length,
       }, selectedIds, error: null, ...(data.refresh ? {} : { actionError: null }) });
       refreshMapping();
@@ -446,11 +497,14 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     await mutate(target, change, applied);
   }
 
-  function writeStyles(target: Selection, styles: Partial<Record<StyleProperty, string>>) {
-    for (const [property, value] of Object.entries(styles)) {
-      const cssProperty = property.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
-      if (!CSS.supports(cssProperty, value)) return Promise.reject(new Error('Enter a valid CSS value.'));
+  function validateStyles(styles: Partial<Record<StyleProperty, string>>) {
+    if (!Object.entries(styles).every(([property, value]) => CSS.supports(camelToKebab(property), value))) {
+      throw new Error('Enter a valid CSS value.');
     }
+  }
+
+  async function writeStyles(target: Selection, styles: Partial<Record<StyleProperty, string>>) {
+    validateStyles(styles);
     return editProperties(target, { type: 'style', value: styles, authoringRepresentation: 'inline' }, () => {
       const selection = snapshot.selection;
       if (selection?.instanceId === target.instanceId) {
@@ -459,6 +513,55 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
           if (styles[key] !== undefined) sizing[key] = styles[key];
         }
         update({ selection: { ...selection, sizing, styles: { ...selection.styles, ...styles } } });
+      }
+    });
+  }
+
+  async function styleRules(target: Selection) {
+    const { rules } = await readInspector('preview', { type: 'glide:inspector-rules', instanceId: target.instanceId });
+    return Array.isArray(rules) ? rules.slice(0, 60) : [];
+  }
+
+  async function readInlineStyles(target: Selection) {
+    const ref = selectedEdit(target);
+    const { styles } = await readInspector('server', { type: 'inspect-inline-styles', ...ref });
+    if (!styles) throw new Error('Glide could not read the element’s inline styles.');
+    return styles;
+  }
+
+  function inlineValues(target: Selection) {
+    const ref = sourceRef(target.source);
+    return ref ? staged.inlineValues(ref) : {};
+  }
+
+  async function readCssRule(rule: InspectorRule): Promise<CssDestination> {
+    const { styles } = await readInspector('server', { type: 'inspect-css-rule', ...rule });
+    if (!styles) throw new Error('Glide could not read this CSS rule.');
+    digests.set(canonical(styles.file), styles.digest);
+    return { rule, source: styles };
+  }
+
+  function cssValues(destination: CssDestination) {
+    const { source, rule } = destination;
+    return { ...source.declarations, ...staged.cssValues(source.file, rule.selector, rule.media) };
+  }
+
+  async function writeCssStyles(target: Selection, destination: CssDestination, styles: Partial<Record<StyleProperty, string>>) {
+    selectedEdit(target);
+    validateStyles(styles);
+    const { rule: { selector, media }, source } = destination;
+    const edits: StagedEdit[] = Object.entries(styles).map(([property, value]) => ({
+      file: source.file, expectedDigest: source.digest, line: 1, column: 1,
+      change: { type: 'css-rule', value: { selector, media, property: camelToKebab(property), value } },
+    }));
+    if (snapshot.stagedMode) staged.stageMany(edits.map(edit => ({ edit })));
+    else await submit({ type: 'batch-edit', edits }, () => {});
+  }
+
+  function resetInlineStyle(target: Selection, property: StyleProperty) {
+    return editProperties(target, { type: 'remove-style', value: [property] }, () => {
+      if (snapshot.selection?.instanceId === target.instanceId) {
+        sendToPreview({ type: 'glide:refresh-inspector-selection', instanceId: target.instanceId });
       }
     });
   }
@@ -475,8 +578,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     }
   }
 
-  function writeText(target: Selection, value: string, originalText?: string) {
-    return editProperties(target, { type: 'text', value }, () => {
+  function writeText(target: Selection, value: string, originalText?: string, wholeLiteral = false) {
+    return editProperties(target, { type: 'text', value, wholeLiteral }, () => {
       const selection = snapshot.selection;
       if (selection?.instanceId === target.instanceId) update({ selection: { ...selection, text: value } });
     }, originalText);
@@ -705,6 +808,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     },
     writeStyles,
     writeText,
+    styleRules, readInlineStyles, inlineValues, readCssRule, cssValues, writeCssStyles, resetInlineStyle,
+    sourceDigest(file: string) { return digests.get(canonical(file)); },
     prepareLayerMove,
     reorderLayer,
     attachFrame(element: HTMLIFrameElement | null) { frame = element; },
@@ -719,6 +824,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         sourceReads.forEach(complete => complete());
         sourcePreviews.forEach(request => request.finish());
         landingQueries.forEach(complete => complete());
+        inspectorReads.forEach(request => request.finish());
         update({ connection: 'disconnected' });
         finish('Glide disconnected before confirming the save. Reload the editor to check the current source.');
       };
@@ -732,6 +838,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         sourceReads.forEach(complete => complete());
         sourcePreviews.forEach(request => request.finish());
         landingQueries.forEach(complete => complete());
+        inspectorReads.forEach(request => request.finish());
         finish('The editor closed before the save was confirmed.');
       };
     },

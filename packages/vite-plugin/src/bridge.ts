@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -167,6 +167,23 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var r = el.getBoundingClientRect();
     var cs = window.getComputedStyle(el);
     var computedStyles = {
+      gridTemplateColumns: cs.gridTemplateColumns,
+      gridTemplateRows: cs.gridTemplateRows,
+      gridAutoFlow: cs.gridAutoFlow,
+      minWidth: cs.minWidth,
+      maxWidth: cs.maxWidth,
+      minHeight: cs.minHeight,
+      maxHeight: cs.maxHeight,
+      overflow: cs.overflow,
+      borderStyle: cs.borderStyle,
+      borderTopLeftRadius: cs.borderTopLeftRadius,
+      borderTopRightRadius: cs.borderTopRightRadius,
+      borderBottomRightRadius: cs.borderBottomRightRadius,
+      borderBottomLeftRadius: cs.borderBottomLeftRadius,
+      fontStyle: cs.fontStyle,
+      textDecorationLine: cs.textDecorationLine,
+      right: cs.right,
+      bottom: cs.bottom,
       tagName: el.tagName.toLowerCase(),
       display: cs.display, flexDirection: cs.flexDirection,
       justifyContent: cs.justifyContent, alignItems: cs.alignItems,
@@ -207,6 +224,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       isHover: type === 'glide:element-hovered',
       computedStyles: computedStyles,
       sizing: type === 'glide:element-selected' ? previewSizing(el, cs) : null,
+      textEditable: el instanceof HTMLElement && !el.children.length
+        && !/^(input|textarea|select|script|style)$/.test(el.localName)
+        && Array.prototype.some.call(el.childNodes, function(node) { return node.nodeType === 3; }),
       textContent: getElementTextContent(el)
     }, '*');
   }
@@ -431,6 +451,18 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     // Extract computed styles
     var cs = window.getComputedStyle(el);
     var computedStyles = {
+      gridTemplateColumns: cs.gridTemplateColumns,
+      gridTemplateRows: cs.gridTemplateRows,
+      gridAutoFlow: cs.gridAutoFlow,
+      minWidth: cs.minWidth,
+      maxWidth: cs.maxWidth,
+      minHeight: cs.minHeight,
+      maxHeight: cs.maxHeight,
+      overflow: cs.overflow,
+      fontStyle: cs.fontStyle,
+      textDecorationLine: cs.textDecorationLine,
+      right: cs.right,
+      bottom: cs.bottom,
       tagName: el.tagName.toLowerCase(),
       display: cs.display,
       flexDirection: cs.flexDirection,
@@ -514,6 +546,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       owners: type === 'glide:element-hovered' ? [] : glideOwners(el),
       computedStyles: computedStyles,
       sizing: type === 'glide:element-selected' ? previewSizing(el, cs) : null,
+      textEditable: el instanceof HTMLElement && !el.children.length
+        && !/^(input|textarea|select|script|style)$/.test(el.localName)
+        && Array.prototype.some.call(el.childNodes, function(node) { return node.nodeType === 3; }),
       textContent: getElementTextContent(el)
     }, '*');
   }
@@ -1470,6 +1505,17 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         var hit = resolveElementAtPoint(e.data.x, e.data.y);
         if (hit) selectPointerElement(hit, !!e.data.isShift);
       }
+      return;
+    }
+    if (e.data.type === 'glide:refresh-inspector-selection') {
+      var refreshed = elementInstances.find(e.data.instanceId);
+      if (refreshed?.hasAttribute('__GLIDE_SELECTED_ATTR__')) sendMsg('glide:element-selected', refreshed, false, true);
+      return;
+    }
+    if (e.data.type === 'glide:inspector-rules') {
+      var inspected = elementInstances.find(e.data.instanceId);
+      window.parent.postMessage({ type: 'glide:inspector-rules-result', requestId: e.data.requestId,
+        rules: inspected ? inspectorRules(window, inspected) : [] }, e.origin);
       return;
     }
     if (e.data.type === 'glide:workbench-landings') {

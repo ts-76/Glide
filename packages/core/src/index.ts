@@ -25,3 +25,5 @@ export { createElementInstances } from './element-instances.js';
 
 export { createWorkbenchDrag, type WorkbenchDrag } from './workbench-drag.js';
 export { canvasLandings, canvasAbsoluteBasis, type CanvasBox, type CanvasLanding, type CanvasAbsoluteBasis, type CanvasPlacement } from './canvas-placement.js';
+
+export { inspectorRules, type InspectorRule } from './inspector-rules.js';

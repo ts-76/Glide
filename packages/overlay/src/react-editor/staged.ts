@@ -7,7 +7,9 @@ export interface StagedEdit {
   column: number;
   hash?: string | null;
   change: { type: 'style'; value: Record<string, string>; authoringRepresentation: 'inline' }
-    | { type: 'text'; value: string };
+    | { type: 'remove-style'; value: string[] }
+    | { type: 'css-rule'; value: { selector: string; media: string | null; property: string; value: string | null } }
+    | { type: 'text'; value: string; wholeLiteral?: boolean };
 }
 
 export interface PreviewTarget {
@@ -54,7 +56,7 @@ export function createStagedChanges(options: {
       if (change.type === 'style') {
         options.postToPreview({ type: 'glide:preview-style', sourceId: target.source, instanceId: target.instanceId,
           styles: change.value, channel: 'staged' });
-      } else {
+      } else if (change.type === 'text') {
         options.postToPreview({ type: 'glide:optimistic-text', source: target.source, instanceId: target.instanceId,
           value: change.value, channel: 'staged', previousValue: target.originalText });
         // previousValue describes an inline edit already in the DOM. A new frame has its own baseline.
@@ -63,34 +65,99 @@ export function createStagedChanges(options: {
     }
   }
 
-  async function stage(edit: StagedEdit, target: PreviewTarget) {
+  function keyOf(edit: StagedEdit, kind = edit.change.type) {
+    const scope = edit.change.type === 'css-rule'
+      ? [edit.change.value.selector, edit.change.value.media, edit.change.value.property] : [];
+    return JSON.stringify([edit.file, edit.line, edit.column, kind, ...scope]);
+  }
+
+  function stageMany(entries: { edit: StagedEdit; target?: PreviewTarget }[]) {
     if (state.mode !== 'staged' || state.applying) throw new Error('Wait for the staged save to finish.');
-    const key = JSON.stringify([edit.file, edit.line, edit.column, edit.change.type]);
-    const existing = drafts.get(key);
-    for (const draft of drafts.values()) {
-      if (draft.edit.file === edit.file && draft.edit.expectedDigest !== edit.expectedDigest) {
-        throw new Error('This file changed since staging began. Discard the draft and edit the latest source.');
+    const next = new Map(drafts);
+    const affected = new Set<string>();
+    const clearTargets = new Map<string, PreviewTarget>();
+    for (const { edit, target } of entries) {
+      for (const draft of next.values()) {
+        if (draft.edit.file === edit.file && draft.edit.expectedDigest !== edit.expectedDigest) {
+          throw new Error('This file changed since staging began. Discard the draft and edit the latest source.');
+        }
       }
+      const key = keyOf(edit);
+      const existing = next.get(key);
+      const change = edit.change;
+      let nextChange = change;
+      if (change.type === 'style' || change.type === 'remove-style') {
+        const properties = change.type === 'style' ? Object.keys(change.value) : change.value;
+        const opposite = keyOf(edit, change.type === 'style' ? 'remove-style' : 'style');
+        const prior = next.get(opposite);
+        if (prior?.edit.change.type === 'style') {
+          for (const preview of prior.targets) clearTargets.set(preview.instanceId, preview);
+          affected.add(opposite);
+          const value = Object.fromEntries(Object.entries(prior.edit.change.value).filter(([name]) => !properties.includes(name)));
+          if (Object.keys(value).length) next.set(opposite, { ...prior, edit: { ...prior.edit, change: { ...prior.edit.change, value } } });
+          else next.delete(opposite);
+        } else if (prior?.edit.change.type === 'remove-style') {
+          const value = prior.edit.change.value.filter(name => !properties.includes(name));
+          if (value.length) next.set(opposite, { ...prior, edit: { ...prior.edit, change: { ...prior.edit.change, value } } });
+          else next.delete(opposite);
+        }
+        if (change.type === 'style' && existing?.edit.change.type === 'style') {
+          nextChange = { ...change, value: { ...existing.edit.change.value, ...change.value } };
+        } else if (change.type === 'remove-style' && existing?.edit.change.type === 'remove-style') {
+          nextChange = { ...change, value: [...new Set([...existing.edit.change.value, ...change.value])] };
+        }
+      }
+      const targets = existing?.targets.filter(item => item.instanceId !== target?.instanceId) ?? [];
+      next.set(key, { edit: { ...edit, change: nextChange }, targets: target ? [...targets, { ...target }] : targets });
+      affected.add(key);
     }
-    if (!existing && drafts.size >= MAX_STAGED_OPERATIONS) {
+    const edits = [...next.values()].map(draft => draft.edit);
+    if (edits.length > MAX_STAGED_OPERATIONS) {
       throw new Error(`Review up to ${MAX_STAGED_OPERATIONS} staged edits before making more changes.`);
     }
-    const { change } = edit;
-    const nextEdit = change.type === 'style' && existing?.edit.change.type === 'style'
-      ? { ...edit, change: { ...change, value: { ...existing.edit.change.value, ...change.value } } } : edit;
-    const otherEdits = [...drafts.entries()].filter(([id]) => id !== key).map(([, draft]) => draft.edit);
-    const edits = [...otherEdits, nextEdit];
     if (new Set(edits.map(item => item.file)).size > MAX_STAGED_FILES) {
       throw new Error(`Review up to ${MAX_STAGED_FILES} source files before staging another file.`);
     }
     if (new TextEncoder().encode(JSON.stringify(edits)).byteLength > 128 * 1024) {
       throw new Error('Review the current draft before staging more text or styles.');
     }
-    const targets = existing?.targets.filter(item => item.instanceId !== target.instanceId) ?? [];
-    const draft = { edit: nextEdit, targets: [...targets, { ...target }] };
-    drafts.set(key, draft);
-    show(draft);
+    // A reset has no live CSSOM equivalent when a shorthand is involved.
+    // Remove any draft override for the layer, then replay its remaining styles.
+    for (const target of clearTargets.values()) {
+      options.postToPreview({ type: 'glide:clear-preview', sourceId: target.source, instanceId: target.instanceId, channel: 'staged' });
+    }
+    drafts.clear();
+    for (const [key, draft] of next) {
+      drafts.set(key, draft);
+      if (affected.has(key)) show(draft);
+    }
     update({ review: { status: 'idle' } });
+  }
+
+  async function stage(edit: StagedEdit, target: PreviewTarget) {
+    stageMany([{ edit, target }]);
+  }
+
+  function cssValues(file: string, selector: string, media: string | null) {
+    const values: Record<string, string | null> = {};
+    for (const { edit } of drafts.values()) {
+      const { change } = edit;
+      if (edit.file === file && change.type === 'css-rule' && change.value.selector === selector && change.value.media === media) {
+        values[change.value.property] = change.value.value;
+      }
+    }
+    return values;
+  }
+
+  function inlineValues(edit: Pick<StagedEdit, 'file' | 'line' | 'column'>) {
+    const values: Record<string, string | null> = {};
+    for (const draft of drafts.values()) {
+      if (draft.edit.file !== edit.file || draft.edit.line !== edit.line || draft.edit.column !== edit.column) continue;
+      const { change } = draft.edit;
+      if (change.type === 'style') Object.assign(values, change.value);
+      else if (change.type === 'remove-style') for (const property of change.value) values[property] = null;
+    }
+    return values;
   }
 
   function replay(resolveInstance?: (source: string, knownInstance: string) => string | undefined) {
@@ -156,7 +223,7 @@ export function createStagedChanges(options: {
     setMode(mode: Mode) {
       if (!drafts.size && !state.applying) update({ mode });
     },
-    stage, review, apply, replay,
+    stage, stageMany, cssValues, inlineValues, review, apply, replay,
     discard() {
       if (!state.applying && drafts.size) clear(false);
     },

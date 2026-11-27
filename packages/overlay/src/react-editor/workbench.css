@@ -363,15 +363,68 @@ body { margin: 0; }
   display: grid;
   align-items: center;
   grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
+  gap: 4px;
 }
 .metric-control[data-prefixed='true'] { grid-template-columns: 14px minmax(0, 1fr); }
+.metric-control[data-color='true'] { grid-template-columns: 24px minmax(0, 1fr); }
+.metric-control[data-reset='true'] { grid-template-columns: minmax(0, 1fr) auto; }
+.metric-control[data-prefixed='true'][data-reset='true'] { grid-template-columns: 14px minmax(0, 1fr) auto; }
+.metric-control[data-color='true'][data-reset='true'] { grid-template-columns: 24px minmax(0, 1fr) auto; }
+.metric-control [role='combobox'] { min-width: 0; }
 .metric-axis { font-size: var(--font-size-xs); text-align: center; }
-.color-swatch {
-  width: 12px;
-  height: 12px;
+.inspector-swatch {
+  box-sizing: border-box;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 2px;
   border: 1px solid var(--editor-border);
   border-radius: var(--radius-inner);
+  background: var(--editor-panel);
+}
+.inspector-swatch:not(:disabled) { cursor: pointer; }
+.inspector-swatch::-webkit-color-swatch-wrapper { padding: 0; }
+.inspector-swatch::-webkit-color-swatch { border: 0; border-radius: 2px; }
+.inspector-swatch::-moz-color-swatch { border: 0; border-radius: 2px; }
+.inspector-alpha, .inspector-gradient-stops, .inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.inspector-alpha {
+  min-height: 24px;
+  color: var(--editor-muted);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+.inspector-alpha > input {
+  flex: 1;
+  min-width: 0;
+  block-size: 18px;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+.inspector-actions { justify-content: flex-end; flex-wrap: wrap; }
+.inspector-text { display: grid; justify-items: start; gap: 4px; min-width: 0; }
+.inspector-details { min-width: 0; }
+.inspector-details > summary {
+  display: list-item;
+  padding-block: 4px;
+  color: var(--editor-muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+.inspector-details > summary:hover { color: var(--color-text-primary); }
+.inspector-details-content { display: grid; gap: 6px; }
+.inspector-gradient {
+  block-size: 28px;
+  border: 1px solid var(--editor-border);
+  border-radius: var(--radius-inner);
+}
+.inspector-details > summary:focus-visible,
+.inspector-swatch:focus-visible,
+.inspector-alpha > input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 .field-error { margin: 5px 0 0; color: var(--color-text-error); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 

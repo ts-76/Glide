@@ -1,22 +1,30 @@
-import { startTransition, useActionState, useOptimistic, useState } from 'react';
+import { Fragment, startTransition, useActionState, useOptimistic, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { Icon } from '@astryxdesign/core/Icon';
 import { Selector } from '@astryxdesign/core/Selector';
+import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Frame, MousePointer2 } from 'lucide-react';
-import type { EditorSession, Selection, StyleProperty } from './session.js';
+import type { EditorSession } from './session.js';
+import { MetricRow, StyleInput, StyleSelect, useStyleAction, ValueRow, type FieldContext } from './inspector-fields.js';
+import { inspectorSelectionKey, useInspectorSource } from './inspector-source.js';
 import { sizeMode, type SizeAxis, type SizeMode } from './sizing.js';
 
 type Snapshot = ReturnType<EditorSession['getSnapshot']>;
-type FieldContext = { editor: EditorSession; selection: Selection; disabled: boolean };
-type FieldProps = FieldContext & { property: StyleProperty; label: string };
-type FieldFormat = 'length' | 'margin' | 'percent' | 'color';
 
 const paddingFields = [['paddingTop', 'Top padding', 'T'], ['paddingRight', 'Right padding', 'R'],
   ['paddingBottom', 'Bottom padding', 'B'], ['paddingLeft', 'Left padding', 'L']] as const;
 const marginFields = [['marginTop', 'Top margin', 'T'], ['marginRight', 'Right margin', 'R'],
   ['marginBottom', 'Bottom margin', 'B'], ['marginLeft', 'Left margin', 'L']] as const;
 const gapFields = [['rowGap', 'Row gap', '↕'], ['columnGap', 'Column gap', '↔']] as const;
+const insetFields = [['left', 'X (left inset)', 'X'], ['top', 'Y (top inset)', 'Y'],
+  ['right', 'Right inset', 'R'], ['bottom', 'Bottom inset', 'B']] as const;
+const cornerFields = [
+  ['borderTopLeftRadius', 'Top left radius', 'TL'], ['borderTopRightRadius', 'Top right radius', 'TR'],
+  ['borderBottomLeftRadius', 'Bottom left radius', 'BL'], ['borderBottomRightRadius', 'Bottom right radius', 'BR'],
+] as const;
+const minSizeFields = [['minWidth', 'Minimum width', 'W'], ['minHeight', 'Minimum height', 'H']] as const;
+const maxSizeFields = [['maxWidth', 'Maximum width', 'W'], ['maxHeight', 'Maximum height', 'H']] as const;
 
 const displayOptions = [
   { value: 'block', label: 'Block' }, { value: 'inline', label: 'Inline' },
@@ -42,6 +50,20 @@ const distributionOptions = [
   { value: 'space-between', label: 'Space between' }, { value: 'space-around', label: 'Space around' },
   { value: 'space-evenly', label: 'Space evenly' },
 ];
+const alignSelfOptions = [{ value: 'auto', label: 'Use parent' }, ...alignOptions.slice(1)];
+const gridFlowOptions = [
+  { value: 'row', label: 'Rows' }, { value: 'column', label: 'Columns' },
+  { value: 'dense', label: 'Rows, dense' }, { value: 'column dense', label: 'Columns, dense' },
+];
+const positionOptions = [
+  { value: 'static', label: 'In flow' }, { value: 'relative', label: 'Relative' },
+  { value: 'absolute', label: 'Absolute' }, { value: 'fixed', label: 'Fixed' }, { value: 'sticky', label: 'Sticky' },
+];
+const overflowOptions = [
+  { value: 'visible', label: 'Visible' }, { value: 'clip', label: 'Clip content' },
+  { value: 'hidden', label: 'Hidden' }, { value: 'auto', label: 'Scroll if needed' },
+  { value: 'scroll', label: 'Scroll' },
+];
 const fontWeights = [
   'Thin', 'Extra light', 'Light', 'Regular', 'Medium', 'Semibold', 'Bold', 'Extra bold', 'Black',
 ].map((label, index) => ({ value: String((index + 1) * 100), label }));
@@ -49,116 +71,24 @@ const textAlignment = [
   { value: 'start', label: 'Start' }, { value: 'left', label: 'Left' }, { value: 'center', label: 'Center' },
   { value: 'right', label: 'Right' }, { value: 'end', label: 'End' }, { value: 'justify', label: 'Justified' },
 ];
-
-function useStyleAction({ editor, selection, property }: FieldProps) {
-  const [value, showPendingValue] = useOptimistic(selection.styles[property] ?? '');
-  const [error, action, pending] = useActionState(async (_: string | null, resolveValue: () => string) => {
-    try {
-      const cssValue = resolveValue();
-      showPendingValue(cssValue);
-      await editor.write(selection, property, cssValue);
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : 'Glide could not save this value.';
-    }
-  }, null);
-  return { value, error, pending, save: (resolveValue: () => string) => startTransition(() => action(resolveValue)) };
-}
-
-function inputValue(value: string, format: FieldFormat) {
-  if (format === 'color') return value;
-  if (format === 'percent') return value && String(Math.round(Number(value) * 10000) / 100);
-  return value.endsWith('px') ? value.slice(0, -2) : '';
-}
-
-function cssValue(draft: string, format: FieldFormat) {
-  const value = draft.trim();
-  if (format === 'color') return value;
-  if (!value) throw new Error(format === 'percent' ? 'Enter a percentage.' : 'Enter a pixel value.');
-  const number = Number(value);
-  if (format === 'percent') {
-    if (!Number.isFinite(number) || number < 0 || number > 100) throw new Error('Enter a percentage from 0 to 100.');
-    return String(number / 100);
-  }
-  if (!Number.isFinite(number) || (format !== 'margin' && number < 0)) {
-    throw new Error(format === 'margin' ? 'Enter a pixel value.' : 'Enter a non-negative pixel value.');
-  }
-  return number + 'px';
-}
-
-function StyleInput({ axis, format = 'length', ...props }: FieldProps & { axis?: string; format?: FieldFormat }) {
-  const { value, pending, error, save } = useStyleAction(props);
-  const [draft, setDraft] = useState<string | null>(null);
-  const observed = inputValue(value, format);
-  const visual = draft ?? observed;
-
-  function commit() {
-    if (draft === null || pending || props.disabled || draft.trim() === observed) return;
-    save(() => cssValue(draft, format));
-    setDraft(null);
-  }
-
-  return (
-    <div className="metric-field">
-      <div className="metric-control" data-prefixed={!!axis || format === 'color'}>
-        {axis && <span className="metric-axis" aria-hidden="true">{axis}</span>}
-        {format === 'color' && <span className="color-swatch" aria-hidden="true"
-          style={{ backgroundColor: CSS.supports('color', visual) ? visual : value }} />}
-        <TextInput label={props.label} isLabelHidden size="sm" width="100%"
-          inputMode={format === 'color' ? 'text' : 'decimal'} value={visual}
-          placeholder={value === 'normal' ? 'Auto' : value}
-          onChange={setDraft} onEnter={commit} isDisabled={props.disabled || pending}
-          isLoading={pending} onKeyDown={event => {
-            if (event.key === 'Escape') setDraft(null);
-          }} />
-      </div>
-      {error && <p role="alert" className="field-error">{error}</p>}
-    </div>
-  );
-}
-
-function StyleSelect({ options, ...props }: FieldProps & { options: { value: string; label: string }[] }) {
-  const { value, pending, error, save } = useStyleAction(props);
-  const current = value === 'flex-start' ? 'start' : value === 'flex-end' ? 'end' : value;
-  return (
-    <div className="inspector-row">
-      <span>{props.label}</span>
-      <div>
-        <Selector label={props.label} isLabelHidden size="sm" width="100%" options={options}
-          value={current} placeholder={value || 'Select…'} isDisabled={props.disabled || pending} isLoading={pending}
-          onChange={next => { if (next && next !== current) save(() => next); }} />
-        {error && <p role="alert" className="field-error">{error}</p>}
-      </div>
-    </div>
-  );
-}
-
-function MetricRow({ label, fields, format, context }: {
-  label: string;
-  fields: ReadonlyArray<readonly [StyleProperty, string, string]>;
-  format?: FieldFormat;
-  context: FieldContext;
-}) {
-  return (
-    <div className="inspector-row" role="group" aria-label={label}>
-      <span>{label}</span>
-      <div className="metrics">
-        {fields.map(([property, label, axis]) => (
-          <StyleInput key={property} {...context} {...{ property, label, axis, format }} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function ValueRow({ label, suffix, ...props }: FieldProps & { format?: FieldFormat; suffix?: string }) {
-  return (
-    <div className="inspector-row">
-      <span>{label}{suffix && <small>{suffix}</small>}</span>
-      <StyleInput {...props} label={label} />
-    </div>
-  );
-}
+const fontStyles = [
+  { value: 'normal', label: 'Normal' }, { value: 'italic', label: 'Italic' }, { value: 'oblique', label: 'Oblique' },
+];
+const decorations = [
+  { value: 'none', label: 'None' }, { value: 'underline', label: 'Underline' },
+  { value: 'line-through', label: 'Strikethrough' }, { value: 'overline', label: 'Overline' },
+];
+const borderStyles = [
+  { value: 'none', label: 'None' }, { value: 'solid', label: 'Solid' }, { value: 'dashed', label: 'Dashed' },
+  { value: 'dotted', label: 'Dotted' }, { value: 'double', label: 'Double' },
+];
+const shadowOptions = [
+  { label: 'None', value: 'none' },
+  { label: 'Subtle', value: '0 2px 6px rgb(0 0 0 / 12%)' },
+  { label: 'Raised', value: '0 8px 24px rgb(0 0 0 / 18%)' },
+  { label: 'Inset', value: 'inset 0 1px 4px rgb(0 0 0 / 18%)' },
+];
+const gradientKinds = [{ value: 'linear', label: 'Linear' }, { value: 'radial', label: 'Radial' }];
 
 const sizeOptions = [
   { value: 'fixed', label: 'Fixed' },
@@ -167,7 +97,13 @@ const sizeOptions = [
 ];
 const sizeOptionsWithSource = [...sizeOptions, { value: 'source', label: 'CSS', disabled: true }];
 
-function SizeRow({ axis, label, editor, selection, disabled }: FieldContext & { axis: SizeAxis; label: string }) {
+function SizeRow({ axis, label, ...context }: FieldContext & { axis: SizeAxis; label: string }) {
+  if (context.styleAccess?.scoped) return <ValueRow {...context} property={axis} label={label} />;
+  return <ModeSizeRow {...context} axis={axis} label={label} />;
+}
+
+function ModeSizeRow({ axis, label, ...context }: FieldContext & { axis: SizeAxis; label: string }) {
+  const { editor, selection, disabled } = context;
   const mode = sizeMode(selection.sizing, axis);
   const [error, apply, pending] = useActionState(async (_: string | null, next: SizeMode) => {
     try {
@@ -188,7 +124,7 @@ function SizeRow({ axis, label, editor, selection, disabled }: FieldContext & { 
             onChange={next => {
               if (next === 'fixed' || next === 'hug' || next === 'fill') startTransition(() => apply(next));
             }} />
-          <StyleInput editor={editor} selection={selection} property={axis} label={label}
+          <StyleInput {...context} property={axis} label={label}
             disabled={disabled || pending || mode === 'hug' || mode === 'fill'} />
         </div>
         {error && <p role="alert" className="field-error">{error}</p>}
@@ -197,13 +133,137 @@ function SizeRow({ axis, label, editor, selection, disabled }: FieldContext & { 
   );
 }
 
+function TextRow({ editor, selection, disabled }: FieldContext) {
+  const [value, showPendingText] = useOptimistic(selection.text ?? '');
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, apply, pending] = useActionState(async (_: string | null, next: string) => {
+    try {
+      showPendingText(next);
+      await editor.writeText(selection, next, undefined, true);
+      setDraft(null);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Glide could not save this text.';
+    }
+  }, null);
+  const dirty = draft !== null && draft !== value;
+  function commit() {
+    if (draft !== null && dirty && !disabled && !pending) startTransition(() => apply(draft));
+  }
+  return (
+    <div className="inspector-text">
+      <TextArea label="Text content" value={draft ?? value} onChange={setDraft} rows={2} size="sm" width="100%"
+        isLoading={pending} isDisabled={disabled || pending} onKeyDown={event => {
+          if (event.key === 'Escape') setDraft(null);
+          if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            commit();
+          }
+        }} />
+      {dirty && <Button label="Apply text" size="sm" variant="ghost" isDisabled={disabled || pending} onClick={commit} />}
+      {error && <p role="alert" className="field-error">{error}</p>}
+    </div>
+  );
+}
+
+function GradientBuilder(context: FieldContext) {
+  const { value, error, pending, save } = useStyleAction({ ...context, property: 'backgroundImage', label: 'Gradient' });
+  const [kind, setKind] = useState('linear');
+  const [angle, setAngle] = useState('135');
+  const [start, setStart] = useState('#5d7df6');
+  const [end, setEnd] = useState('#b5c6ff');
+  const gradient = kind === 'radial' ? `radial-gradient(circle, ${start}, ${end})`
+    : `linear-gradient(${angle}deg, ${start}, ${end})`;
+  const valid = CSS.supports('background-image', gradient);
+  const disabled = context.disabled || pending;
+  return (
+    <details className="inspector-details">
+      <summary>Build gradient</summary>
+      <div className="inspector-details-content">
+        <div className="inspector-gradient" style={{ backgroundImage: valid ? gradient : undefined }} aria-hidden="true" />
+        <div className="inspector-row">
+          <span>Type</span>
+          <Selector label="Gradient type" isLabelHidden size="sm" width="100%" options={gradientKinds}
+            value={kind} isDisabled={disabled} onChange={next => { if (next) setKind(next); }} />
+        </div>
+        {kind === 'linear' && <div className="inspector-row">
+          <span>Angle °</span>
+          <TextInput label="Gradient angle" isLabelHidden size="sm" width="100%" inputMode="decimal"
+            value={angle} isDisabled={disabled} onChange={setAngle} />
+        </div>}
+        <div className="inspector-row">
+          <span>Stops</span>
+          <div className="inspector-gradient-stops">
+            <input type="color" className="inspector-swatch" aria-label="Gradient start color"
+              value={start} disabled={disabled} onChange={event => setStart(event.currentTarget.value)} />
+            <input type="color" className="inspector-swatch" aria-label="Gradient end color"
+              value={end} disabled={disabled} onChange={event => setEnd(event.currentTarget.value)} />
+          </div>
+        </div>
+        <div className="inspector-actions">
+          <Button label="Apply gradient" size="sm" variant="ghost" isDisabled={disabled || !valid}
+            onClick={() => save(() => gradient)} />
+          {value && value !== 'none' && <Button label="Clear image" size="sm" variant="ghost" isDisabled={disabled}
+            onClick={() => save(() => 'none')} />}
+        </div>
+        {error && <p role="alert" className="field-error">{error}</p>}
+      </div>
+    </details>
+  );
+}
+
+function ShadowBuilder(context: FieldContext) {
+  const { pending, error, save } = useStyleAction({ ...context, property: 'boxShadow', label: 'Box shadow' });
+  const [dimensions, setDimensions] = useState(['0', '4', '12', '0']);
+  const [color, setColor] = useState('#000000');
+  const [alpha, setAlpha] = useState(18);
+  const shadow = `${dimensions.map(value => value.trim() + 'px').join(' ')} ${color}${Math.round(alpha * 255 / 100).toString(16).padStart(2, '0')}`;
+  const valid = dimensions.every(value => value.trim() !== '') && CSS.supports('box-shadow', shadow);
+  const disabled = context.disabled || pending;
+
+  return (
+    <details className="inspector-details">
+      <summary>Build shadow</summary>
+      <div className="inspector-details-content">
+        {['Shadow X', 'Shadow Y', 'Blur', 'Spread'].map((label, index) => (
+          <div className="inspector-row" key={label}>
+            <span>{label} <small>px</small></span>
+            <TextInput label={label} isLabelHidden size="sm" width="100%" inputMode="decimal"
+              value={dimensions[index]} isDisabled={disabled}
+              onChange={value => setDimensions(previous => previous.map((size, i) => i === index ? value : size))} />
+          </div>
+        ))}
+        <div className="inspector-row">
+          <span>Color</span>
+          <div className="inspector-gradient-stops">
+            <input type="color" className="inspector-swatch" aria-label="Shadow color"
+              value={color} disabled={disabled} onChange={event => setColor(event.currentTarget.value)} />
+            <input type="range" aria-label="Shadow alpha" min={0} max={100} value={alpha} disabled={disabled}
+              onChange={event => setAlpha(event.currentTarget.valueAsNumber)} />
+            <span aria-hidden="true">{alpha}%</span>
+          </div>
+        </div>
+        <Button label="Apply shadow" size="sm" variant="ghost" isDisabled={disabled || !valid}
+          onClick={() => save(() => shadow)} />
+        {error && <p role="alert" className="field-error">{error}</p>}
+      </div>
+    </details>
+  );
+}
+
 export function Inspector({ editor, snapshot }: { editor: EditorSession; snapshot: Snapshot }) {
   const { selection } = snapshot;
-  const disabled = !snapshot.sourceReady || snapshot.connection !== 'ready' || snapshot.saving
+  const baseDisabled = snapshot.connection !== 'ready' || snapshot.saving || snapshot.interacting;
+  const disabled = baseDisabled || !snapshot.sourceReady
     || (snapshot.stagedMode && selection?.sharedInstances !== 1);
-  const context = selection && { editor, selection, disabled };
-  const isFlex = !!selection?.styles.display?.includes('flex');
-  const isGrid = !!selection?.styles.display?.includes('grid');
+  const { styleAccess, sourceControl, sourcePending, sourceKey, textEditable } = useInspectorSource(
+    editor, snapshot.selectedIds.length < 2 ? selection : null, snapshot.sourceReady, disabled, snapshot.stagedMode,
+  );
+  const context = selection && { editor, selection, disabled: disabled || sourcePending, styleAccess };
+  const display = styleAccess?.read('display') || selection?.styles.display;
+  const position = styleAccess?.read('position') || selection?.styles.position;
+  const isFlex = !!display?.includes('flex');
+  const isGrid = !!display?.includes('grid');
   return (
     <>
       <div className="panel-header">
@@ -221,7 +281,7 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
           <p>Select a layer to inspect its layout.</p>
         </div>
       ) : (
-        <div className="inspector-scroll" key={selection.instanceId}>
+        <div className="inspector-scroll" key={inspectorSelectionKey(selection)}>
           <section className="selection-summary" aria-label="Selected layer">
             <div className="selection-heading">
               <Icon icon={Frame} size="sm" />
@@ -237,44 +297,95 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
                 ? 'No editable source mapping' : 'Loading source mapping…'}</p>
             )}
           </section>
-          <section className="inspector-section">
-            <div className="inspector-section-heading">
-              <h3>Layout</h3>
-              {snapshot.removableAutoLayout && <Button label="Remove auto layout" size="sm" variant="ghost"
-                isDisabled={disabled || snapshot.interacting || snapshot.hasDraft} onClick={() => void editor.removeAutoLayout()} />}
-            </div>
-            <StyleSelect {...context} property="display" label="Display" options={displayOptions} />
-            {isFlex && <>
-              <StyleSelect {...context} property="flexDirection" label="Direction" options={directionOptions} />
-              <StyleSelect {...context} property="flexWrap" label="Wrap" options={wrapOptions} />
-            </>}
-            {(isFlex || isGrid) && <>
-              <StyleSelect {...context} property="justifyContent" label="Distribute" options={distributionOptions} />
-              <StyleSelect {...context} property="alignItems" label="Align items" options={alignOptions} />
-              <MetricRow label="Gap" fields={gapFields} context={context} />
-            </>}
-            <SizeRow {...context} axis="width" label="Width" />
-            <SizeRow {...context} axis="height" label="Height" />
-          </section>
-          <section className="inspector-section">
-            <h3>Spacing <span>px</span></h3>
-            <MetricRow label="Padding" fields={paddingFields} context={context} />
-            <MetricRow label="Margin" fields={marginFields} format="margin" context={context} />
-          </section>
-          <section className="inspector-section">
-            <h3>Typography</h3>
-            <ValueRow {...context} property="fontSize" label="Font size" suffix="px" />
-            <StyleSelect {...context} property="fontWeight" label="Weight" options={fontWeights} />
-            <ValueRow {...context} property="lineHeight" label="Line height" suffix="px" />
-            <StyleSelect {...context} property="textAlign" label="Text align" options={textAlignment} />
-            <ValueRow {...context} property="color" label="Text color" format="color" />
-          </section>
-          <section className="inspector-section">
-            <h3>Appearance</h3>
-            <ValueRow {...context} property="backgroundColor" label="Fill" format="color" />
-            <ValueRow {...context} property="borderRadius" label="Corners" suffix="px" />
-            <ValueRow {...context} property="opacity" label="Opacity" format="percent" suffix="%" />
-          </section>
+          {sourceControl}
+          <Fragment key={sourceKey}>
+            <section className="inspector-section">
+              <div className="inspector-section-heading">
+                <h3>Layout</h3>
+                {snapshot.removableAutoLayout && <Button label="Remove auto layout" size="sm" variant="ghost"
+                  isDisabled={context.disabled || snapshot.hasDraft || !!styleAccess?.scoped}
+                  onClick={() => void editor.removeAutoLayout()} />}
+              </div>
+              <StyleSelect {...context} property="display" label="Display" options={displayOptions} />
+              {isFlex && <>
+                <StyleSelect {...context} property="flexDirection" label="Direction" options={directionOptions} />
+                <StyleSelect {...context} property="flexWrap" label="Wrap" options={wrapOptions} />
+              </>}
+              {isGrid && <>
+                <ValueRow {...context} property="gridTemplateColumns" label="Columns" format="grid" placeholder="3 or 1fr 2fr" />
+                <ValueRow {...context} property="gridTemplateRows" label="Rows" format="grid" placeholder="2 or auto 1fr" />
+                <StyleSelect {...context} property="gridAutoFlow" label="Grid flow" options={gridFlowOptions} />
+              </>}
+              {(isFlex || isGrid) && <>
+                <StyleSelect {...context} property="justifyContent" label="Distribute" options={distributionOptions} />
+                <StyleSelect {...context} property="alignItems" label="Align items" options={alignOptions} />
+                <MetricRow label="Gap" fields={gapFields} context={context} />
+              </>}
+              <SizeRow {...context} axis="width" label="Width" />
+              <SizeRow {...context} axis="height" label="Height" />
+              <details className="inspector-details">
+                <summary>Size limits and overflow</summary>
+                <div className="inspector-details-content">
+                  <MetricRow label="Min size" fields={minSizeFields} context={context} />
+                  <MetricRow label="Max size" fields={maxSizeFields} context={context} />
+                  <StyleSelect {...context} property="overflow" label="Overflow" options={overflowOptions} />
+                </div>
+              </details>
+            </section>
+            <section className="inspector-section">
+              <h3>Position</h3>
+              <StyleSelect {...context} property="position" label="Placement" options={positionOptions} />
+              {position && position !== 'static' &&
+                <MetricRow label="Insets" fields={insetFields} context={context} />}
+              {selection.sizing.mainAxis &&
+                <StyleSelect {...context} property="alignSelf" label="Align self" options={alignSelfOptions} />}
+            </section>
+            <section className="inspector-section">
+              <h3>Spacing</h3>
+              <MetricRow label="Padding" fields={paddingFields} context={context} />
+              <MetricRow label="Margin" fields={marginFields} context={context} />
+            </section>
+            <section className="inspector-section">
+              <h3>Typography</h3>
+              {textEditable && selection.textEditable && <TextRow {...context} disabled={context.disabled || !!styleAccess?.scoped} />}
+              <ValueRow {...context} property="fontFamily" label="Font family" format="css" />
+              <ValueRow {...context} property="fontSize" label="Font size" />
+              <StyleSelect {...context} property="fontWeight" label="Weight" options={fontWeights} />
+              <ValueRow {...context} property="lineHeight" label="Line height" format="css" />
+              <ValueRow {...context} property="letterSpacing" label="Letter spacing" />
+              <StyleSelect {...context} property="fontStyle" label="Font style" options={fontStyles} />
+              <StyleSelect {...context} property="textDecorationLine" label="Decoration" options={decorations} />
+              <StyleSelect {...context} property="textAlign" label="Text align" options={textAlignment} />
+              <ValueRow {...context} property="color" label="Text color" format="color" />
+            </section>
+            <section className="inspector-section">
+              <h3>Appearance</h3>
+              <ValueRow {...context} property="backgroundColor" label="Fill" format="color" />
+              <ValueRow {...context} property="backgroundImage" label="Image" format="css" />
+              <GradientBuilder {...context} />
+              <ValueRow {...context} property="borderRadius" label="Corners" />
+              <details className="inspector-details">
+                <summary>Individual corners</summary>
+                <div className="inspector-details-content">
+                  <MetricRow label="Radius" fields={cornerFields} context={context} />
+                </div>
+              </details>
+              <ValueRow {...context} property="opacity" label="Opacity" format="percent" suffix="%" />
+            </section>
+            <section className="inspector-section">
+              <h3>Stroke</h3>
+              <StyleSelect {...context} property="borderStyle" label="Border style" options={borderStyles} />
+              <ValueRow {...context} property="borderWidth" label="Border width" />
+              <ValueRow {...context} property="borderColor" label="Border color" format="color" />
+            </section>
+            <section className="inspector-section">
+              <h3>Effects</h3>
+              <StyleSelect {...context} property="boxShadow" label="Shadow preset" options={shadowOptions} placeholder="Choose…" />
+              <ValueRow {...context} property="boxShadow" label="Box shadow" format="css"
+                placeholder="0 4px 12px rgb(0 0 0 / 15%)" />
+              <ShadowBuilder {...context} />
+            </section>
+          </Fragment>
         </div>
       )}
     </>
