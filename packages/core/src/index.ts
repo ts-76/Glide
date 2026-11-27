@@ -24,4 +24,4 @@ export { createFrameQueries } from './frame-queries.js';
 export { createElementInstances } from './element-instances.js';
 
 export { createWorkbenchDrag, type WorkbenchDrag } from './workbench-drag.js';
-export { canvasLandings, type CanvasBox, type CanvasLanding } from './canvas-placement.js';
+export { canvasLandings, canvasAbsoluteBasis, type CanvasBox, type CanvasLanding, type CanvasAbsoluteBasis, type CanvasPlacement } from './canvas-placement.js';

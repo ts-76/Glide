@@ -1039,6 +1039,41 @@ document.body.append(<section className="legacy-layout-fixture">
   assert.deepEqual(errors, []);
   console.log('PASS: auto layout shows the destination and insertion line, reorders or reparents, and undoes atomically');
 
+  const moveMode = page.getByRole('combobox', { name: 'Move mode', exact: true });
+  await moveMode.click();
+  await page.getByRole('option', { name: 'Absolute move', exact: true }).click();
+  await flowLayer.click();
+  await card.and(reactFrame.locator('[data-glide-workbench-draggable]')).waitFor();
+  const initial = await card.evaluate(node => node.getBoundingClientRect().toJSON());
+  const cardHit = await card.boundingBox();
+  assert.ok(cardHit);
+  const cardScale = cardHit.width / initial.width;
+  await page.mouse.move(cardHit.x + cardHit.width / 2, cardHit.y + cardHit.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(cardHit.x + cardHit.width / 2 + 28 * cardScale, cardHit.y + cardHit.height / 2 + 14 * cardScale, { steps: 6 });
+  await page.locator('.canvas-drop-frame[data-insertion="false"]').waitFor();
+  assert.equal(await page.locator('.canvas-drop-line').count(), 0);
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeFlow);
+  await page.mouse.up();
+  await sourceContainer.locator(':scope > div:first-child[style*="position: absolute"]').waitFor();
+  const absoluteRect = await card.evaluate(node => node.getBoundingClientRect().toJSON());
+  assert.ok(Math.abs(absoluteRect.x - initial.x - 28) <= 2 && Math.abs(absoluteRect.y - initial.y - 14) <= 2);
+  const absoluteSource = fs.readFileSync(appFile, 'utf8');
+  await moveMode.click();
+  await page.getByRole('option', { name: 'Auto move', exact: true }).click();
+  await dragLayoutCard(sourceContainer.getByText('Stay in place', { exact: true }), .8);
+  await page.mouse.up();
+  await sourceContainer.locator(':scope > div:nth-child(2)[style*="position: static"]').filter({ hasText: 'Move this card' }).waitFor();
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await sourceContainer.locator(':scope > div:first-child[style*="position: absolute"]').waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), absoluteSource);
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await sourceContainer.locator(':scope > div:first-child:not([style*="position: absolute"])').filter({ hasText: 'Move this card' }).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeFlow);
+  assert.deepEqual(errors, []);
+  console.log('PASS: absolute mode preserves the chosen pixels, and Auto mode returns the card to flow');
+
+
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

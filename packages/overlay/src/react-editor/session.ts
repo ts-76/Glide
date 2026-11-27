@@ -1,4 +1,4 @@
-import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasLanding } from '@srivarsank/core';
+import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -10,7 +10,7 @@ export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' |
   | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft'
   | 'display' | 'flexDirection' | 'flexWrap' | 'justifyContent' | 'alignItems' | 'rowGap' | 'columnGap'
   | 'flexGrow' | 'flexShrink' | 'flexBasis'
-  | 'translate' | 'position' | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
+  | 'translate' | 'position' | 'top' | 'right' | 'bottom' | 'left' | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
 
 export interface Layer {
   id: string;
@@ -95,7 +95,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   const restoredFiles = new Set<string>();
   const listeners = new Set<() => void>();
   const canvasDragListeners = new Set<(event: WorkbenchDrag) => void>();
-  const landingQueries = new Map<string, (landings?: CanvasLanding[]) => void>();
+  const landingQueries = new Map<string, (placement?: CanvasPlacement) => void>();
   let frame: HTMLIFrameElement | null = null;
   let socket: WebSocket | null = null;
   let remapsWaitingForRender: SelectionRemap[][] = [];
@@ -390,7 +390,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       update({ selectedIds, actionError: null, ...(wasPrimary ? { selection: null, sourceReady: false } : {}) });
       refreshMapping();
     } else if (data.type === 'glide:workbench-landings-result' && typeof data.requestId === 'string') {
-      landingQueries.get(data.requestId)?.(Array.isArray(data.candidates) ? data.candidates.slice(0, 12) : undefined);
+      landingQueries.get(data.requestId)?.(Array.isArray(data.candidates)
+        ? { candidates: data.candidates.slice(0, 12), absolute: data.absolute } : undefined);
     } else if (data.type === 'glide:workbench-drag') {
       if (['start', 'move', 'end', 'cancel'].includes(data.phase) && typeof data.instanceId === 'string'
           && Number.isInteger(data.pointerId) && Number.isFinite(data.clientX) && Number.isFinite(data.clientY)
@@ -679,17 +680,17 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const rect = frame?.getBoundingClientRect();
       return rect && { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
     },
-    canvasLandings(instanceId: string, point: { x: number; y: number }) {
-      return new Promise<CanvasLanding[] | undefined>(resolve => {
+    canvasPlacement(instanceId: string, point: { x: number; y: number }, measureAbsolute = false) {
+      return new Promise<CanvasPlacement | undefined>(resolve => {
         const requestId = crypto.randomUUID();
         const timer = setTimeout(() => complete(), 1200);
-        function complete(landings?: CanvasLanding[]) {
+        function complete(placement?: CanvasPlacement) {
           clearTimeout(timer);
           landingQueries.delete(requestId);
-          resolve(landings);
+          resolve(placement);
         }
         landingQueries.set(requestId, complete);
-        sendToPreview({ type: 'glide:workbench-landings', instanceId, requestId, ...point });
+        sendToPreview({ type: 'glide:workbench-landings', instanceId, requestId, measureAbsolute, ...point });
       });
     },
     cancelCanvasDrag(pointerId: number) {

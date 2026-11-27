@@ -103,7 +103,7 @@ export function findLayerDrop(targets: ReturnType<typeof layerMoveTargets>, from
 export function chooseCanvasLanding(targets: ReturnType<typeof layerMoveTargets>, from: string,
   candidates: CanvasLanding[]): CanvasLanding | null {
   const source = targets.get(from);
-  if (!source) return null;
+  if (!source?.parent) return null;
   let firstFrame: CanvasLanding | null = null;
   for (const candidate of candidates) {
     const container = targets.get(candidate.id);

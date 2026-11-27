@@ -91,3 +91,62 @@ export function canvasLandings(win: Window, moving: Element, x: number, y: numbe
   }
   return candidates;
 }
+
+export interface CanvasAbsoluteBasis {
+  origin: { x: number; y: number };
+  horizontal: { x: number; y: number };
+  vertical: { x: number; y: number };
+  width?: string;
+  height?: string;
+}
+
+export interface CanvasPlacement {
+  candidates: CanvasLanding[];
+  absolute?: CanvasAbsoluteBasis;
+}
+
+/** Measure the actual containing block once, at drop, and restore the authored inline style synchronously. */
+export function canvasAbsoluteBasis(win: Window, element: Element): CanvasAbsoluteBasis | undefined {
+  if (!(element instanceof HTMLElement)) return undefined;
+  const oldStyle = element.getAttribute('style');
+  const computed = win.getComputedStyle(element);
+  const fromWidth = element.offsetWidth;
+  const fromHeight = element.offsetHeight;
+  const subtract = (values: string[]) => computed.boxSizing === 'border-box' ? 0 :
+    values.reduce((total, value) => total + (parseFloat(value) || 0), 0);
+  const width = computed.width.endsWith('px') ? computed.width : `${Math.max(0, fromWidth -
+    subtract([computed.paddingLeft, computed.paddingRight, computed.borderLeftWidth, computed.borderRightWidth]))}px`;
+  const height = computed.height.endsWith('px') ? computed.height : `${Math.max(0, fromHeight -
+    subtract([computed.paddingTop, computed.paddingBottom, computed.borderTopWidth, computed.borderBottomWidth]))}px`;
+  const set = (name: string, value: string) => element.style.setProperty(name, value, 'important');
+  const point = () => {
+    const { x, y } = element.getBoundingClientRect();
+    return { x, y };
+  };
+  try {
+    set('position', 'absolute');
+    set('right', 'auto');
+    set('bottom', 'auto');
+    set('left', '0px');
+    set('top', '0px');
+    set('translate', 'none');
+    const lockWidth = Math.abs(element.offsetWidth - fromWidth) > 1;
+    if (lockWidth) set('width', width);
+    const lockHeight = Math.abs(element.offsetHeight - fromHeight) > 1;
+    if (lockHeight) set('height', height);
+    const origin = point();
+    set('left', '100px');
+    const horizontal = point();
+    set('left', '0px');
+    set('top', '100px');
+    const vertical = point();
+    return {
+      origin, horizontal: { x: (horizontal.x - origin.x) / 100, y: (horizontal.y - origin.y) / 100 },
+      vertical: { x: (vertical.x - origin.x) / 100, y: (vertical.y - origin.y) / 100 },
+      ...(lockWidth && { width }), ...(lockHeight && { height }),
+    };
+  } finally {
+    if (oldStyle === null) element.removeAttribute('style');
+    else element.setAttribute('style', oldStyle);
+  }
+}

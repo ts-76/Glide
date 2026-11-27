@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -445,7 +445,8 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       var candidates = moving && !interactionMode
         ? (${canvasLandings.toString()})(window, moving, e.data.x, e.data.y, '${sourceAttr}', elementInstances.identify)
         : [];
-      window.parent.postMessage({ type: 'glide:workbench-landings-result', requestId: e.data.requestId, candidates }, e.origin);
+      var absolute = moving && !interactionMode && e.data.measureAbsolute ? (${canvasAbsoluteBasis.toString()})(window, moving) : undefined;
+      window.parent.postMessage({ type: 'glide:workbench-landings-result', requestId: e.data.requestId, candidates, absolute }, e.origin);
       return;
     }
     if (e.data.type === 'glide:workbench-drag-target') {
