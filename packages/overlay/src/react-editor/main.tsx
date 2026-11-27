@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
@@ -11,8 +11,8 @@ import { Toolbar } from '@astryxdesign/core/Toolbar';
 import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import {
-  File, Frame, Image, Link2, Maximize, Minus, Moon, MousePointer2,
-  PanelLeft, PanelRight, Play, Plus, Search, Sun, Type,
+  Box, ChevronRight, File, Frame, Heading, Image, Link2, List, ListOrdered, Maximize,
+  Minus, Moon, MousePointer2, PanelLeft, PanelRight, Play, Plus, Search, Sun, Type,
 } from 'lucide-react';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
@@ -32,11 +32,19 @@ function subscribeToLayout(onChange: () => void) {
 }
 const isCompactLayout = () => compactLayout.matches;
 
+const sectionTag = /^(article|aside|footer|header|main|nav|section)$/;
+const graphicTag = /^(circle|defs|ellipse|g|line|path|polygon|polyline|rect|use)$/;
+
 function layerIcon(tag: string): IconType {
-  if (/^(h[1-6]|p|span|strong|em|label|summary)$/.test(tag)) return Type;
+  if (/^h[1-6]$/.test(tag)) return Heading;
+  if (/^(p|span|strong|em|label|summary)$/.test(tag)) return Type;
   if (tag === 'a') return Link2;
   if (/^(img|picture|svg|video)$/.test(tag)) return Image;
-  return Frame;
+  if (tag === 'ul' || tag === 'menu') return List;
+  if (tag === 'ol') return ListOrdered;
+  if (tag === 'button' || tag === 'input') return MousePointer2;
+  if (sectionTag.test(tag)) return Frame;
+  return Box;
 }
 
 function matchesLayers(nodes: Layer[], query: string): Layer[] {
@@ -84,29 +92,34 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
     });
   }
 
-  function render(nodes: Layer[]) {
+  function render(nodes: Layer[], depth = 0) {
     return (
-      <ul className="layer-list">
+      <ul className="layer-list" role="list" data-branch={depth > 0 && depth <= 7}
+        style={{ '--layer-depth': Math.min(depth, 7) } as CSSProperties}>
         {nodes.map(layer => {
           const open = query || !closed.has(layer.instanceId);
           const selected = selectedId === layer.instanceId;
           const hovered = snapshot.hovered === layer.instanceId;
+          const label = layer.text || layer.className?.split(' ')[0] || layer.name;
           return (
             <li key={layer.instanceId}>
               <div className="layer-row" data-selected={selected} data-hovered={hovered}
+                data-section={depth < 3 && sectionTag.test(layer.name)} data-graphic={graphicTag.test(layer.name)}
                 onPointerEnter={() => editor.hover(layer)} onPointerLeave={() => editor.hover()}>
                 {layer.children.length ? (
                   <button type="button" className="layer-disclosure" aria-expanded={!!open}
-                    aria-label={(open ? 'Collapse ' : 'Expand ') + layer.name} disabled={!!query}
-                    onClick={() => toggle(layer.instanceId)} />
-                ) : <span className="layer-spacer" />}
+                    aria-label={(open ? 'Collapse ' : 'Expand ') + label} disabled={!!query}
+                    onClick={() => toggle(layer.instanceId)}>
+                    <Icon icon={ChevronRight} size="xsm" aria-hidden="true" />
+                  </button>
+                ) : <span className="layer-spacer" aria-hidden="true" />}
                 <button type="button" className="layer-select" aria-pressed={selected}
-                  onClick={() => editor.select(layer)} title={layer.text || layer.name}>
-                  <Icon icon={layerIcon(layer.name)} size="sm" className="layer-type" />
-                  <span className="layer-label">{layer.text || layer.className?.split(' ')[0] || layer.name}</span>
+                  onClick={() => editor.select(layer)} title={label}>
+                  <Icon icon={layerIcon(layer.name)} size="sm" className="layer-type" aria-hidden="true" />
+                  <span className="layer-label">{label}</span>
                 </button>
               </div>
-              {open && layer.children.length > 0 && render(layer.children)}
+              {open && layer.children.length > 0 && render(layer.children, depth + 1)}
             </li>
           );
         })}
@@ -120,7 +133,7 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
       <div className="panel-header"><h2>Layers</h2></div>
       <div className="layer-search">
         <TextInput label="Filter layers" isLabelHidden type="search" size="sm" width="100%"
-          startIcon={Search} placeholder="Filter layers" value={search} onChange={setSearch} />
+          startIcon={Search} placeholder="Filter layers" value={search} onChange={setSearch} hasClear />
       </div>
       <div className="layer-scroll" ref={scroll} aria-label="Canvas layers">
         {results.length ? render(results) : <p className="panel-message">{snapshot.previewReady
