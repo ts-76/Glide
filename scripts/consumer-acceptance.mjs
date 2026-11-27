@@ -76,6 +76,8 @@ try {
     return el;
   }
   document.body.append(<section><h2><span>Nested title</span></h2><p>Nested paragraph</p></section>);
+  document.body.append(<footer style="margin-top: 1400px"><div><p>Distant descendant</p></div></footer>);
+  ['First nested instance', 'Second nested instance'].forEach(label => document.body.append(<aside><div><h3>{label}</h3></div></aside>));
 `);
   const { createServer, build, preview } = await import(pathToFileURL(requireConsumer.resolve('vite')));
   const { glideSourceStamping } = await import(pathToFileURL(requireConsumer.resolve('@srivarsank/glide/vite-plugin')));
@@ -392,10 +394,55 @@ try {
   await toggleProperties.click();
   assert.equal(await page.locator('#glide-properties.collapsed').count(), 0);
   assert.equal(await page.locator('#selected-tag').textContent(), '<span>');
+
+  const heading = frame.locator('h2');
+  const headingSource = await heading.getAttribute('data-gl-source');
+  const titleLayer = page.locator('.layer-item[data-source="' + nestedSource + '"]');
+  await page.locator('.layer-item[data-source="' + headingSource + '"] .layer-caret').click();
+  assert.equal(await titleLayer.count(), 0);
+  await heading.evaluate(el => {
+    el.style.marginTop = '60px';
+    window.dispatchEvent(new Event('resize'));
+  });
+  const newTop = await nestedTitle.evaluate(el => el.getBoundingClientRect().top);
+  await page.waitForFunction(top => Math.abs(selectedRect?.y - top) < 1, newTop);
+  assert.equal(await titleLayer.count(), 0, 'A layout refresh leaves a manually collapsed ancestor closed');
+  await nestedTitle.click({ modifiers: ['Meta'] });
+  await titleLayer.and(page.locator('.layer-item.active')).waitFor();
+
+  const distant = frame.getByText('Distant descendant', { exact: true });
+  const distantSource = await distant.getAttribute('data-gl-source');
+  assert.ok(await distant.evaluate(el => el.getBoundingClientRect().top > window.innerHeight));
+  await page.locator('.layer-item[data-source="' + distantSource + '"]').click();
+  await expectTag('<p>');
+  assert.ok(await distant.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return el.hasAttribute('data-glide-selected') && rect.top >= 0 && rect.bottom <= window.innerHeight + 1;
+  }), 'Selecting a deep layer brings it into view in the preview');
+
+  const secondInstance = frame.getByText('Second nested instance', { exact: true });
+  await secondInstance.click({ modifiers: ['Meta'] });
+  await expectTag('<h3>');
+  const instanceSource = await secondInstance.getAttribute('data-gl-source');
+  await Promise.all([
+    page.evaluate(source => new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('The preview did not report the selected instance')), 5000);
+      function selected(event) {
+        if (event.data?.type !== 'glide:element-selected' || event.data.source !== source || event.data.refresh) return;
+        window.removeEventListener('message', selected);
+        clearTimeout(timeout);
+        resolve();
+      }
+      window.addEventListener('message', selected);
+    }), instanceSource),
+    page.locator('.layer-item[data-source="' + instanceSource + '"]').click(),
+  ]);
+  assert.equal(await secondInstance.getAttribute('data-glide-selected'), '', 'The shared layer keeps the selected rendered instance');
+
   await page.locator('#canvas-container').evaluate(canvas => canvas.click());
   await expectTag('');
   await frame.locator('[data-glide-selected]').waitFor({ state: 'detached' });
-  console.log('PASS: nested selection, layer Shift-click, and properties after a deselection or panel toggle');
+  console.log('PASS: nested selection, layer reveal and scrolling, Shift-click, and properties after selection and panel changes');
 
   await page.reload();
   await frame.locator('main').waitFor();

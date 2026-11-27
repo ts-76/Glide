@@ -442,17 +442,20 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     }
     if (e.data.type === 'glide:select-element-by-id') {
       var id = e.data.id;
-      var target = null;
-      // Try CSS selector path first
-      var cstPrefix = '__glide_cst_';
-      if (id && id.startsWith(cstPrefix)) {
-        var selector = id.slice(cstPrefix.length);
-        try { target = document.querySelector(selector); } catch(e2) {}
-      } else if (id) {
-        // Try data-gl-source attr match
-        try { target = document.querySelector('[${sourceAttr}="' + id.replace(/"/g,'\\"') + '"]'); } catch(e2) {}
+      // Repeated JSX instances share a source id. Keep the instance already selected on the canvas.
+      var target = selected && selected.isConnected && getElId(selected) === id ? selected : null;
+      if (!target && id) {
+        var cstPrefix = '__glide_cst_';
+        if (id.startsWith(cstPrefix)) {
+          try { target = document.querySelector(id.slice(cstPrefix.length)); } catch(e2) {}
+        } else {
+          try { target = document.querySelector('[${sourceAttr}="' + id.replace(/"/g,'\\"') + '"]'); } catch(e2) {}
+        }
       }
-      if (target) selectElement(target, !!e.data.isShift);
+      if (target) {
+        if (e.data.scrollIntoView) target.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+        selectElement(target, !!e.data.isShift);
+      }
     }
     if (e.data.type === 'glide:hover-element-by-id') {
       var hid = e.data.id;

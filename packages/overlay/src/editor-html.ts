@@ -5218,6 +5218,15 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             // Highlight active layer node in current tree
             const targetSrc = data.source;
+            if (!data.refresh && layerTree?.length) {
+              const target = findNodeBySource(layerTree, targetSrc);
+              const ancestors = target ? findAncestors(layerTree, target.id) : null;
+              const collapsed = ancestors?.filter(id => !expandedNodeIds.has(id));
+              if (collapsed?.length) {
+                collapsed.forEach(id => expandedNodeIds.add(id));
+                renderLayersTree(layerTree);
+              }
+            }
             document.querySelectorAll('.layer-item').forEach(item => {
               const itemSrc = item.dataset.source || item.dataset.nodeSource || '';
               const matches = isSourceMatch(itemSrc, targetSrc);
@@ -5556,7 +5565,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   iframe.contentWindow.postMessage({
                     type: 'glide:select-element-by-id',
                     id: nodeSource,
-                    isShift: isShift
+                    isShift: isShift,
+                    scrollIntoView: !isShift
                   }, '*');
                 }
               });
