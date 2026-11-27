@@ -503,7 +503,7 @@ export interface JSXMutation extends MutationScope {
   line: number;
   column: number;
   hash?: string;
-  change: StructuralChange & MutationScope & { property?: string; value?: any; scope?: string; layoutPosition?: string;
+  change: StructuralChange & MutationScope & { property?: string; value?: any; scope?: string; layoutPosition?: string; wholeLiteral?: boolean;
     /** Edit one cva variant option instead of the element's own classes. */
     variant?: VariantOption };
 }
@@ -572,6 +572,9 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
           for (const [property, value] of Object.entries(change.value || {})) mutateClass(targets[index], property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
         } else mutateStyle(targets[index], change.value, scope);
         break;
+      case 'remove-style':
+        removeInlineStyles(targets[index], change.value, scope);
+        break;
       case 'layout': {
         const styles = layoutStyles(change.value, change.layoutPosition);
         if (variants.length || change.authoringRepresentation === 'tailwind') {
@@ -593,6 +596,9 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
         break;
       case 'text':
         if (typeof change.value !== 'string') throw new Error('INVALID_OPERATION: Text must be a string.');
+        if (change.wholeLiteral && !hasWholeLiteralText(targets[index])) {
+          throw new Error('UNSUPPORTED_OPERATION: Only text authored as one literal can be edited here.');
+        }
         mutateText(targets[index], change.value);
         break;
       default:
@@ -630,11 +636,20 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
   }]; }) };
 }
 
+function literalTextSegment(child: t.JSXElement['children'][number]) {
+  return (t.isJSXText(child) && child.value.trim() !== '')
+    || (t.isJSXExpressionContainer(child) && t.isStringLiteral(child.expression));
+}
+
+function hasWholeLiteralText(node: t.JSXElement) {
+  return node.children.filter(literalTextSegment).length === 1
+    && node.children.every(child => literalTextSegment(child) || t.isJSXText(child)
+      || (t.isJSXExpressionContainer(child) && t.isJSXEmptyExpression(child.expression)));
+}
+
 function mutateText(node: t.JSXElement, newText: string): void {
   const children: t.JSXElement['children'] = node.children;
-  const candidates = children.filter(child =>
-    (t.isJSXText(child) && child.value.trim() !== '') ||
-    (t.isJSXExpressionContainer(child) && t.isStringLiteral(child.expression)));
+  const candidates = children.filter(literalTextSegment);
   if (candidates.length !== 1) {
     throw new Error('UNSUPPORTED_OPERATION: Select one literal text segment. The element has no unique text target.');
   }
@@ -658,55 +673,79 @@ function mutateText(node: t.JSXElement, newText: string): void {
   }
 }
 
-function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?: BindingScope): void {
-  const openingEl = node.openingElement;
-  const styleAttr = getStaticAttribute(openingEl, 'style', scope);
-  if (styleAttr) {
-    const value = styleAttr.value;
-    if (!t.isJSXExpressionContainer(value) || !t.isObjectExpression(value.expression)) {
-      throw new Error('UNSUPPORTED_OPERATION: style must be a static object literal.');
-    }
-    const keys = new Set<string>();
-    for (const prop of value.expression.properties) {
-      if (!t.isObjectProperty(prop) || prop.computed || prop.shorthand
-        || (!t.isIdentifier(prop.key) && !t.isStringLiteral(prop.key))
-        || (!t.isStringLiteral(prop.value) && !t.isNumericLiteral(prop.value))) {
-        throw new Error('UNSUPPORTED_OPERATION: style has a dynamic property, spread, or computed key.');
-      }
-      const key = t.isIdentifier(prop.key) ? prop.key.name : prop.key.value;
-      if (keys.has(key)) throw new Error('UNSUPPORTED_OPERATION: style has duplicate properties.');
-      keys.add(key);
-    }
+function staticInlineStyles(node: t.JSXElement, scope?: BindingScope) {
+  const attr = getStaticAttribute(node.openingElement, 'style', scope);
+  if (!attr) return undefined;
+  const value = attr.value;
+  if (!t.isJSXExpressionContainer(value) || !t.isObjectExpression(value.expression)) {
+    throw new Error('UNSUPPORTED_OPERATION: style must be a static object literal.');
   }
+  const properties = new Map<string, { node: t.ObjectProperty; value: string }>();
+  for (const prop of value.expression.properties) {
+    if (!t.isObjectProperty(prop) || prop.computed || prop.shorthand
+      || (!t.isIdentifier(prop.key) && !t.isStringLiteral(prop.key))
+      || (!t.isStringLiteral(prop.value) && !t.isNumericLiteral(prop.value))) {
+      throw new Error('UNSUPPORTED_OPERATION: style has a dynamic property, spread, or computed key.');
+    }
+    const key = t.isIdentifier(prop.key) ? prop.key.name : prop.key.value;
+    if (properties.has(key)) throw new Error('UNSUPPORTED_OPERATION: style has duplicate properties.');
+    properties.set(key, { node: prop, value: String(prop.value.value) });
+  }
+  return { expression: value.expression, properties };
+}
+
+export function inspectInlineStyles(source: string, line: number, column: number) {
+  const ast = babelParse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  let result: { declarations: Record<string, string>; textEditable: boolean } | undefined;
+  traverse(ast, { JSXElement(path: { node: t.JSXElement; scope: BindingScope; stop(): void }) {
+    const start = path.node.loc?.start;
+    if (start?.line !== line || start.column + 1 !== column) return;
+    const inline = staticInlineStyles(path.node, path.scope);
+    const declarations = Object.fromEntries(Array.from(inline?.properties ?? [], ([key, prop]) => [key, prop.value]));
+    result = { declarations, textEditable: hasWholeLiteralText(path.node) };
+    path.stop();
+  } });
+  if (!result) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${line}:${column}.`);
+  return result;
+}
+
+function removeInlineStyles(node: t.JSXElement, keys: unknown, scope?: BindingScope) {
+  if (!Array.isArray(keys) || !keys.length || keys.length > 64
+      || keys.some(key => typeof key !== 'string' || !/^(?:[a-zA-Z][a-zA-Z0-9]*|--[a-zA-Z0-9_-]+)$/.test(key) || key.length > 128)) {
+    throw new Error('INVALID_VALUE: At least one inline style key is required.');
+  }
+  const inline = staticInlineStyles(node, scope);
+  if (!inline) return;
+  const removed = new Set(keys.map(key => inline.properties.get(key)?.node));
+  inline.expression.properties = inline.expression.properties.filter(prop => !t.isObjectProperty(prop) || !removed.has(prop));
+}
+
+function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?: BindingScope): void {
+  const inline = staticInlineStyles(node, scope);
 
   const newProperties = Object.entries(styles).map(([key, val]) => {
     return t.objectProperty(t.isValidIdentifier(key) ? t.identifier(key) : t.stringLiteral(key), t.stringLiteral(val));
   });
 
-  if (styleAttr) {
-    if (styleAttr.value && styleAttr.value.type === 'JSXExpressionContainer' && styleAttr.value.expression.type === 'ObjectExpression') {
-      const existingProperties = styleAttr.value.expression.properties as any[];
-      const mergedProperties = [...existingProperties];
-      const propertyIndex = (name: string) => mergedProperties.findIndex(p => p.type === 'ObjectProperty' &&
-        (t.isIdentifier(p.key) ? p.key.name : p.key.value) === name);
-      newProperties.forEach(newProp => {
-        const keyName = t.isIdentifier(newProp.key) ? newProp.key.name : (newProp.key as t.StringLiteral).value;
-        const idx = propertyIndex(keyName);
-        const precedesFlex = ['flexBasis', 'flexGrow', 'flexShrink'].includes(keyName) && idx < propertyIndex('flex');
-        if (idx !== -1 && !precedesFlex) {
-          mergedProperties[idx].value = newProp.value;
-        } else {
-          // An authored flex shorthand later in the object would otherwise erase this longhand.
-          if (idx !== -1) mergedProperties.splice(idx, 1);
-          mergedProperties.push(newProp);
-        }
-      });
-      styleAttr.value.expression.properties = mergedProperties;
-    } else {
-      styleAttr.value = t.jsxExpressionContainer(t.objectExpression(newProperties));
+  if (inline) {
+    const mergedProperties = Array.from(inline.properties.values(), prop => prop.node);
+    const propertyIndex = (name: string) => mergedProperties.findIndex(p =>
+      (t.isIdentifier(p.key) ? p.key.name : (p.key as t.StringLiteral).value) === name);
+    for (const newProp of newProperties) {
+      const keyName = t.isIdentifier(newProp.key) ? newProp.key.name : (newProp.key as t.StringLiteral).value;
+      const idx = propertyIndex(keyName);
+      const precedesFlex = ['flexBasis', 'flexGrow', 'flexShrink'].includes(keyName) && idx < propertyIndex('flex');
+      if (idx !== -1 && !precedesFlex) {
+        mergedProperties[idx].value = newProp.value;
+      } else {
+        // An authored flex shorthand later in the object would otherwise erase this longhand.
+        if (idx !== -1) mergedProperties.splice(idx, 1);
+        mergedProperties.push(newProp);
+      }
     }
+    inline.expression.properties = mergedProperties;
   } else {
-    openingEl.attributes.push(
+    node.openingElement.attributes.push(
       t.jsxAttribute(
         t.jsxIdentifier('style'),
         t.jsxExpressionContainer(t.objectExpression(newProperties))

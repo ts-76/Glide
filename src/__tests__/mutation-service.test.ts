@@ -161,6 +161,103 @@ describe('Mutation transactions', () => {
     expect(f.history).toHaveLength(0);
   });
 
+  test('edits and restores base and media-scoped CSS rules in one transaction', async () => {
+    const f = fixture();
+    const store = new HistoryStore();
+    const service = new MutationService(f.root, { onPersist: diffs => store.push({ description: 'Grid columns', diffs }) });
+    const original = '.steps {\n  grid-template-columns: repeat(3, 1fr);\n}\n\n'
+      + '@media (max-width:600px) {\n  .steps { grid-template-columns: 1fr !important; }\n}\n';
+    fs.writeFileSync(path.join(f.root, 'page.css'), original);
+    const scoped = { selector: '.steps', media: '(max-width: 600px)' };
+    const { digest, declarations } = service.inspectCssRule('page.css', scoped);
+    expect(declarations).toEqual({ 'grid-template-columns': '1fr' });
+    const operation = (id: string, media: string | null, value: string | null): MutationOperation => ({
+      operationId: id, filePath: 'page.css', expectedDigest: digest, line: 1, column: 1,
+      change: { type: 'css-rule', value: { selector: scoped.selector, media, property: 'grid-template-columns', value } },
+    });
+    const edits = [operation('desktop', null, 'repeat(2, 1fr)'), operation('phone', scoped.media, 'minmax(0, 1fr)')];
+    expect(await service.preview(edits)).toMatchObject({ success: true, files: [{ file: 'page.css' }] });
+    expect(f.read('page.css')).toBe(original);
+    expect(await service.execute('apply-css', edits)).toMatchObject({ success: true, selectionRemaps: [] });
+    const saved = original.replace('repeat(3, 1fr)', 'repeat(2, 1fr)').replace('1fr !important', 'minmax(0, 1fr) !important');
+    expect(f.read('page.css')).toBe(saved);
+    expect(store.getState().stack).toHaveLength(1);
+    expect(await service.restoreHistory('undo-css', store, 'undo')).toMatchObject({ success: true });
+    expect(f.read('page.css')).toBe(original);
+    expect(await service.restoreHistory('redo-css', store, 'redo')).toMatchObject({ success: true });
+    expect(f.read('page.css')).toBe(saved);
+    const clear = { ...operation('clear-phone', scoped.media, null), expectedDigest: contentDigest(saved) };
+    expect(await service.execute('clear-responsive-rule', [clear])).toMatchObject({ success: true });
+    expect(service.inspectCssRule('page.css', scoped).declarations).toEqual({});
+    expect(service.inspectCssRule('page.css', { ...scoped, media: null }).declarations)
+      .toEqual({ 'grid-template-columns': 'repeat(2, 1fr)' });
+  });
+
+  test('refuses ambiguous, multiple or stale CSS targets before writing other files', async () => {
+    const f = fixture();
+    const css = '.steps { color: red; }\n.steps { color: green; }\n';
+    fs.writeFileSync(path.join(f.root, 'page.css'), css);
+    const target = { selector: '.steps', media: null };
+    expect(() => f.service.inspectCssRule('page.css', target)).toThrow(/^AMBIGUOUS_TARGET/);
+    const operation = (source: string, value: string): MutationOperation => ({
+      operationId: 'css', filePath: 'page.css', expectedDigest: contentDigest(source), line: 1, column: 1,
+      change: { type: 'css-rule', value: { ...target, property: 'color', value } },
+    });
+    expect(await f.service.execute('ambiguous-css', [f.operation('A.tsx', 'jsx'), operation(css, 'blue')]))
+      .toMatchObject({ success: false, error: expect.stringMatching(/^AMBIGUOUS_TARGET/) });
+    expect(f.read('A.tsx')).toBe(f.source);
+    expect(f.read('page.css')).toBe(css);
+    const unique = '.steps { color: red; }\n';
+    fs.writeFileSync(path.join(f.root, 'page.css'), unique);
+    expect(await f.service.execute('stale-css', [operation(css, 'blue')]))
+      .toMatchObject({ success: false, error: expect.stringMatching(/^STALE_DIGEST/) });
+    expect(await f.service.execute('multiple-declarations', [operation(unique, 'blue; margin: 0')]))
+      .toMatchObject({ success: false, error: expect.stringMatching(/^INVALID_VALUE/) });
+    expect(f.read('page.css')).toBe(unique);
+    expect(f.history).toHaveLength(0);
+  });
+
+  test('inspects and removes an exact inline property without rewriting a shorthand', async () => {
+    const f = fixture();
+    const original = 'const A = () => <button id=\'card\' style={{ padding: \'1rem\', color: \'var(--tone)\', fontWeight: 700 }}>A</button>;';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), original);
+    const expectedDigest = contentDigest(original);
+    const source = { line: 1, column: original.indexOf('<button') + 1, expectedDigest };
+    expect(f.service.inspectInlineStyles('A.tsx', source).declarations)
+      .toEqual({ padding: '1rem', color: 'var(--tone)', fontWeight: '700' });
+    const edit = { ...f.operation('A.tsx', 'remove'), ...source,
+      change: { type: 'remove-style', value: ['color', 'paddingTop'] } };
+    expect(await f.service.preview([edit])).toMatchObject({ success: true, files: [{ file: 'A.tsx' }] });
+    expect(f.read('A.tsx')).toBe(original);
+    expect(await f.service.execute('apply-remove', [edit])).toMatchObject({ success: true });
+    expect(f.read('A.tsx')).toBe(original.replace("color: 'var(--tone)', ", ''));
+    expect(() => f.service.inspectInlineStyles('A.tsx', source)).toThrow(/^STALE_DIGEST/);
+  });
+
+  test('leaves dynamic inline style declarations unchanged', async () => {
+    const f = fixture();
+    const original = 'const A = () => <button style={{ ...theme, color: "red" }}>A</button>;';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), original);
+    const source = { line: 1, column: original.indexOf('<button') + 1, expectedDigest: contentDigest(original) };
+    expect(() => f.service.inspectInlineStyles('A.tsx', source)).toThrow(/^UNSUPPORTED_OPERATION/);
+    expect(await f.service.execute('remove-dynamic', [{ ...f.operation('A.tsx', 'remove'), ...source,
+      change: { type: 'remove-style', value: ['color'] } }]))
+      .toMatchObject({ success: false, error: expect.stringMatching(/^UNSUPPORTED_OPERATION/) });
+    expect(f.read('A.tsx')).toBe(original);
+  });
+
+  test('whole-text editing preserves dynamic JSX children', async () => {
+    const f = fixture();
+    const original = 'const A = () => <button>{prefix} suffix</button>;';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), original);
+    const source = { line: 1, column: original.indexOf('<button') + 1, expectedDigest: contentDigest(original) };
+    expect(f.service.inspectInlineStyles('A.tsx', source)).toMatchObject({ textEditable: false });
+    const edit = { ...f.operation('A.tsx', 'whole-text'), ...source, change: { type: 'text', value: 'New', wholeLiteral: true } };
+    expect(await f.service.preview([edit])).toMatchObject({ success: false });
+    expect(await f.service.execute('whole-text', [edit])).toMatchObject({ success: false });
+    expect(f.read('A.tsx')).toBe(original);
+  });
+
   test('keeps source review compact while preserving exact line positions across edits', () => {
     const before = [
       'remove', 'keep 1', 'keep 2', 'keep 3', 'omitted unchanged', 'keep 5', 'keep 6', 'replace', 'keep 8',
