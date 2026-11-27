@@ -597,6 +597,9 @@ try {
   const appFile = path.join(project, 'App.tsx');
   fs.appendFileSync(appFile, `\ndocument.body.append(<section className="auto-layout-fixture" style={{ width: '300px', height: '220px' }}>
   <p>Alpha layer</p><p>Beta layer</p><p>Gamma layer</p>
+</section>);
+document.body.append(<section className="legacy-layout-fixture">
+  <div style={{ display: 'flex', flexDirection: 'column' }}><p>Legacy layer</p></div>
 </section>);\n`);
   const layoutFixture = reactFrame.locator('.auto-layout-fixture');
   const alpha = layersPanel.getByRole('button', { name: 'Alpha layer', exact: true });
@@ -618,12 +621,26 @@ try {
   assert.deepEqual(await wrapper.locator(':scope > p').allTextContents(), ['Alpha layer', 'Beta layer']);
   await wrapper.and(layoutFixture.locator('[data-glide-selected]')).waitFor();
   await waitForSource(project, code => /<div\s+style=\{\{[^}]*display:\s*['"]flex['"][\s\S]*<p>Alpha layer<\/p><p>Beta layer<\/p>/.test(code));
+  assert.equal(await wrapper.getAttribute('data-gl-auto-layout'), '');
+  const removeLayout = page.getByRole('button', { name: 'Remove auto layout', exact: true });
+  await removeLayout.click();
+  await wrapper.waitFor({ state: 'hidden' });
+  await layoutFixture.locator(':scope > p').nth(2).waitFor();
+  assert.deepEqual(await layoutFixture.locator(':scope > p').allTextContents(), ['Alpha layer', 'Beta layer', 'Gamma layer']);
+  await alpha.and(page.getByRole('button', { pressed: true })).waitFor();
+
+  const legacyWrapper = reactFrame.locator('.legacy-layout-fixture > div');
+  await legacyWrapper.click({ position: { x: 3, y: 3 } });
+  await removeLayout.click();
+  await legacyWrapper.waitFor({ state: 'hidden' });
+  await reactFrame.locator('.legacy-layout-fixture > p').waitFor();
+  console.log('PASS: unwrapping current and legacy auto layouts restores child order and selection');
 
   const fixtureLayer = layersPanel.getByRole('button', { name: 'auto-layout-fixture', exact: true });
   await fixtureLayer.click();
   await reactFrame.locator('.auto-layout-fixture[data-glide-selected]').waitFor();
   await fixtureLayer.and(page.getByRole('button', { pressed: true })).waitFor();
-  const fixtureHeading = layoutFixture.locator(':scope > p');
+  const fixtureHeading = layoutFixture.locator(':scope > p').last();
   await fixtureHeading.evaluate(el => { el.tabIndex = -1; el.focus(); });
   await page.keyboard.press('Shift+A');
   await layoutFixture.and(reactFrame.locator('section[style*="display: flex"]')).waitFor();

@@ -36,3 +36,13 @@ export function previewSizing(element: HTMLElement | SVGElement, computed: CSSSt
   const { width = '', height = '', flexGrow = '', flexBasis = '' } = element.style || {};
   return { mainAxis, width, height, flexGrow, flexBasis };
 }
+
+/** Recognize new wrappers and the inline-only wrappers emitted before they were marked. */
+export function isPreviewAutoLayoutWrapper(element: HTMLElement, source: string, hover: string, selected: string): boolean {
+  if (element.localName !== 'div') return false;
+  const marker = 'data-gl-auto-layout';
+  const allowed = ['style', marker, source, hover, selected];
+  return element.getAttributeNames().every(name => allowed.includes(name))
+    && (element.getAttribute(marker) === '' || element.style.display === 'flex'
+      && ['row', 'column', 'row-reverse', 'column-reverse'].includes(element.style.flexDirection));
+}

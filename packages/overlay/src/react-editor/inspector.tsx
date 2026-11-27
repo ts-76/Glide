@@ -1,4 +1,5 @@
 import { startTransition, useActionState, useOptimistic, useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
 import { Icon } from '@astryxdesign/core/Icon';
 import { Selector } from '@astryxdesign/core/Selector';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -236,7 +237,11 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
             )}
           </section>
           <section className="inspector-section">
-            <h3>Layout</h3>
+            <div className="inspector-section-heading">
+              <h3>Layout</h3>
+              {snapshot.removableAutoLayout && <Button label="Remove auto layout" size="sm" variant="ghost"
+                isDisabled={disabled || snapshot.interacting} onClick={() => void editor.removeAutoLayout()} />}
+            </div>
             <StyleSelect {...context} property="display" label="Display" options={displayOptions} />
             {isFlex && <>
               <StyleSelect {...context} property="flexDirection" label="Direction" options={directionOptions} />

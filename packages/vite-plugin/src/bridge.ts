@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, isAutoLayoutShortcut, previewSizing) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, isAutoLayoutShortcut, previewSizing, isPreviewAutoLayoutWrapper) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -261,6 +261,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       alt: alt || undefined,
       src: src || undefined,
       imageLabel: imageLabel || undefined,
+      autoLayout: isPreviewAutoLayoutWrapper(el, '__GLIDE_SOURCE_ATTR__', '__GLIDE_HOVER_ATTR__', '__GLIDE_SELECTED_ATTR__') || undefined,
       children: children
     };
   }

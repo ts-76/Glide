@@ -51,7 +51,7 @@ function matchesLayers(nodes: Layer[], query: string): Layer[] {
   if (!query) return nodes;
   return nodes.flatMap(layer => {
     const children = matchesLayers(layer.children, query);
-    const label = [layer.name, layer.text, layer.className].filter(Boolean).join(' ').toLowerCase();
+    const label = [layer.name, layer.text, layer.className, layer.autoLayout && 'Auto layout'].filter(Boolean).join(' ').toLowerCase();
     return children.length || label.includes(query) ? [{ ...layer, children }] : [];
   });
 }
@@ -100,7 +100,7 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
           const open = query || !closed.has(layer.instanceId);
           const selected = snapshot.selectedIds.includes(layer.instanceId);
           const hovered = snapshot.hovered === layer.instanceId;
-          const label = layer.text || layer.className?.split(' ')[0] || layer.name;
+          const label = layer.autoLayout ? 'Auto layout' : layer.text || layer.className?.split(' ')[0] || layer.name;
           return (
             <li key={layer.instanceId}>
               <div className="layer-row" data-selected={selected} data-hovered={hovered}
@@ -115,7 +115,7 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
                 ) : <span className="layer-spacer" aria-hidden="true" />}
                 <button type="button" className="layer-select" aria-pressed={selected} data-primary={selectedId === layer.instanceId}
                   onClick={event => editor.select(layer, event.shiftKey)} title={label}>
-                  <Icon icon={layerIcon(layer.name)} size="sm" className="layer-type" aria-hidden="true" />
+                  <Icon icon={layer.autoLayout ? LayoutList : layerIcon(layer.name)} size="sm" className="layer-type" aria-hidden="true" />
                   <span className="layer-label">{label}</span>
                 </button>
               </div>

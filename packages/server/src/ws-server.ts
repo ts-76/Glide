@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, isAutoLayoutShortcut, previewSizing } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, isAutoLayoutShortcut, isPreviewAutoLayoutWrapper, previewSizing } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -305,6 +305,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       alt: alt || undefined,
       src: src || undefined,
       imageLabel: imageLabel || undefined,
+      autoLayout: (${isPreviewAutoLayoutWrapper.toString()})(el, '${sourceAttr}', '${hoverAttr}', '${selectedAttr}') || undefined,
       children: children
     };
   }

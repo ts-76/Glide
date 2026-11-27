@@ -301,6 +301,13 @@ body { margin: 0; }
   font-weight: 650;
 }
 .inspector-section h3 span { color: var(--editor-muted); font-weight: 400; }
+.inspector-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.inspector-section-heading h3 { margin: 0; }
 .inspector-row {
   display: grid;
   grid-template-columns: 62px minmax(0, 1fr);

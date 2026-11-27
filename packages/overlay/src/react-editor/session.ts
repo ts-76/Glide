@@ -16,6 +16,7 @@ export interface Layer {
   name: string;
   text?: string;
   className?: string;
+  autoLayout?: boolean;
   children: Layer[];
 }
 
@@ -40,6 +41,7 @@ interface EditorSnapshot {
   title: string;
   interacting: boolean;
   sourceReady: boolean;
+  removableAutoLayout: boolean;
   saving: boolean;
   error: string | null;
   layoutError: string | null;
@@ -70,7 +72,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let held: MessageEvent[] = [];
   let treeSignature = '';
   let restoreIndex: number | undefined;
-  let wrapperAnchor: string | undefined;
+  let selectAfterRender: { source: string; parent: boolean } | undefined;
   let pending: {
     id: string;
     applied: (selectionRemaps: SelectionRemap[]) => void;
@@ -81,7 +83,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let snapshot: EditorSnapshot = {
     connection: 'connecting', layers: [], selection: null, selectedIds: [], hovered: null,
     previewReady: false, title: 'Live preview', interacting: false,
-    sourceReady: false, saving: false, error: null, layoutError: null,
+    sourceReady: false, removableAutoLayout: false, saving: false, error: null, layoutError: null,
   };
 
   function update(change: Partial<EditorSnapshot>) {
@@ -132,6 +134,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     const source = snapshot.selection && sourceRef(snapshot.selection.source);
     const digest = source && digests.get(source.file);
     if (snapshot.sourceReady !== !!digest) update({ sourceReady: !!digest });
+    const selection = snapshot.selection;
+    const removableAutoLayout = !!selection && snapshot.selectedIds.length === 1 && selection.sharedInstances === 1
+      && layerPath(snapshot.layers, selection.instanceId)?.at(-1)?.autoLayout === true;
+    if (snapshot.removableAutoLayout !== removableAutoLayout) update({ removableAutoLayout });
     if (source && !digest) requestSource(source.file);
   }
 
@@ -208,7 +214,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     if (data.type === 'glide:ready') {
       const selected = snapshot.selection;
       // The bridge assigns new identities on a full iframe reload. Restore the same source occurrence.
-      restoreIndex = selected && !wrapperAnchor ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
+      restoreIndex = selected && !selectAfterRender ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
         .findIndex(layer => layer.instanceId === selected.instanceId)) : undefined;
       update({
         previewReady: true, hovered: null, sourceReady: false, selectedIds: [],
@@ -223,12 +229,12 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         treeSignature = signature;
         update({ layers: data.tree });
       }
-      if (data.rendered && wrapperAnchor) {
-        const anchor = findLayers(data.tree, wrapperAnchor)[0];
-        const wrapper = anchor && layerPath(data.tree, anchor.instanceId)?.at(-2);
-        if (wrapper) {
-          wrapperAnchor = undefined;
-          sendToPreview({ type: 'glide:select-element-by-id', id: wrapper.id, instanceId: wrapper.instanceId });
+      if (data.rendered && selectAfterRender) {
+        const anchor = findLayers(data.tree, selectAfterRender.source)[0];
+        const layer = anchor && selectAfterRender.parent ? layerPath(data.tree, anchor.instanceId)?.at(-2) : anchor;
+        if (layer) {
+          selectAfterRender = undefined;
+          sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId });
         }
       }
       if (restoreIndex !== undefined && snapshot.selection && data.tree.length) {
@@ -244,7 +250,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         return;
       }
       if (typeof data.source !== 'string' || !data.computedStyles) return;
-      if (wrapperAnchor && data.refresh) return;
+      if (selectAfterRender && data.refresh) return;
       restoreIndex = undefined;
       const source = liveSource(data.source);
       const selectedIds = data.isShift || data.refresh
@@ -260,11 +266,12 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       refreshMapping();
     } else if (data.type === 'glide:clear-selection') {
       restoreIndex = undefined;
-      update({ selection: null, selectedIds: [], sourceReady: false, layoutError: null });
+      update({ selection: null, selectedIds: [], sourceReady: false, removableAutoLayout: false, layoutError: null });
     } else if (data.type === 'glide:element-deselected') {
       const selectedIds = snapshot.selectedIds.filter(id => id !== data.instanceId);
       const wasPrimary = snapshot.selection?.instanceId === data.instanceId;
       update({ selectedIds, layoutError: null, ...(wasPrimary ? { selection: null, sourceReady: false } : {}) });
+      refreshMapping();
     } else if (data.type === 'glide:auto-layout-shortcut') {
       void addAutoLayout();
     } else if (data.type === 'glide:element-hover-exit') update({ hovered: null });
@@ -332,10 +339,33 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       }
       const anchor = selection.source;
       await mutate(selection, { type: 'auto-layout', sources, direction: 'column' }, remaps => {
-        wrapperAnchor = mapping.remap(anchor, remaps);
+        selectAfterRender = { source: mapping.remap(anchor, remaps), parent: true };
       });
     } catch (error) {
       update({ layoutError: (error instanceof Error ? error.message : 'Glide could not add auto layout.').replace(/^[A-Z_]+: /, '') });
+    }
+  }
+
+  async function removeAutoLayout() {
+    const { selection, layers, removableAutoLayout } = snapshot;
+    if (!selection || !removableAutoLayout || !snapshot.sourceReady || snapshot.saving || snapshot.interacting) return;
+    const path = layerPath(layers, selection.instanceId);
+    const file = sourceRef(selection.source)?.file;
+    const candidates = [...(path?.at(-1)?.children ?? []), path?.at(-2)];
+    const replacement = candidates.find(layer => layer && sourceRef(layer.id)?.file === file);
+    const replacementSource = replacement && liveSource(replacement.id);
+    update({ layoutError: null });
+    try {
+      await mutate(selection, { type: 'remove-auto-layout' }, remaps => {
+        if (replacementSource) {
+          selectAfterRender = { source: mapping.remap(replacementSource, remaps), parent: false };
+        }
+        restoreIndex = undefined;
+        update({ selection: null, selectedIds: [], sourceReady: false, removableAutoLayout: false });
+        sendToPreview({ type: 'glide:clear-selection' });
+      });
+    } catch (error) {
+      update({ layoutError: (error instanceof Error ? error.message : 'Glide could not remove auto layout.').replace(/^[A-Z_]+: /, '') });
     }
   }
 
@@ -351,6 +381,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     getSnapshot: () => snapshot,
     setInteractionMode,
     addAutoLayout,
+    removeAutoLayout,
     attachFrame(element: HTMLIFrameElement | null) { frame = element; },
     start() {
       window.addEventListener('message', receivePreview);

@@ -20,13 +20,42 @@ export interface StructuralChange {
   direction?: 'row' | 'column';
 }
 
-export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'auto-layout', 'ungroup', 'reorder', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position']);
+export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'auto-layout', 'ungroup', 'remove-auto-layout', 'reorder', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position']);
 
 const flowContainers = new Set(['article', 'aside', 'body', 'dd', 'div', 'fieldset', 'figcaption', 'figure',
   'footer', 'form', 'header', 'li', 'main', 'nav', 'section', 'td', 'th']);
 
 const traverse = (traverseModule as any).default || traverseModule;
 const workspaceAttributes = ['data-gl-workspace-id', 'data-gl-workspace-x', 'data-gl-workspace-y'];
+const autoLayoutMarker = 'data-gl-auto-layout';
+
+function isAutoLayoutWrapper(node: t.JSXElement): boolean {
+  const { name, attributes } = node.openingElement;
+  if (!t.isJSXIdentifier(name, { name: 'div' })) return false;
+  let marked = false;
+  let styles: Map<string, string | number> | undefined;
+  for (const attribute of attributes) {
+    if (!t.isJSXAttribute(attribute)) return false;
+    if (t.isJSXIdentifier(attribute.name, { name: autoLayoutMarker })
+        && !marked && t.isStringLiteral(attribute.value, { value: '' })) {
+      marked = true;
+      continue;
+    }
+    if (!t.isJSXIdentifier(attribute.name, { name: 'style' }) || styles
+        || !t.isJSXExpressionContainer(attribute.value) || !t.isObjectExpression(attribute.value.expression)) return false;
+    styles = new Map();
+    for (const property of attribute.value.expression.properties) {
+      if (!t.isObjectProperty(property) || property.computed
+          || (!t.isIdentifier(property.key) && !t.isStringLiteral(property.key))
+          || (!t.isStringLiteral(property.value) && !t.isNumericLiteral(property.value))) return false;
+      const name = t.isIdentifier(property.key) ? property.key.name : property.key.value;
+      if (styles.has(name)) return false;
+      styles.set(name, property.value.value);
+    }
+  }
+  return marked || styles?.get('display') === 'flex'
+    && ['row', 'column', 'row-reverse', 'column-reverse'].includes(String(styles.get('flexDirection')));
+}
 
 export function workspaceAttribute(node: t.JSXElement, name: string): string | undefined {
   const attribute = node.openingElement.attributes.find(item => t.isJSXAttribute(item) && t.isJSXIdentifier(item.name, { name }));
@@ -212,6 +241,13 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     parent.children.splice(index, 1, ...target.children);
     return;
   }
+  if (change.type === 'remove-auto-layout') {
+    if (!isAutoLayoutWrapper(target)) {
+      throw new Error('UNSUPPORTED_OPERATION: Remove auto layout only from a wrapper without other attributes or dynamic styles.');
+    }
+    parent.children.splice(index, 1, ...target.children);
+    return;
+  }
   if (change.type === 'group' || change.type === 'auto-layout') {
     const auto = change.type === 'auto-layout';
     if (!change.sources || change.sources.length < (auto ? 1 : 2)) {
@@ -230,6 +266,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       const properties = Object.entries({ display: 'flex', flexDirection: change.direction })
         .map(([key, value]) => t.objectProperty(t.identifier(key), t.stringLiteral(value)));
       attributes.push(t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(properties))));
+      attributes.push(t.jsxAttribute(t.jsxIdentifier(autoLayoutMarker), t.stringLiteral('')));
     }
     const selected = change.sources.map(resolve);
     if (!selected.includes(target)) throw new Error('INVALID_TARGET: The group must include the selected target.');
