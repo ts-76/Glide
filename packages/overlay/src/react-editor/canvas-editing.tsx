@@ -28,6 +28,7 @@ interface Drag {
   target: Selection;
   gesture: Gesture;
   handle?: HTMLButtonElement;
+  isShift?: boolean;
   pointerId: number;
   x: number;
   y: number;
@@ -90,13 +91,13 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     return () => editor.setCanvasDragTarget(null, 0);
   }, [editor, dragTarget, scale]);
 
-  const reset = useCallback(() => {
+  const reset = useCallback((cancelPreview = true) => {
     const resize = current.current;
     if (!resize) return;
     current.current = null;
     if (resize.frame !== undefined) cancelAnimationFrame(resize.frame);
     if (resize.handle?.hasPointerCapture(resize.pointerId)) resize.handle.releasePointerCapture(resize.pointerId);
-    if (!resize.handle) editor.cancelCanvasDrag(resize.pointerId);
+    if (cancelPreview && !resize.handle) editor.cancelCanvasDrag(resize.pointerId);
     if (resize.previewed) editor.setCanvasStylePreview(resize.target);
     setLanding(null);
     setAlignment(previous => previous.x === undefined && previous.y === undefined ? previous : {});
@@ -140,6 +141,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
       target: selection,
       gesture,
       handle: event.currentTarget,
+      isShift: event.shiftKey,
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
@@ -215,8 +217,13 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     const drag = current.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const { styles, destination: desired } = editAt(drag, event);
-    const point = 'direction' in drag.gesture || !drag.preview ? undefined : dragPoint(drag, event);
-    reset();
+    const currentPoint = dragPoint(drag, event);
+    const point = 'direction' in drag.gesture || !drag.preview ? undefined : currentPoint;
+    reset(false);
+    if (drag.handle && !drag.preview && !Object.keys(styles).length && currentPoint) {
+      editor.selectCanvasPoint(currentPoint, !!drag.isShift);
+      return;
+    }
     if (!point) {
       await save(drag.target, styles);
       return;
@@ -266,7 +273,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     } else if (active && !active.handle && active.pointerId === event.pointerId && active.target.instanceId === event.instanceId) {
       if (event.phase === 'move') move(event);
       else if (event.phase === 'end') void finish(event);
-      else reset();
+      else reset(false);
     }
   });
 
@@ -307,8 +314,8 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     onPointerDown: (event: PointerEvent<HTMLButtonElement>) => begin(event, gesture),
     onPointerMove: move,
     onPointerUp: finish,
-    onPointerCancel: reset,
-    onLostPointerCapture: reset,
+    onPointerCancel: () => reset(),
+    onLostPointerCapture: () => reset(),
     onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void nudge(event, gesture),
   });
 

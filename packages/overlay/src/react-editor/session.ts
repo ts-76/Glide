@@ -680,6 +680,9 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const rect = frame?.getBoundingClientRect();
       return rect && { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
     },
+    selectCanvasPoint(point: { x: number; y: number }, isShift: boolean) {
+      sendToPreview({ type: 'glide:workbench-select-point', ...point, isShift });
+    },
     canvasPlacement(instanceId: string, point: { x: number; y: number }, measureAbsolute = false) {
       return new Promise<CanvasPlacement | undefined>(resolve => {
         const requestId = crypto.randomUUID();

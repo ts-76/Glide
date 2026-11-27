@@ -1073,6 +1073,30 @@ document.body.append(<section className="legacy-layout-fixture">
   assert.deepEqual(errors, []);
   console.log('PASS: absolute mode preserves the chosen pixels, and Auto mode returns the card to flow');
 
+  fs.appendFileSync(appFile, `\ndocument.body.append(<section className="edge-selection-fixture"
+    style={{ position: 'fixed', left: '100px', top: '70px', display: 'flex', width: '360px', height: '70px' }}>
+    <button type="button" style={{ width: '160px' }}>Select behind the border</button>
+    <button type="button" style={{ width: '160px' }}>Second edge target</button>
+  </section>);\n`);
+  const edgeFixture = reactFrame.locator('.edge-selection-fixture');
+  const edgeTarget = edgeFixture.getByRole('button', { name: 'Select behind the border', exact: true });
+  const edgeLayer = layersPanel.getByRole('button', { name: 'Select behind the border', exact: true });
+  const containerLayer = layersPanel.getByRole('button', { name: 'edge-selection-fixture', exact: true });
+  await containerLayer.click();
+  await edgeFixture.and(reactFrame.locator('[data-glide-workbench-draggable]')).waitFor();
+  const edgeBefore = fs.readFileSync(appFile, 'utf8');
+  const edgeBox = await edgeTarget.boundingBox();
+  assert.ok(edgeBox);
+  const edgePoint = { x: edgeBox.x + edgeBox.width / 3, y: edgeBox.y + 1.5 };
+  assert.ok(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('glide-canvas-move-border'), edgePoint));
+  await page.mouse.click(edgePoint.x, edgePoint.y);
+  await edgeLayer.and(page.getByRole('button', { pressed: true })).waitFor();
+  await edgeTarget.and(reactFrame.locator('[data-glide-selected]')).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), edgeBefore);
+  assert.deepEqual(errors, []);
+  console.log('PASS: a short click on the move border selects the element under it without moving the layer');
+
+
 
 } finally {
   await browser?.close();

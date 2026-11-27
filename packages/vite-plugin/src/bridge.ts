@@ -1465,6 +1465,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
     if (!e.data) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
+    if (e.data.type === 'glide:workbench-select-point') {
+      if (!interactionMode && Number.isFinite(e.data.x) && Number.isFinite(e.data.y)) {
+        var hit = resolveElementAtPoint(e.data.x, e.data.y);
+        if (hit) selectPointerElement(hit, !!e.data.isShift);
+      }
+      return;
+    }
     if (e.data.type === 'glide:workbench-landings') {
       var moving = e.data.instanceId && elementInstances.find(e.data.instanceId);
       var candidates = moving && !interactionMode
