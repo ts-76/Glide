@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -14,6 +14,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   window.__glide_initialized__ = true;
   var elementInstances = createElementInstances();
   var previewOverrides = createPreviewOverrides();
+  var workbenchDrag = createWorkbenchDrag(window);
 
   // Inject highlight styles
   var style = document.createElement('style');
@@ -21,11 +22,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   style.textContent = [
     'html:not([data-glide-workbench-overlay]) [__GLIDE_HOVER_ATTR__]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
     'html:not([data-glide-workbench-overlay]) [__GLIDE_SELECTED_ATTR__]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
-    'html[data-glide-workbench-overlay] [__GLIDE_HOVER_ATTR__]:not([__GLIDE_SELECTED_ATTR__]){outline:1px solid #5187eb!important;outline-offset:0!important;}',
+    'html[data-glide-workbench-overlay]:not([data-glide-workbench-dragging]) [__GLIDE_HOVER_ATTR__]:not([__GLIDE_SELECTED_ATTR__]){outline:1px solid #5187eb!important;outline-offset:0!important;}',
     'html[data-glide-workbench-overlay="multiple"] [__GLIDE_SELECTED_ATTR__]{outline:1px solid #3478ed!important;outline-offset:0!important;}',
     // Editing must preserve authored layout, typography and gradient paint.
     'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { animation: none !important; transition: none !important; caret-color: transparent; }',
-    'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }'
+    'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }',
+    'html[data-glide-design-mode] :is([data-glide-workbench-draggable], [data-glide-workbench-draggable] *):not([contenteditable], [contenteditable] *){cursor:grab!important;} html[data-glide-design-mode] [data-glide-workbench-draggable]{touch-action:none;} html[data-glide-workbench-dragging] :is([data-glide-workbench-draggable], [data-glide-workbench-draggable] *){cursor:grabbing!important;}'
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
@@ -1001,13 +1003,41 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     rafId = requestAnimationFrame(rafDragLoop);
   }
 
+  function selectPointerElement(target, isShift) {
+    if (!isShift) {
+      var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
+      for (var i = 0; i < old.length; i++) {
+        old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
+      }
+    }
+
+    if (isShift && target.hasAttribute('__GLIDE_SELECTED_ATTR__')) {
+      deselectElement(target);
+    } else {
+      selected = target;
+      target.setAttribute('__GLIDE_SELECTED_ATTR__', '');
+      sendMsgForAny('glide:element-selected', target, isShift);
+    }
+  }
+
   document.addEventListener('pointerdown', function(e) {
     if (interactionMode) return;
+    workbenchDrag.clearClick();
     if (e.target.isContentEditable) {
       return;
     }
     var selectTarget = resolveElementAtPoint(e.clientX, e.clientY);
     var isShift = !!e.shiftKey;
+
+    if (document.documentElement.hasAttribute('data-glide-workbench-overlay')) {
+      if (!selectTarget || !e.isPrimary || e.button !== 0) return;
+      if (!workbenchDrag.begin(e, selectTarget, function() { selectPointerElement(selectTarget, false); })) {
+        selectPointerElement(selectTarget, isShift);
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
 
     if (selectTarget) {
       // Clear hover when starting a drag
@@ -1026,20 +1056,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       currentDx = 0;
       currentDy = 0;
 
-      if (!isShift) {
-        var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-        for (var i = 0; i < old.length; i++) {
-          old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
-        }
-      }
-
-      if (isShift && selectTarget.hasAttribute('__GLIDE_SELECTED_ATTR__')) {
-        deselectElement(selectTarget);
-      } else {
-        selected = selectTarget;
-        selectTarget.setAttribute('__GLIDE_SELECTED_ATTR__', '');
-        sendMsgForAny('glide:element-selected', selectTarget, isShift);
-      }
+      selectPointerElement(selectTarget, isShift);
 
       var cs = window.getComputedStyle(selectTarget);
       initialPosition = cs.position;
@@ -1080,6 +1097,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   document.addEventListener('pointermove', function(e) {
     if (interactionMode) return;
+    if (workbenchDrag.move(e)) return;
     if (dragCandidate && !isDragging) {
       var moveDist = Math.hypot(e.clientX - startX, e.clientY - startY);
       if (moveDist >= 3) {
@@ -1163,6 +1181,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   document.addEventListener('pointerup', function(e) {
     if (interactionMode) return;
+    if (workbenchDrag.end(e)) return;
     if (isDragging && dragEl) {
       isDragging = false;
       if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
@@ -1254,7 +1273,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
-  document.addEventListener('pointercancel', function() {
+  document.addEventListener('lostpointercapture', function(e) { workbenchDrag.cancel(e.pointerId); }, true);
+  document.addEventListener('pointercancel', function(e) {
+    if (workbenchDrag.cancel(e.pointerId)) return;
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     if (dragEl) restoreInlineStyles(dragEl, dragOriginalStyles);
     dragOriginalStyles = null;
@@ -1299,6 +1320,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }, true);
 
   document.addEventListener('click', function(e) {
+    if (workbenchDrag.consumeClick(e)) return;
     if (interactionMode || e.target.isContentEditable) return;
     var target = e.target;
     if (target.nodeType === 3) target = target.parentNode;
@@ -1417,6 +1439,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }, true);
 
   window.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && workbenchDrag.cancel()) {
+      e.preventDefault();
+      return;
+    }
     var action = editorShortcuts && !interactionMode && editorShortcut(e);
     if (action) {
       e.preventDefault();
@@ -1439,6 +1465,14 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
     if (!e.data) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
+    if (e.data.type === 'glide:workbench-drag-target') {
+      workbenchDrag.setTarget(e.data.instanceId ? elementInstances.find(e.data.instanceId) : null, e.data.instanceId, e.data.scale);
+      return;
+    }
+    if (e.data.type === 'glide:workbench-drag-cancel') {
+      workbenchDrag.cancel(e.data.pointerId);
+      return;
+    }
     if (e.data.type === 'glide:workbench-overlay') {
       document.documentElement.setAttribute('data-glide-workbench-overlay', e.data.multiple ? 'multiple' : 'single');
     }
@@ -1452,6 +1486,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     if (e.data.type === 'glide:set-interaction-mode') {
       interactionMode = !!e.data.enabled;
+      if (interactionMode) workbenchDrag.setTarget(null, '', 0);
       if (document.documentElement) {
         if (interactionMode) document.documentElement.removeAttribute('data-glide-design-mode');
         else document.documentElement.setAttribute('data-glide-design-mode', '');

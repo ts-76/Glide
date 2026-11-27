@@ -1,6 +1,6 @@
 import { Plugin } from 'vite';
 import * as path from 'path';
-import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
+import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
 import { GlideServer } from '@srivarsank/server';
 import { glideBridge } from './bridge.js';
 import { stampJSX } from './stamp-jsx.js';
@@ -25,7 +25,7 @@ export function buildBridgeScript(
   selectedAttr: string,
   snapThresholdPx: number
 ): string {
-  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()}, ${createElementInstances.toString()}, ${editorShortcut.toString()}, ${previewSizing.toString()}, ${isPreviewAutoLayoutWrapper.toString()}, ${createPreviewOverrides.toString()});`;
+  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()}, ${createElementInstances.toString()}, ${editorShortcut.toString()}, ${previewSizing.toString()}, ${isPreviewAutoLayoutWrapper.toString()}, ${createPreviewOverrides.toString()}, ${createWorkbenchDrag.toString()});`;
   // Replacer functions insert the names literally; a replacement string would expand `$&`.
   return '\n' + call
     .replace(/__GLIDE_SOURCE_ATTR__/g, () => sourceAttr)

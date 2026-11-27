@@ -815,6 +815,13 @@ document.body.append(<section className="legacy-layout-fixture">
   assert.deepEqual(errors, []);
   console.log('PASS: drag into an empty parent, retain descendants and selection, and Undo/Redo the move');
 
+  await relocatedLayer.click();
+  const descendant = reparentFixture.getByText('Keep this descendant', { exact: true });
+  await reparentFixture.locator('.relocated-layer[data-glide-workbench-draggable]').waitFor();
+  await descendant.click();
+  await layersPanel.getByRole('button', { name: 'Keep this descendant', exact: true, pressed: true }).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), afterReparent);
+
   fs.appendFileSync(appFile, `\ndocument.body.append(<p className="direct-edit-fixture" style={{ position: 'fixed', left: '100px', top: '100px', width: '120px', height: '48px' }}>Canvas text</p>);\n`);
   const direct = reactFrame.locator('.direct-edit-fixture');
   await direct.waitFor();
@@ -897,8 +904,8 @@ document.body.append(<section className="legacy-layout-fixture">
 
   await layersPanel.getByRole('button', { name: 'Edited on the canvas', exact: true }).click();
   const leftRuler = page.getByRole('button', { name: 'Draw vertical guide', exact: true });
-  const moveGrip = page.getByRole('button', { name: 'Move layer', exact: true });
-  await moveGrip.waitFor();
+  const moveBorder = page.getByRole('button', { name: 'Move layer', exact: true });
+  await moveBorder.waitFor();
   await reactFrame.locator('html[data-glide-workbench-overlay="single"]').waitFor();
   assert.equal(await page.locator('.canvas-selection-size').textContent(), '160 × 60');
   assert.equal(await page.locator('.ruler-selection').count(), 2);
@@ -933,17 +940,26 @@ document.body.append(<section className="legacy-layout-fixture">
   const guide = page.getByRole('button', { name: /^Vertical guide at \d+ px$/ });
   await guide.waitFor();
   const guideX = Number((await guide.getAttribute('aria-label')).match(/\d+/)[0]);
-  const hover = await moveGrip.boundingBox();
-  assert.ok(hover);
-  const x = hover.x + hover.width / 2;
-  const y = hover.y + hover.height / 2;
+  await direct.and(reactFrame.locator('[data-glide-workbench-draggable]')).waitFor();
+  const x = movingBox.x + movingBox.width / 2;
+  const y = movingBox.y + movingBox.height / 2;
   const moveX = x + (guideX - startX) * guideScale - 3;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(moveX, y, { steps: 5 });
-  await page.locator('.glide-canvas-snap-guide[data-axis="x"]').waitFor();
-  assert.ok(Math.abs(await direct.evaluate(element => element.getBoundingClientRect().left) - guideX) <= 1);
+  const snapGuide = page.locator('.glide-canvas-snap-guide[data-axis="x"]');
+  async function dragBodyToGuide() {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(moveX, y, { steps: 5 });
+    await snapGuide.waitFor();
+    assert.ok(Math.abs(await direct.evaluate(element => element.getBoundingClientRect().left) - guideX) <= 1);
+    assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  }
+  await dragBodyToGuide();
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await snapGuide.waitFor({ state: 'detached' });
+  await direct.and(reactFrame.locator('[style]:not([style*="translate"])')).waitFor();
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  await dragBodyToGuide();
   await page.mouse.up();
   await waitForSource(project, code => /direct-edit-fixture[^>]*translate:\s*['"]/.test(code));
   await direct.and(reactFrame.locator('[style*="translate:"]')).waitFor();
@@ -955,7 +971,29 @@ document.body.append(<section className="legacy-layout-fixture">
   await direct.and(reactFrame.locator('[style]:not([style*="translate"])')).waitFor();
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
   assert.deepEqual(errors, []);
-  console.log('PASS: ruler guide drag, canvas snap before source save, guide deletion, and Undo of the move');
+  console.log('PASS: dragging the element body snaps to guides, supports Escape, and saves one undoable move');
+
+  await layersPanel.getByRole('button', { name: 'Edited on the canvas', exact: true }).click();
+  await moveBorder.waitFor();
+  const borderBox = await moveBorder.boundingBox();
+  assert.ok(borderBox);
+  const borderX = borderBox.x + borderBox.width / 4;
+  const borderY = borderBox.y + 3;
+  assert.ok(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('glide-canvas-move-border'),
+    { x: borderX, y: borderY }));
+  await page.mouse.move(borderX, borderY);
+  await page.mouse.down();
+  await page.mouse.move(borderX + 24, borderY, { steps: 5 });
+  await direct.and(reactFrame.locator('[style*="translate:"]')).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  await page.mouse.up();
+  await waitForSource(project, code => /direct-edit-fixture[^>]*translate:\s*['"]/.test(code));
+  await direct.and(reactFrame.locator('[style*="translate:"]')).waitFor();
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await direct.and(reactFrame.locator('[style]:not([style*="translate"])')).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  assert.deepEqual(errors, []);
+  console.log('PASS: the selection border moves a layer and retains the resize and inline text entry points');
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

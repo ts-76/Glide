@@ -171,6 +171,22 @@ try {
   await reactItems.nth(2).and(page.locator('[data-glide-selected]')).waitFor();
   assert.equal(await reactItems.nth(1).getAttribute('data-glide-selected'), null);
   console.log('PASS: React editor hosted redirect, separate preview origin, and independent repeated layers');
+
+  const workbenchFrame = page.frameLocator('iframe[title="App preview"]');
+  const workbenchButton = workbenchFrame.getByRole('button', { name: 'Hosted button', exact: true });
+  await workbenchButton.click();
+  await workbenchButton.and(workbenchFrame.locator('[data-glide-workbench-draggable]')).waitFor();
+  const dragBox = await workbenchButton.boundingBox();
+  const beforeMove = read();
+  assert.ok(dragBox);
+  await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + dragBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dragBox.x + dragBox.width / 2 + 44, dragBox.y + dragBox.height / 2, { steps: 6 });
+  await workbenchButton.and(workbenchFrame.locator('[style*="translate:"]')).waitFor();
+  assert.equal(read(), beforeMove);
+  await page.mouse.up();
+  await waitForSource(code => code.includes('translate:'), 'workbench body drag');
+  console.log('PASS: React workbench drags the selected element across origins through the hosted bridge');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

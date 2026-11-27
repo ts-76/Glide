@@ -1,4 +1,4 @@
-import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing, type SourcePreviewResult } from '@srivarsank/core';
+import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -94,6 +94,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   const sourceReads = new Map<string, (digest?: string) => void>();
   const restoredFiles = new Set<string>();
   const listeners = new Set<() => void>();
+  const canvasDragListeners = new Set<(event: WorkbenchDrag) => void>();
   let frame: HTMLIFrameElement | null = null;
   let socket: WebSocket | null = null;
   let remapsWaitingForRender: SelectionRemap[][] = [];
@@ -387,6 +388,12 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const wasPrimary = snapshot.selection?.instanceId === data.instanceId;
       update({ selectedIds, actionError: null, ...(wasPrimary ? { selection: null, sourceReady: false } : {}) });
       refreshMapping();
+    } else if (data.type === 'glide:workbench-drag') {
+      if (['start', 'move', 'end', 'cancel'].includes(data.phase) && typeof data.instanceId === 'string'
+          && Number.isInteger(data.pointerId) && Number.isFinite(data.clientX) && Number.isFinite(data.clientY)
+          && typeof data.altKey === 'boolean') {
+        canvasDragListeners.forEach(listener => listener(data));
+      }
     } else if (data.type === 'glide:inline-text-edit') {
       if (typeof data.source === 'string' && typeof data.value === 'string'
           && typeof data.instanceId === 'string' && typeof data.previousValue === 'string') {
@@ -656,6 +663,16 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     changeHistory,
     reportActionError,
     setCanvasStylePreview,
+    setCanvasDragTarget(instanceId: string | null, scale: number) {
+      sendToPreview({ type: 'glide:workbench-drag-target', instanceId, scale });
+    },
+    cancelCanvasDrag(pointerId: number) {
+      sendToPreview({ type: 'glide:workbench-drag-cancel', pointerId });
+    },
+    subscribeCanvasDrag(listener: (event: WorkbenchDrag) => void) {
+      canvasDragListeners.add(listener);
+      return () => { canvasDragListeners.delete(listener); };
+    },
     writeStyles,
     writeText,
     prepareLayerMove,

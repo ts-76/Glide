@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { GripHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import type { WorkbenchDrag } from '@srivarsank/core';
 import { moveLayer, parseTranslate, type CanvasGuide, type Point } from './canvas-move.js';
 import { canEditCanvasSelection, type EditorSession, type Selection, type StyleProperty } from './session.js';
 import { sizeStyles } from './sizing.js';
@@ -21,10 +21,12 @@ type Handle = typeof handles[number];
 type Styles = Partial<Record<StyleProperty, string>>;
 type Gesture = { direction: Handle } | { rect: NonNullable<Selection['rect']>; translate: Point };
 
+type DragPoint = Pick<WorkbenchDrag, 'pointerId' | 'clientX' | 'clientY' | 'altKey'>;
+
 interface Drag {
   target: Selection;
   gesture: Gesture;
-  handle: HTMLButtonElement;
+  handle?: HTMLButtonElement;
   pointerId: number;
   x: number;
   y: number;
@@ -67,13 +69,26 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
   const current = useRef<Drag | null>(null);
   const [alignment, setAlignment] = useState<Partial<Point>>({});
   const canEdit = canEditCanvasSelection(snapshot, selection);
+  const rect = selection?.rect;
+  const hasHandles = snapshot.sourceReady && selection?.sharedInstances === 1;
+  const translate = parseTranslate(selection?.styles.translate);
+  const movement = hasHandles && rect && rect.width > 0 && rect.height > 0
+    && translate && CSS.supports('translate', '1px 1px') ? { rect, translate } : null;
+  const dragTarget = canEdit && movement ? selection.instanceId : null;
+
+  useEffect(() => {
+    editor.setCanvasDragTarget(dragTarget, scale);
+    return () => editor.setCanvasDragTarget(null, 0);
+  }, [editor, dragTarget, scale]);
+
 
   const reset = useCallback(() => {
     const resize = current.current;
     if (!resize) return;
     current.current = null;
     if (resize.frame !== undefined) cancelAnimationFrame(resize.frame);
-    if (resize.handle.hasPointerCapture(resize.pointerId)) resize.handle.releasePointerCapture(resize.pointerId);
+    if (resize.handle?.hasPointerCapture(resize.pointerId)) resize.handle.releasePointerCapture(resize.pointerId);
+    if (!resize.handle) editor.cancelCanvasDrag(resize.pointerId);
     if (resize.previewed) editor.setCanvasStylePreview(resize.target);
     setAlignment(previous => previous.x === undefined && previous.y === undefined ? previous : {});
   }, [editor]);
@@ -108,7 +123,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
   }
 
   function begin(event: PointerEvent<HTMLButtonElement>, gesture: Gesture) {
-    if (current.current || !canEdit || event.button !== 0) return;
+    if (current.current || !canEdit || !event.isPrimary || event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.focus();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -123,21 +138,23 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
     };
   }
 
-  function editAt(drag: Drag, event: PointerEvent<HTMLButtonElement>, draft = false): {
+  function editAt(drag: Drag, event: DragPoint, draft = false): {
     styles: Styles; alignment: Partial<Point>;
   } {
-    const x = (event.clientX - drag.x) / drag.scale;
-    const y = (event.clientY - drag.y) / drag.scale;
+    const inputScale = drag.handle ? drag.scale : 1;
+    const x = (event.clientX - drag.x) / inputScale;
+    const y = (event.clientY - drag.y) / inputScale;
     if ('direction' in drag.gesture) {
       return { styles: resizeStyles(drag.target, drag.gesture.direction, x, y, draft), alignment: {} };
     }
+    if (!drag.preview && Math.hypot(x, y) * drag.scale < 4) return { styles: {}, alignment: {} };
     if (!x && !y && !draft) return { styles: {}, alignment: {} };
     const { rect, translate: origin } = drag.gesture;
     const movement = moveLayer(rect, origin, { x, y }, (event.altKey || (!x && !y)) ? noGuides : guides, 6 / drag.scale);
     return { styles: movement.changed || draft ? { translate: movement.translate } : {}, alignment: movement.alignment };
   }
 
-  function move(event: PointerEvent<HTMLButtonElement>) {
+  function move(event: DragPoint) {
     const resize = current.current;
     if (!resize || resize.pointerId !== event.pointerId) return;
     if (!resize.preview && !Object.keys(editAt(resize, event).styles).length) return;
@@ -152,13 +169,30 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
     });
   }
 
-  function finish(event: PointerEvent<HTMLButtonElement>) {
+  function finish(event: DragPoint) {
     const resize = current.current;
     if (!resize || resize.pointerId !== event.pointerId) return;
     const { styles } = editAt(resize, event);
     reset();
     void save(resize.target, styles);
   }
+
+  const receiveCanvasDrag = useEffectEvent((event: WorkbenchDrag) => {
+    const active = current.current;
+    if (event.phase === 'start') {
+      if (active || !canEdit || !movement || selection.instanceId !== event.instanceId) return;
+      current.current = {
+        target: selection, gesture: movement, pointerId: event.pointerId,
+        x: event.clientX, y: event.clientY, scale,
+      };
+    } else if (active && !active.handle && active.pointerId === event.pointerId && active.target.instanceId === event.instanceId) {
+      if (event.phase === 'move') move(event);
+      else if (event.phase === 'end') finish(event);
+      else reset();
+    }
+  });
+
+  useEffect(() => editor.subscribeCanvasDrag(receiveCanvasDrag), [editor]);
 
   function nudge(event: KeyboardEvent<HTMLButtonElement>, gesture: Gesture) {
     if (current.current || !canEdit || !Object.hasOwn(arrowOffsets, event.key)) return;
@@ -172,12 +206,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
     void save(selection, styles);
   }
 
-  const rect = selection?.rect;
   if (!rect || rect.width <= 0 || rect.height <= 0 || snapshot.interacting || snapshot.selectedIds.length !== 1) return null;
-
-  const hasHandles = snapshot.sourceReady && selection.sharedInstances === 1;
-  const translate = parseTranslate(selection.styles.translate);
-  const movement = hasHandles && translate && CSS.supports('translate', '1px 1px') ? { rect, translate } : null;
   const above = rect.y * scale;
   const below = (viewportHeight - rect.y - rect.height) * scale;
   const dimensionsPlacement = below >= 32 ? 'below' : above >= 52 ? 'above' : 'inside';
@@ -198,6 +227,8 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
       left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale,
     }}>
       <span className="canvas-selection-size" data-placement={dimensionsPlacement} aria-hidden="true">{dimensions}</span>
+      {movement && <button type="button" className="glide-canvas-move-border" aria-label="Move layer"
+        title="Drag to move layer" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight" disabled={!canEdit} {...gestureHandlers(movement)} />}
       {hasHandles && handles.map(direction => <button
         key={direction.side}
         className="glide-canvas-resize-handle"
@@ -207,11 +238,6 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides 
         disabled={!canEdit}
         {...gestureHandlers({ direction })}
       />)}
-      {movement && <button type="button" className="glide-canvas-move-handle" aria-label="Move layer"
-        title="Move layer" disabled={!canEdit} data-grip-inside={above < 26 || undefined}
-        {...gestureHandlers(movement)}>
-        <GripHorizontal size={14} aria-hidden="true" />
-      </button>}
     </div>
   </>;
 }

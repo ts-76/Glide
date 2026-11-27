@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -74,6 +74,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   window.__glide_initialized__ = true;
   var elementInstances = (${createElementInstances.toString()})();
   var previewOverrides = (${createPreviewOverrides.toString()})();
+  var workbenchDrag = (${createWorkbenchDrag.toString()})(window);
 
   // Inject highlight styles
   var style = document.createElement('style');
@@ -81,10 +82,11 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   style.textContent = [
     'html:not([data-glide-workbench-overlay]) [${hoverAttr}]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
     'html:not([data-glide-workbench-overlay]) [${selectedAttr}]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
-    'html[data-glide-workbench-overlay] [${hoverAttr}]:not([${selectedAttr}]){outline:1px solid #5187eb!important;outline-offset:0!important;}',
+    'html[data-glide-workbench-overlay]:not([data-glide-workbench-dragging]) [${hoverAttr}]:not([${selectedAttr}]){outline:1px solid #5187eb!important;outline-offset:0!important;}',
     'html[data-glide-workbench-overlay="multiple"] [${selectedAttr}]{outline:1px solid #3478ed!important;outline-offset:0!important;}',
     'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { animation: none !important; transition: none !important; caret-color: transparent; }',
-    'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }'
+    'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }',
+    'html[data-glide-design-mode] :is([data-glide-workbench-draggable], [data-glide-workbench-draggable] *):not([contenteditable], [contenteditable] *){cursor:grab!important;} html[data-glide-design-mode] [data-glide-workbench-draggable]{touch-action:none;} html[data-glide-workbench-dragging] :is([data-glide-workbench-draggable], [data-glide-workbench-draggable] *){cursor:grabbing!important;}'
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
@@ -423,6 +425,10 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   }
 
   window.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && workbenchDrag.cancel()) {
+      e.preventDefault();
+      return;
+    }
     var action = editorShortcuts && !interactionMode && (${editorShortcut.toString()})(e);
     if (!action) return;
     e.preventDefault();
@@ -434,11 +440,20 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     if (!(${trustedWindowMessage.toString()})(e, window.parent, editorUrl)) return;
     if (!e.data || !e.data.type) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
+    if (e.data.type === 'glide:workbench-drag-target') {
+      workbenchDrag.setTarget(e.data.instanceId ? elementInstances.find(e.data.instanceId) : null, e.data.instanceId, e.data.scale);
+      return;
+    }
+    if (e.data.type === 'glide:workbench-drag-cancel') {
+      workbenchDrag.cancel(e.data.pointerId);
+      return;
+    }
     if (e.data.type === 'glide:workbench-overlay') {
       document.documentElement.setAttribute('data-glide-workbench-overlay', e.data.multiple ? 'multiple' : 'single');
     }
     if (e.data.type === 'glide:set-interaction-mode') {
       interactionMode = !!e.data.enabled;
+      if (interactionMode) workbenchDrag.setTarget(null, '', 0);
       if (document.documentElement) {
         if (interactionMode) document.documentElement.removeAttribute('data-glide-design-mode');
         else document.documentElement.setAttribute('data-glide-design-mode', '');
@@ -522,6 +537,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
 
   document.addEventListener('pointermove', function(e) {
     if (interactionMode) return;
+    if (workbenchDrag.move(e)) return;
     var el = resolveElementAtPoint(e.clientX, e.clientY);
     if (el) {
       if (hovered !== el || hoveredFromLayer) {
@@ -541,13 +557,20 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
 
   document.addEventListener('pointerdown', function(e) {
     if (interactionMode) return;
+    workbenchDrag.clearClick();
     if (e.target.isContentEditable || (e.target.closest && e.target.closest('[contenteditable="true"]'))) return;
     var target = resolveElementAtPoint(e.clientX, e.clientY);
     if (!target) return;
-    selectElement(target, !!e.shiftKey);
+    if (!workbenchDrag.begin(e, target, function() { selectElement(target, false); })) {
+      selectElement(target, !!e.shiftKey);
+    }
     e.preventDefault();
     e.stopPropagation();
   }, true);
+
+  document.addEventListener('pointerup', function(e) { workbenchDrag.end(e); }, true);
+  document.addEventListener('pointercancel', function(e) { workbenchDrag.cancel(e.pointerId); }, true);
+  document.addEventListener('lostpointercapture', function(e) { workbenchDrag.cancel(e.pointerId); }, true);
 
   document.addEventListener('dblclick', function(e) {
     if (interactionMode || e.target.isContentEditable) return;
@@ -592,6 +615,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   }, true);
 
   document.addEventListener('click', function(e) {
+    if (workbenchDrag.consumeClick(e)) return;
     if (interactionMode) return;
     if (e.target.isContentEditable || (e.target.closest && e.target.closest('[contenteditable="true"]'))) return;
     var el = resolveElementAtPoint(e.clientX, e.clientY);
