@@ -1,4 +1,4 @@
-import { camelToKebab, editorShortcut, trustedWindowMessage, type InspectorRule, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
+import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type InspectorRule, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -45,6 +45,7 @@ interface EditorSnapshot {
   layers: Layer[];
   selection: Selection | null;
   selectedIds: string[];
+  selectedStyles: Record<string, Selection['styles']>;
   hovered: string | null;
   previewReady: boolean;
   title: string;
@@ -135,7 +136,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   let snapshot: EditorSnapshot = {
-    connection: 'connecting', layers: [], selection: null, selectedIds: [], hovered: null,
+    connection: 'connecting', layers: [], selection: null, selectedIds: [], selectedStyles: {}, hovered: null,
     previewReady: false, title: 'Live preview', interacting: false,
     sourceReady: false, removableAutoLayout: false, canUndo: false, canRedo: false,
     saving: false, stagedMode: false, hasDraft: false, error: null, actionError: null,
@@ -144,6 +145,12 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   function update(change: Partial<EditorSnapshot>) {
     const wasMultiple = snapshot.selectedIds.length > 1;
     snapshot = { ...snapshot, ...change };
+    if (change.selectedIds) {
+      snapshot = { ...snapshot, selectedStyles: Object.fromEntries(change.selectedIds.flatMap(id => {
+        const styles = snapshot.selectedStyles[id];
+        return styles ? [[id, styles]] : [];
+      })) };
+    }
     if (wasMultiple !== (snapshot.selectedIds.length > 1)) syncOverlayMode();
     listeners.forEach(listener => listener());
   }
@@ -430,7 +437,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         text: typeof data.textContent === 'string' ? data.textContent : undefined,
         textEditable: data.textEditable === true,
         sharedInstances: findLayers(snapshot.layers, source, true).length,
-      }, selectedIds, error: null, ...(data.refresh ? {} : { actionError: null }) });
+      }, selectedIds, selectedStyles: { ...snapshot.selectedStyles, [data.instanceId]: data.computedStyles },
+        error: null, ...(data.refresh ? {} : { actionError: null }) });
       refreshMapping();
     } else if (data.type === 'glide:clear-selection') {
       restoreIndex = undefined;
@@ -564,6 +572,53 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         sendToPreview({ type: 'glide:refresh-inspector-selection', instanceId: target.instanceId });
       }
     });
+  }
+
+  async function writeSelectedStyles(ids: string[], styles: Partial<Record<StyleProperty, string>>) {
+    validateStyles(styles);
+    if (ids.length < 2 || ids.length > MAX_STAGED_OPERATIONS) {
+      throw new Error(`Select 2–${MAX_STAGED_OPERATIONS} editable layers.`);
+    }
+    const entries = ids.map(id => {
+      const layer = layerPath(snapshot.layers, id)?.at(-1);
+      const ref = layer && sourceRef(liveSource(layer.id));
+      if (!layer || !ref || findLayers(snapshot.layers, liveSource(layer.id), true).length !== 1) {
+        throw new Error('Each selected layer needs its own editable source.');
+      }
+      return { layer, ref };
+    });
+    const files = [...new Set(entries.map(({ ref }) => ref.file))];
+    if (files.length > MAX_STAGED_FILES) throw new Error(`Select layers in up to ${MAX_STAGED_FILES} files.`);
+    await Promise.all(files.map(layerRevision));
+    if (snapshot.saving || snapshot.interacting || snapshot.connection !== 'ready'
+        || ids.length !== snapshot.selectedIds.length || ids.some(id => !snapshot.selectedIds.includes(id))) {
+      throw new Error('The selection changed before Glide could save. Try again.');
+    }
+    const changes = entries.map(({ layer, ref }) => {
+      const expectedDigest = digests.get(canonical(ref.file));
+      const liveLayer = layerPath(snapshot.layers, layer.instanceId)?.at(-1);
+      if (!expectedDigest || !liveLayer || liveSource(layer.id) !== liveSource(liveLayer.id)) {
+        throw new Error('The selected source changed before saving. Try again.');
+      }
+      const edit: StagedEdit = { ...ref, file: canonical(ref.file), expectedDigest,
+        change: { type: 'style', value: styles, authoringRepresentation: 'inline' } };
+      return { edit, target: { source: liveLayer.id, instanceId: liveLayer.instanceId } };
+    });
+    if (snapshot.stagedMode) {
+      staged.stageMany(changes);
+    } else {
+      await submit({ type: 'batch-edit', edits: changes.map(({ edit }) => edit) }, () => {
+        const selectedStyles = { ...snapshot.selectedStyles };
+        for (const id of ids) selectedStyles[id] = { ...selectedStyles[id], ...styles };
+        update({ selectedStyles });
+      });
+    }
+  }
+
+  function batchStyle(instanceId: string, property: StyleProperty) {
+    const layer = layerPath(snapshot.layers, instanceId)?.at(-1);
+    const ref = layer && sourceRef(liveSource(layer.id));
+    return (ref ? staged.inlineValues(ref)[property] : undefined) ?? snapshot.selectedStyles[instanceId]?.[property];
   }
 
   function reportActionError(actionError: string | null) {
@@ -809,6 +864,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     writeStyles,
     writeText,
     styleRules, readInlineStyles, inlineValues, readCssRule, cssValues, writeCssStyles, resetInlineStyle,
+    writeSelectedStyles, batchStyle,
     sourceDigest(file: string) { return digests.get(canonical(file)); },
     prepareLayerMove,
     reorderLayer,

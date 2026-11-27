@@ -6,6 +6,7 @@ import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Frame, MousePointer2 } from 'lucide-react';
 import type { EditorSession } from './session.js';
+import { BatchInspector } from './inspector-batch.js';
 import { MetricRow, StyleInput, StyleSelect, useStyleAction, ValueRow, type FieldContext } from './inspector-fields.js';
 import { inspectorSelectionKey, useInspectorSource } from './inspector-source.js';
 import { sizeMode, type SizeAxis, type SizeMode } from './sizing.js';
@@ -271,7 +272,8 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
         {snapshot.sourceReady && <span className="save-hint"><kbd>Enter</kbd> to {snapshot.stagedMode ? 'stage' : 'save'}</span>}
       </div>
       {snapshot.selectedIds.length > 1 ? (
-        <div className="inspector-empty">
+        selection ? <BatchInspector key={snapshot.selectedIds.slice().sort().join(',')} editor={editor} selection={selection} ids={snapshot.selectedIds} disabled={baseDisabled} />
+          : <div className="inspector-empty">
           <Icon icon={Frame} size="md" />
           <p>{snapshot.selectedIds.length} layers selected</p>
         </div>

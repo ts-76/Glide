@@ -23,10 +23,10 @@ const runNpm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], 
 });
 let cli, browser, vite, production;
 const packageVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).version;
-async function waitForSource(project, predicate) {
+async function waitForSource(project, predicate, file = 'App.tsx') {
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
-    if (predicate(fs.readFileSync(path.join(project, 'App.tsx'), 'utf8'))) return;
+    if (predicate(fs.readFileSync(path.join(project, file), 'utf8'))) return;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   throw new Error('Timed out waiting for the browser mutation to persist.');
@@ -1135,6 +1135,128 @@ document.body.append(<section className="legacy-layout-fixture">
   await dragSiblingBlock('block-demo-workflow', 'block-demo-hero', .2);
   assert.deepEqual(errors, []);
   console.log('PASS: sibling blocks can reorder in both directions even when one block is itself flex');
+
+  const inspectorCss = path.join(project, 'inspector.css');
+  fs.writeFileSync(inspectorCss, `
+.inspector-test-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.inspector-test-chip { color: rgb(12, 30, 40); }
+@media (max-width: 600px) {
+  .inspector-test-grid { grid-template-columns: 1fr; }
+}
+`);
+  fs.appendFileSync(appFile, `
+import './inspector.css';
+document.body.append(<section className="inspector-test-grid">
+  <button className="inspector-test-chip" style={{ backgroundColor: '#2255bb', color: '#eeeeee' }}>Inspector first</button>
+  <button className="inspector-test-chip" style={{ backgroundColor: '#333333' }}>Inspector second</button>
+  <button>Inspector third</button>
+</section>);
+`);
+  const gridLayer = layersPanel.getByRole('button', { name: 'inspector-test-grid', exact: true });
+  const firstChip = layersPanel.getByRole('button', { name: /^Inspector (first|edited)$/ });
+  const secondChip = layersPanel.getByRole('button', { name: 'Inspector second', exact: true });
+  const inspectorGrid = reactFrame.locator('.inspector-test-grid');
+  const renderedFirst = inspectorGrid.getByRole('button', { name: /^Inspector (first|edited)$/ });
+  const renderedSecond = inspectorGrid.getByRole('button', { name: 'Inspector second' });
+  const cssSource = page.getByRole('combobox', { name: 'Edit styles in' });
+  await gridLayer.click();
+  await cssSource.click();
+  await page.getByRole('option', { name: '.inspector-test-grid · Base · inspector.css' }).click();
+  const columns = page.getByRole('textbox', { name: 'Columns', exact: true });
+  await columns.and(page.locator('input[value="repeat(3, 1fr)"]')).waitFor();
+  await columns.fill('2');
+  await columns.press('Enter');
+  await waitForSource(project, css => css.includes('repeat(2, minmax(0, 1fr))'), 'inspector.css');
+  assert.match(fs.readFileSync(inspectorCss, 'utf8'), /max-width: 600px\) \{\s*\.inspector-test-grid \{ grid-template-columns: 1fr;/);
+  await cssSource.click();
+  await page.getByRole('option', { name: '.inspector-test-grid · (max-width: 600px) · inspector.css' }).click();
+  await columns.fill('minmax(0, 1fr)');
+  await columns.press('Enter');
+  await waitForSource(project, css => css.includes('grid-template-columns: minmax(0, 1fr);'), 'inspector.css');
+  assert.match(fs.readFileSync(inspectorCss, 'utf8'), /max-width: 600px\) \{\s*\.inspector-test-grid \{ grid-template-columns: minmax\(0, 1fr\);/);
+  const viewportSelector = page.getByRole('combobox', { name: 'Viewport', exact: true });
+  await viewportSelector.click();
+  await page.getByRole('option', { name: 'Mobile', exact: true }).click();
+  await page.locator('iframe[title="App preview"][style*="width: 390px"]').waitFor();
+  assert.equal(await inspectorGrid.evaluate(el => el.ownerDocument.defaultView.innerWidth), 390);
+  assert.equal((await inspectorGrid.evaluate(el => getComputedStyle(el).gridTemplateColumns)).split(' ').length, 1);
+  await viewportSelector.click();
+  await page.getByRole('option', { name: 'Desktop', exact: true }).click();
+  assert.equal((await inspectorGrid.evaluate(el => getComputedStyle(el).gridTemplateColumns)).split(' ').length, 2);
+  console.log('PASS: right-panel CSS source editing saves independent base and mobile Grid declarations');
+
+  await mode.selectOption('staged');
+  for (const trackSize of ['40px 1fr', '50px 1fr']) {
+    const beforeCssDraft = fs.readFileSync(inspectorCss, 'utf8');
+    await columns.fill(trackSize);
+    await columns.press('Enter');
+    await review.click();
+    await diff.getByText(new RegExp('grid-template-columns: ' + trackSize)).waitFor();
+    assert.equal(fs.readFileSync(inspectorCss, 'utf8'), beforeCssDraft);
+    await applyStaging.click();
+    await diff.waitFor({ state: 'hidden' });
+    await waitForSource(project, css => css.includes('grid-template-columns: ' + trackSize), 'inspector.css');
+  }
+  await mode.selectOption('instant');
+  console.log('PASS: consecutive staged edits re-read the saved CSS rule and keep the source diff accurate');
+
+  await firstChip.click();
+  await page.getByRole('button', { name: 'Reset Text color', exact: true }).click();
+  await renderedFirst.and(reactFrame.locator('button:not([style*="color: rgb(238, 238, 238)"])')).waitFor();
+  assert.equal(await renderedFirst.evaluate(el => getComputedStyle(el).color), 'rgb(12, 30, 40)');
+  assert.doesNotMatch(fs.readFileSync(appFile, 'utf8'), /color: '#eeeeee'/);
+  await page.getByRole('combobox', { name: 'Border style', exact: true }).click();
+  await page.getByRole('option', { name: 'Dashed', exact: true }).click();
+  await renderedFirst.and(reactFrame.locator('button[style*="border-style: dashed"]')).waitFor();
+  const lineHeight = page.getByRole('textbox', { name: 'Line height', exact: true });
+  await lineHeight.fill('1.4');
+  await lineHeight.press('Enter');
+  await waitForSource(project, code => /lineHeight:\s*['"]1\.4['"]/.test(code));
+  await renderedFirst.and(reactFrame.locator('button[style*="line-height: 1.4"]')).waitFor();
+  await page.getByRole('textbox', { name: 'Text content', exact: true }).fill('Inspector edited');
+  await page.getByRole('button', { name: 'Apply text', exact: true }).click();
+  await inspectorGrid.getByRole('button', { name: 'Inspector edited', exact: true }).waitFor();
+  await waitForSource(project, code => code.includes('>Inspector edited</button>'));
+  await page.getByText('Build shadow', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Shadow X', exact: true }).fill('-3');
+  await page.getByRole('button', { name: 'Apply shadow', exact: true }).click();
+  await waitForSource(project, code => /boxShadow:\s*['"]-3px 4px 12px 0px/.test(code));
+  await renderedFirst.and(reactFrame.locator('button[style*="box-shadow:"]')).waitFor();
+  console.log('PASS: inspector writes border style, unitless line height, literal text, and shadow controls');
+
+  const beforeBatch = fs.readFileSync(appFile, 'utf8');
+  await firstChip.click();
+  await secondChip.click({ modifiers: ['Shift'] });
+  const batchFill = page.getByRole('region', { name: 'Shared appearance' }).getByRole('textbox', { name: 'Fill', exact: true });
+  assert.equal(await batchFill.inputValue(), 'Mixed');
+  await batchFill.fill('#117766');
+  await batchFill.press('Enter');
+  for (const chip of [renderedFirst, renderedSecond]) {
+    await chip.and(reactFrame.locator('button[style*="background-color: rgb(17, 119, 102)"]')).waitFor();
+  }
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await renderedSecond.and(reactFrame.locator('button[style*="background-color: rgb(51, 51, 51)"]')).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeBatch, 'One undo restores both selected layers');
+  assert.deepEqual(errors, []);
+  console.log('PASS: right-panel inline reset follows CSS and one undo restores a two-layer edit');
+  await firstChip.click();
+  await secondChip.click({ modifiers: ['Shift'] });
+  await batchFill.waitFor();
+  await mode.selectOption('staged');
+  await batchFill.fill('#aa3300');
+  await batchFill.press('Enter');
+  for (const chip of [renderedFirst, renderedSecond]) {
+    await chip.and(reactFrame.locator('button[style*="background-color: rgb(170, 51, 0)"]')).waitFor();
+  }
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeBatch);
+  await review.click();
+  await diff.getByRole('button', { name: 'Apply changes', exact: true }).waitFor();
+  await diff.getByRole('button', { name: 'Discard changes', exact: true }).click();
+  await diff.waitFor({ state: 'hidden' });
+  await renderedSecond.and(reactFrame.locator('button[style*="background-color: rgb(51, 51, 51)"]')).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeBatch);
+  console.log('PASS: staged two-layer changes preview together and discard without touching source');
+
 
 
 
