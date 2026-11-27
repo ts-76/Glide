@@ -12,7 +12,7 @@ import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import {
   Box, ChevronRight, File, Frame, Heading, Image, LayoutList, Link2, List, ListOrdered, Maximize,
-  Minus, Moon, MousePointer2, PanelLeft, PanelRight, Play, Plus, Search, Sun, Type,
+  Minus, Moon, MousePointer2, PanelLeft, PanelRight, Play, Plus, Redo2, Search, Sun, Type, Undo2,
 } from 'lucide-react';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
@@ -181,10 +181,19 @@ function Canvas({ editor, viewport, snapshot }: {
           </div>
         </div>
       </div>
-      {snapshot.layoutError && <p className="canvas-error" role="alert">{snapshot.layoutError}</p>}
+      {snapshot.actionError && <p className="canvas-error" role="alert">{snapshot.actionError}</p>}
       <Card className="canvas-dock" padding={1} elevation="high">
         <Toolbar label="Canvas tools" size="sm" startContent={
           <div className="canvas-tools">
+            <IconButton label="Undo" tooltip="Undo last source change" variant="ghost"
+              aria-keyshortcuts="Meta+Z Control+Z"
+              isDisabled={!snapshot.canUndo || snapshot.saving || snapshot.interacting || snapshot.connection !== 'ready'}
+              icon={<Icon icon={Undo2} size="sm" />} onClick={() => void editor.changeHistory('undo')} />
+            <IconButton label="Redo" tooltip="Redo last source change" variant="ghost"
+              aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z Control+Y"
+              isDisabled={!snapshot.canRedo || snapshot.saving || snapshot.interacting || snapshot.connection !== 'ready'}
+              icon={<Icon icon={Redo2} size="sm" />} onClick={() => void editor.changeHistory('redo')} />
+            <span className="tool-divider" aria-hidden="true" />
             <IconButton label="Select" tooltip="Select layers" variant="ghost"
               isDisabled={!snapshot.previewReady} aria-pressed={!snapshot.interacting}
               icon={<Icon icon={MousePointer2} size="sm" />} onClick={() => editor.setInteractionMode(false)} />

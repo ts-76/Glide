@@ -259,6 +259,11 @@ body { margin: 0; }
 }
 .canvas-tools { display: flex; align-items: center; gap: 3px; }
 .canvas-tools button { min-inline-size: 32px; min-block-size: 32px; }
+@media (max-width: 380px) {
+  .canvas-tools { gap: 1px; }
+  .canvas-tools button { inline-size: 28px; min-inline-size: 28px; }
+  .canvas-tools .tool-divider { margin-inline: 1px; }
+}
 .canvas-tools button[aria-pressed='true'] {
   background: var(--editor-selected);
   color: var(--editor-active-text);

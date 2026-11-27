@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, isAutoLayoutShortcut, isPreviewAutoLayoutWrapper, previewSizing } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -85,7 +85,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
-  var autoLayoutShortcut = false;
+  var editorShortcuts = false;
   if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
 
   // ── CST: CSS Selector Tree ──────────────────────────────────────────────
@@ -420,16 +420,17 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   }
 
   window.addEventListener('keydown', function(e) {
-    if (!autoLayoutShortcut || interactionMode || !(${isAutoLayoutShortcut.toString()})(e)) return;
+    var action = editorShortcuts && !interactionMode && (${editorShortcut.toString()})(e);
+    if (!action) return;
     e.preventDefault();
-    window.parent.postMessage({ type: 'glide:auto-layout-shortcut' }, '*');
+    window.parent.postMessage({ type: 'glide:editor-shortcut', action: action }, '*');
   });
   // Parent can also request a fresh tree at any time (e.g. after iframe reload)
   window.addEventListener('message', function(e) {
     var editorUrl = (window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer;
     if (!(${trustedWindowMessage.toString()})(e, window.parent, editorUrl)) return;
     if (!e.data || !e.data.type) return;
-    if (e.data.type === 'glide:enable-auto-layout-shortcut') autoLayoutShortcut = true;
+    if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
     if (e.data.type === 'glide:set-interaction-mode') {
       interactionMode = !!e.data.enabled;
       if (document.documentElement) {

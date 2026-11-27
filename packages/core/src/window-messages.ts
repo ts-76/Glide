@@ -10,12 +10,20 @@ export function trustedWindowMessage(event: { source: unknown; origin: string; d
     && typeof data.type === 'string' && data.type.startsWith('glide:') && data.type.length <= 80;
 }
 
+export type EditorShortcut = 'auto-layout' | 'undo' | 'redo';
+
 /** Serialized into the preview bridge as well as used by the React editor. */
-export function isAutoLayoutShortcut(event: KeyboardEvent): boolean {
-  return event.shiftKey && event.key.toLowerCase() === 'a' && !event.defaultPrevented
-    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.repeat && !event.isComposing
-    && !(event.target instanceof Element
-      && event.target.closest('input, textarea, select, [contenteditable], [role="combobox"]'));
+export function editorShortcut(event: KeyboardEvent): EditorShortcut | undefined {
+  if (event.defaultPrevented || event.altKey || event.repeat || event.isComposing
+      || event.target instanceof Element
+      && event.target.closest('input, textarea, select, [contenteditable], [role="combobox"]')) return;
+  const key = event.key.toLowerCase();
+  if (!event.ctrlKey && !event.metaKey) {
+    if (event.shiftKey && key === 'a') return 'auto-layout';
+  } else {
+    if (key === 'z') return event.shiftKey ? 'redo' : 'undo';
+    if (key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey) return 'redo';
+  }
 }
 
 export interface PreviewSizing {

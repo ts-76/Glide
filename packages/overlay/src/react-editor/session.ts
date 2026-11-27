@@ -1,4 +1,4 @@
-import { isAutoLayoutShortcut, trustedWindowMessage, type PreviewSizing } from '@srivarsank/core';
+import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -42,10 +42,16 @@ interface EditorSnapshot {
   interacting: boolean;
   sourceReady: boolean;
   removableAutoLayout: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   saving: boolean;
   error: string | null;
-  layoutError: string | null;
+  actionError: string | null;
 }
+
+type HistoryAction = 'undo' | 'redo';
+type ChangedFile = { path: string; newDigest: string };
+type Applied = (remaps: SelectionRemap[], files: ChangedFile[]) => void;
 
 function layerPath(layers: Layer[], id: string): Layer[] | null {
   for (const layer of layers) {
@@ -65,6 +71,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   const digests = new Map<string, string>();
   const aliases = new Map<string, string>();
   const requested = new Set<string>();
+  const restoredFiles = new Set<string>();
   const listeners = new Set<() => void>();
   let frame: HTMLIFrameElement | null = null;
   let socket: WebSocket | null = null;
@@ -75,7 +82,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let selectAfterRender: { source: string; parent: boolean } | undefined;
   let pending: {
     id: string;
-    applied: (selectionRemaps: SelectionRemap[]) => void;
+    applied: Applied;
+    history: boolean;
     resolve: () => void;
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
@@ -83,7 +91,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let snapshot: EditorSnapshot = {
     connection: 'connecting', layers: [], selection: null, selectedIds: [], hovered: null,
     previewReady: false, title: 'Live preview', interacting: false,
-    sourceReady: false, removableAutoLayout: false, saving: false, error: null, layoutError: null,
+    sourceReady: false, removableAutoLayout: false, canUndo: false, canRedo: false,
+    saving: false, error: null, actionError: null,
   };
 
   function update(change: Partial<EditorSnapshot>) {
@@ -132,13 +141,13 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
 
   function refreshMapping() {
     const source = snapshot.selection && sourceRef(snapshot.selection.source);
-    const digest = source && digests.get(source.file);
+    const digest = source && !restoredFiles.has(source.file) && digests.get(source.file);
     if (snapshot.sourceReady !== !!digest) update({ sourceReady: !!digest });
     const selection = snapshot.selection;
     const removableAutoLayout = !!selection && snapshot.selectedIds.length === 1 && selection.sharedInstances === 1
       && layerPath(snapshot.layers, selection.instanceId)?.at(-1)?.autoLayout === true;
     if (snapshot.removableAutoLayout !== removableAutoLayout) update({ removableAutoLayout });
-    if (source && !digest) requestSource(source.file);
+    if (source && !digest && !restoredFiles.has(source.file)) requestSource(source.file);
   }
 
   function finish(error?: string) {
@@ -172,7 +181,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     if (message.type === 'authenticated') {
       update({ connection: 'ready', error: null });
       transport.connected();
+      send({ type: 'GET_HISTORY' });
       refreshMapping();
+    } else if (message.type === 'HISTORY_UPDATE' && Number.isInteger(message.currentIndex) && Array.isArray(message.stack)) {
+      update({ canUndo: message.currentIndex >= 0, canRedo: message.currentIndex < message.stack.length - 1 });
     } else if (message.type === 'tree') {
       if (typeof message.requestedFile === 'string') requested.delete(message.requestedFile);
       if (typeof message.file === 'string' && typeof message.digest === 'string') {
@@ -184,12 +196,13 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       }
     } else if (message.type === 'status' && pending && message.transactionId === pending.id) {
       if (message.success) {
-        for (const file of message.changedFiles || []) digests.set(canonical(file.path), file.newDigest);
+        const files: ChangedFile[] = message.changedFiles || [];
+        for (const file of files) digests.set(canonical(file.path), file.newDigest);
         const remaps = message.selectionRemaps || [];
         if (remaps.length) remapsWaitingForRender.push(remaps);
         const selection = snapshot.selection;
         if (selection) update({ selection: { ...selection, source: mapping.remap(selection.source, remaps) } });
-        pending.applied(remaps);
+        pending.applied(remaps, files);
         refreshMapping();
       }
       transport.accept(message);
@@ -206,7 +219,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   function receivePreview(event: MessageEvent) {
     if (!trustedWindowMessage(event, frame?.contentWindow, preview.href)) return;
     const data = event.data;
-    if (pending && (held.length || (data.type === 'glide:dom-tree' && data.rendered))
+    if (pending && (pending.history || held.length || (data.type === 'glide:dom-tree' && data.rendered))
         && ['glide:ready', 'glide:dom-tree', 'glide:overlay', 'glide:clear-selection'].includes(data.type)) {
       held.push(event);
       return;
@@ -220,10 +233,13 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         previewReady: true, hovered: null, sourceReady: false, selectedIds: [],
         title: (typeof data.title === 'string' && data.title.trim().slice(0, 120)) || 'Live preview',
       });
-      sendToPreview({ type: 'glide:enable-auto-layout-shortcut' });
+      sendToPreview({ type: 'glide:enable-editor-shortcuts' });
       if (snapshot.interacting) sendToPreview({ type: 'glide:set-interaction-mode', enabled: true });
     } else if (data.type === 'glide:dom-tree' && Array.isArray(data.tree)) {
-      if (data.rendered) remapsWaitingForRender = [];
+      if (data.rendered) {
+        remapsWaitingForRender = [];
+        restoredFiles.clear();
+      }
       const signature = JSON.stringify(data.tree);
       if (signature !== treeSignature) {
         treeSignature = signature;
@@ -253,6 +269,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       if (selectAfterRender && data.refresh) return;
       restoreIndex = undefined;
       const source = liveSource(data.source);
+      const file = sourceRef(source)?.file;
+      if (file && restoredFiles.has(file)) return;
       const selectedIds = data.isShift || data.refresh
         ? [...new Set([...snapshot.selectedIds, data.instanceId])] : [data.instanceId];
       update({ selection: {
@@ -262,27 +280,25 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         tag: typeof data.computedStyles.tagName === 'string' ? data.computedStyles.tagName : 'Element',
         text: typeof data.textContent === 'string' ? data.textContent : undefined,
         sharedInstances: findLayers(snapshot.layers, source, true).length,
-      }, selectedIds, error: null, ...(data.refresh ? {} : { layoutError: null }) });
+      }, selectedIds, error: null, ...(data.refresh ? {} : { actionError: null }) });
       refreshMapping();
     } else if (data.type === 'glide:clear-selection') {
       restoreIndex = undefined;
-      update({ selection: null, selectedIds: [], sourceReady: false, removableAutoLayout: false, layoutError: null });
+      update({ selection: null, selectedIds: [], sourceReady: false, removableAutoLayout: false, actionError: null });
     } else if (data.type === 'glide:element-deselected') {
       const selectedIds = snapshot.selectedIds.filter(id => id !== data.instanceId);
       const wasPrimary = snapshot.selection?.instanceId === data.instanceId;
-      update({ selectedIds, layoutError: null, ...(wasPrimary ? { selection: null, sourceReady: false } : {}) });
+      update({ selectedIds, actionError: null, ...(wasPrimary ? { selection: null, sourceReady: false } : {}) });
       refreshMapping();
-    } else if (data.type === 'glide:auto-layout-shortcut') {
-      void addAutoLayout();
+    } else if (data.type === 'glide:editor-shortcut') {
+      if (data.action === 'auto-layout' || data.action === 'undo' || data.action === 'redo') runShortcut(data.action);
     } else if (data.type === 'glide:element-hover-exit') update({ hovered: null });
   }
 
-  function mutate(target: Selection, change: object, applied: (remaps: SelectionRemap[]) => void): Promise<void> {
+  function submit(message: object, applied: Applied, history = false): Promise<void> {
     return new Promise((resolve, reject) => {
-      const ref = snapshot.selection?.instanceId === target.instanceId && sourceRef(snapshot.selection.source);
-      const digest = ref && digests.get(ref.file);
-      if (!ref || !digest || !snapshot.sourceReady || snapshot.connection !== 'ready' || pending) {
-        reject(new Error('The selected source is unavailable or another change is saving.'));
+      if (snapshot.connection !== 'ready' || pending) {
+        reject(new Error('Glide is disconnected or another change is saving.'));
         return;
       }
       const id = crypto.randomUUID();
@@ -290,10 +306,19 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         finish('Glide did not confirm the save. Reload the editor to check the current source.');
         socket?.close();
       }, 12000);
-      pending = { id, applied, resolve, reject, timer };
+      pending = { id, applied, history, resolve, reject, timer };
       update({ saving: true });
-      transport.send(JSON.stringify({ type: 'edit', transactionId: id, ...ref, expectedDigest: digest, change }));
+      transport.send(JSON.stringify({ ...message, transactionId: id }));
     });
+  }
+
+  function mutate(target: Selection, change: object, applied: Applied): Promise<void> {
+    const ref = snapshot.selection?.instanceId === target.instanceId && sourceRef(snapshot.selection.source);
+    const digest = ref && digests.get(ref.file);
+    if (!ref || !digest || !snapshot.sourceReady) {
+      return Promise.reject(new Error('The selected source is unavailable.'));
+    }
+    return submit({ type: 'edit', ...ref, expectedDigest: digest, change }, applied);
   }
 
   function writeStyles(target: Selection, styles: Partial<Record<StyleProperty, string>>) {
@@ -316,7 +341,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   async function addAutoLayout() {
     const { selection, layers, selectedIds } = snapshot;
     if (!selection || !snapshot.sourceReady || snapshot.saving || snapshot.interacting) return;
-    update({ layoutError: null });
+    update({ actionError: null });
     try {
       const paths = selectedIds.map(id => layerPath(layers, id)).filter(path => path !== null);
       const layer = paths[0]?.at(-1);
@@ -342,7 +367,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         selectAfterRender = { source: mapping.remap(anchor, remaps), parent: true };
       });
     } catch (error) {
-      update({ layoutError: (error instanceof Error ? error.message : 'Glide could not add auto layout.').replace(/^[A-Z_]+: /, '') });
+      update({ actionError: (error instanceof Error ? error.message : 'Glide could not add auto layout.').replace(/^[A-Z_]+: /, '') });
     }
   }
 
@@ -354,7 +379,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     const candidates = [...(path?.at(-1)?.children ?? []), path?.at(-2)];
     const replacement = candidates.find(layer => layer && sourceRef(layer.id)?.file === file);
     const replacementSource = replacement && liveSource(replacement.id);
-    update({ layoutError: null });
+    update({ actionError: null });
     try {
       await mutate(selection, { type: 'remove-auto-layout' }, remaps => {
         if (replacementSource) {
@@ -365,14 +390,45 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         sendToPreview({ type: 'glide:clear-selection' });
       });
     } catch (error) {
-      update({ layoutError: (error instanceof Error ? error.message : 'Glide could not remove auto layout.').replace(/^[A-Z_]+: /, '') });
+      update({ actionError: (error instanceof Error ? error.message : 'Glide could not remove auto layout.').replace(/^[A-Z_]+: /, '') });
     }
   }
 
+  async function changeHistory(action: HistoryAction) {
+    if (!canRunShortcut(action)) return;
+    update({ actionError: null });
+    try {
+      await submit({ type: action }, (_remaps, files) => {
+        if (!files.length) return;
+        for (const file of files) restoredFiles.add(canonical(file.path));
+        // The restored snapshots do not have selection remaps. Discard old source positions.
+        remapsWaitingForRender = [];
+        restoreIndex = undefined;
+        selectAfterRender = undefined;
+        update({ selection: null, selectedIds: [], hovered: null, sourceReady: false, removableAutoLayout: false });
+        sendToPreview({ type: 'glide:clear-selection' });
+      }, true);
+    } catch (error) {
+      send({ type: 'GET_HISTORY' });
+      update({ actionError: (error instanceof Error ? error.message : 'Glide could not restore history.').replace(/^[A-Z_]+: /, '') });
+    }
+  }
+
+  function canRunShortcut(action: EditorShortcut) {
+    if (snapshot.connection !== 'ready' || snapshot.interacting || snapshot.saving) return false;
+    return action === 'auto-layout' ? snapshot.sourceReady : action === 'undo' ? snapshot.canUndo : snapshot.canRedo;
+  }
+
+  function runShortcut(action: EditorShortcut) {
+    if (action === 'auto-layout') void addAutoLayout();
+    else void changeHistory(action);
+  }
+
   function onKeyDown(event: KeyboardEvent) {
-    if (!isAutoLayoutShortcut(event) || !snapshot.selection || snapshot.interacting) return;
+    const action = editorShortcut(event);
+    if (!action || !canRunShortcut(action)) return;
     event.preventDefault();
-    void addAutoLayout();
+    runShortcut(action);
   }
 
   return {
@@ -382,6 +438,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     setInteractionMode,
     addAutoLayout,
     removeAutoLayout,
+    changeHistory,
     attachFrame(element: HTMLIFrameElement | null) { frame = element; },
     start() {
       window.addEventListener('message', receivePreview);

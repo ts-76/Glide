@@ -622,12 +622,24 @@ document.body.append(<section className="legacy-layout-fixture">
   await wrapper.and(layoutFixture.locator('[data-glide-selected]')).waitFor();
   await waitForSource(project, code => /<div\s+style=\{\{[^}]*display:\s*['"]flex['"][\s\S]*<p>Alpha layer<\/p><p>Beta layer<\/p>/.test(code));
   assert.equal(await wrapper.getAttribute('data-gl-auto-layout'), '');
+  const wrappedSource = fs.readFileSync(appFile, 'utf8');
   const removeLayout = page.getByRole('button', { name: 'Remove auto layout', exact: true });
   await removeLayout.click();
   await wrapper.waitFor({ state: 'hidden' });
   await layoutFixture.locator(':scope > p').nth(2).waitFor();
   assert.deepEqual(await layoutFixture.locator(':scope > p').allTextContents(), ['Alpha layer', 'Beta layer', 'Gamma layer']);
   await alpha.and(page.getByRole('button', { pressed: true })).waitFor();
+  const unwrappedSource = fs.readFileSync(appFile, 'utf8');
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await wrapper.locator(':scope > p').nth(1).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), wrappedSource);
+  const gammaPreview = layoutFixture.getByText('Gamma layer', { exact: true });
+  await gammaPreview.evaluate(el => { el.tabIndex = -1; el.focus(); });
+  await page.keyboard.press('Control+Shift+Z');
+  await wrapper.waitFor({ state: 'hidden' });
+  await layoutFixture.locator(':scope > p').nth(2).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), unwrappedSource);
+  console.log('PASS: Undo restores the saved wrapper and Redo from inside the canvas removes it again');
 
   const legacyWrapper = reactFrame.locator('.legacy-layout-fixture > div');
   await legacyWrapper.click({ position: { x: 3, y: 3 } });
@@ -651,9 +663,15 @@ document.body.append(<section className="legacy-layout-fixture">
   <div className="resize-target" style={{ flexGrow: '0', flex: '0 0 auto', width: '80px', height: '40px' }}>Size target</div>
   <div style={{ flex: '0 0 auto', width: '100px' }}>Fixed sibling</div>
 </section>);\n`);
-  await reactButton.evaluate(() => window.location.assign('/standalone-layout'));
   const resizeTarget = reactFrame.locator('.resize-target');
   const resizeLayer = layersPanel.getByRole('button', { name: 'Size target', exact: true });
+  // Let the current page receive the source update before navigating, so its
+  // pending Vite reload cannot interrupt the navigation to the raw HTML route.
+  await resizeTarget.waitFor();
+  await Promise.all([
+    page.waitForEvent('framenavigated', frame => new URL(frame.url()).pathname === '/standalone-layout'),
+    reactButton.evaluate(() => window.location.assign('/standalone-layout')),
+  ]);
   await resizeTarget.waitFor();
   await resizeLayer.click();
   await resizeTarget.and(reactFrame.locator('[data-glide-selected]')).waitFor();
