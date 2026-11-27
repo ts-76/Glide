@@ -53,6 +53,10 @@ try {
   console.log('PASS: isolated install and side-effect-free CLI flags');
   const { VERSION } = await import(pathToFileURL(entry));
   assert.equal(VERSION, JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).version);
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(path.dirname(entry), '../package.json')));
+  assert.equal(Object.hasOwn(manifest.dependencies, '@babel/core'), false);
+  const { default: babelPlugin } = await import(pathToFileURL(requireConsumer.resolve('@srivarsank/glide/babel-plugin')));
+  assert.equal(babelPlugin({ types: requireConsumer('@babel/types') }).name, 'glide-source-stamping');
 
   const project = path.join(temp, 'project');
   fs.mkdirSync(project);

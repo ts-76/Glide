@@ -19,7 +19,6 @@ if (fs.existsSync(distDir)) {
 fs.mkdirSync(distDir, { recursive: true });
 
 const externals = [
-  '@babel/core',
   '@babel/generator',
   '@babel/parser',
   '@babel/traverse',
@@ -28,6 +27,7 @@ const externals = [
   '@vue/compiler-sfc',
   'chokidar',
   'html-dom-parser',
+  'magic-string',
   'picocolors',
   'recast',
   'svelte',

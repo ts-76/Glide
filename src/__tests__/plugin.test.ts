@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'vitest';
+import { parse } from '@babel/parser';
+import { originalPositionFor, TraceMap } from '@jridgewell/trace-mapping';
 import { glideSourceStamping } from '../../packages/vite-plugin/src/index.js';
+import { stampJSX } from '../../packages/vite-plugin/src/stamp-jsx.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -157,5 +160,56 @@ describe('glideSourceStamping Vite Plugin', () => {
         fs.rmdirSync(mockRoot);
       }
     }
+  });
+});
+
+describe('JSX source stamping', () => {
+  test('edits only opening tags and respects spread, nested JSX, type arguments and existing stamps', () => {
+    const filename = path.resolve('src/App.tsx').replace(/\\/g, '/');
+    const code = [
+      '// keep the comment, tabs and quotes',
+      "\tconst view = <Panel {...props} title={<strong>公開</strong>}>",
+      "\t  <Item<string> />",
+      "\t  <span data-src={provided} />",
+      "\t</Panel>",
+    ].join('\n');
+    const stamped = stampJSX(code, filename, 'data-src');
+    expect(stamped.code).toBe([
+      '// keep the comment, tabs and quotes',
+      `\tconst view = <Panel {...props} title={<strong data-src="${filename}:2:40">公開</strong>} data-src="${filename}:2:15">`,
+      `\t  <Item<string> data-src="${filename}:3:4" />`,
+      "\t  <span data-src={provided} />",
+      "\t</Panel>",
+    ].join('\n'));
+  });
+
+  test('escapes characters in source paths without changing the decoded attribute value', () => {
+    const filename = 'a&b"c.tsx';
+    const stamped = stampJSX('const el = <button />', filename, 'data-gl-source');
+    const ast = parse(stamped.code, { plugins: ['jsx', 'typescript'] });
+    const declaration = ast.program.body[0];
+    expect(declaration).toMatchObject({
+      type: 'VariableDeclaration',
+      declarations: [{ init: { openingElement: { attributes: [{
+        name: { name: 'data-gl-source' },
+        value: { value: `${path.resolve(filename).replace(/\\/g, '/')}:1:12` },
+      }] } } }],
+    });
+  });
+
+  test.each([
+    ['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r'], ['line separator', '\u2028'], ['paragraph separator', '\u2029'],
+  ])('maps unchanged JSX text back to its authored position with %s endings', (_, newline) => {
+    const original = ['const title = "🧪"', '\tconst el = <span>公開</span>', 'void el'].join(newline);
+    const stamped = stampJSX(original, 'App.tsx', 'data-gl-source');
+    const emittedLine = stamped.code.split(newline)[1];
+    const originalLine = original.split(newline)[1];
+    expect(stamped.code.split(newline)).toHaveLength(3);
+    expect(stamped.map.sourcesContent).toEqual([original]);
+    expect(originalPositionFor(new TraceMap(stamped.map), { line: 2, column: emittedLine.indexOf('公開') })).toMatchObject({
+      source: 'App.tsx',
+      line: 2,
+      column: originalLine.indexOf('公開'),
+    });
   });
 });

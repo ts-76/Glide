@@ -78,7 +78,6 @@
     "release": "npm run publish:all"
   },
   "dependencies": {
-    "@babel/core": "^7.24.0",
     "@babel/generator": "^7.24.0",
     "@babel/parser": "^7.24.0",
     "@babel/traverse": "^7.24.0",
@@ -88,6 +87,7 @@
     "chokidar": "^3.6.0",
     "html-dom-parser": "^8.0.0",
     "lucide": "0.468.0",
+    "magic-string": "^0.30.21",
     "picocolors": "^1.0.0",
     "postcss": "^8.4.0",
     "recast": "^0.23.12",
@@ -98,6 +98,7 @@
   "devDependencies": {
     "@astryxdesign/core": "^0.7.17",
     "@astryxdesign/theme-neutral": "^0.7.17",
+    "@jridgewell/trace-mapping": "^0.3.31",
     "@stylexjs/stylex": "^0.19.2",
     "@types/babel__core": "^7.20.5",
     "@types/node": "^20.11.28",

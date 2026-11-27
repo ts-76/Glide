@@ -8,11 +8,6 @@
     "build": "tsc",
     "dev": "tsc --watch"
   },
-  "dependencies": {
-    "@babel/core": "^7.24.0",
-    "@babel/helper-plugin-utils": "^7.0.0",
-    "@babel/types": "^7.24.0"
-  },
   "devDependencies": {
     "@types/babel__core": "^7.20.5",
     "typescript": "^5.4.2"

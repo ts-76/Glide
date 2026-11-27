@@ -1,10 +1,9 @@
 import { Plugin } from 'vite';
-import * as babel from '@babel/core';
 import * as path from 'path';
-import glideSourceStampingPlugin from '@srivarsank/babel-plugin';
 import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, trustedWindowMessage, createFrameQueries, createElementInstances, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
 import { GlideServer } from '@srivarsank/server';
 import { glideBridge } from './bridge.js';
+import { stampJSX } from './stamp-jsx.js';
 
 function normalizePath(filePath: string, rootDir: string): string {
   const relativePath = path.relative(rootDir, filePath);
@@ -242,21 +241,7 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
         }
 
         if (isJSX) {
-          const result = babel.transformSync(code, {
-            filename: cleanId,
-            configFile: false,
-            babelrc: false,
-            parserOpts: {
-              plugins: ['jsx', 'typescript'],
-            },
-            // Stamp with the configured attribute, which the bridge reads on elements and component props.
-            plugins: [
-              [glideSourceStampingPlugin, { sourceAttribute: glideConfig.sourceAttribute }]
-            ],
-            sourceMaps: true,
-          });
-
-          if (!result) return null;
+          const result = stampJSX(code, cleanId, glideConfig.sourceAttribute);
 
           // Only return the stamped code — bridge is injected via transformIndexHtml
           const hmrInjection = `
@@ -284,7 +269,7 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
   }
   `;
           return {
-            code: (result.code ?? code) + hmrInjection,
+            code: result.code + hmrInjection,
             map: result.map,
           };
         }
