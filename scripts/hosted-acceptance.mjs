@@ -24,6 +24,7 @@ fs.writeFileSync(path.join(project, 'App.tsx'), `function h(tag, attrs, ...child
   el.append(...children.filter(child => child !== false && child !== null)); return el;
 }
 document.body.append(<button style={{ width: '160px', height: '60px' }}>Hosted button</button>);
+document.body.append(<span>Hosted note</span>);
 globalThis.h = h;
 import('./Panel.tsx');
 `);
@@ -67,6 +68,11 @@ try {
   // Selection and an edit still work across the two origins.
   await frame.getByRole('button', { name: 'Hosted button' }).click();
   await page.waitForFunction(() => typeof selectedElement !== 'undefined' && selectedElement && selectedElement.source);
+  const note = frame.getByText('Hosted note', { exact: true });
+  await note.click({ modifiers: ['Shift'] });
+  await page.waitForFunction(() => selectedSources.length === 2 && document.getElementById('selected-tag').textContent === '<span>');
+  await note.click({ modifiers: ['Shift'] });
+  await page.waitForFunction(() => selectedSources.length === 1 && document.getElementById('selected-tag').textContent === '<button>');
   assert.equal(await page.locator('#edit-representation').inputValue(), 'inline', 'a project without Tailwind writes inline styles by default');
   await page.waitForFunction(() => !/Reading/.test(document.getElementById('source-props').textContent));
   assert.doesNotMatch(await page.locator('#source-props').textContent(), /STALE_DIGEST/, 'props load on the first selection in a file');

@@ -35,6 +35,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var stamped = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
     selectedSlot = { index: Array.prototype.indexOf.call(stamped, el), count: stamped.length };
   }
+
+  function deselectElement(el) {
+    el.removeAttribute('__GLIDE_SELECTED_ATTR__');
+    if (selected === el) selected = document.querySelector('[__GLIDE_SELECTED_ATTR__]');
+    window.parent.postMessage({ type: 'glide:element-deselected', source: getElId(el) }, '*');
+    if (selected) sendMsg('glide:element-selected', selected, false, true);
+  }
   var readyStateSent = false;
   var readyInterval = null;
 
@@ -1044,9 +1051,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       }
 
       if (isShift && selectTarget.hasAttribute('__GLIDE_SELECTED_ATTR__')) {
-        selectTarget.removeAttribute('__GLIDE_SELECTED_ATTR__');
-        sendMsgForAny('glide:element-deselected', selectTarget, isShift);
-        selected = document.querySelector('[__GLIDE_SELECTED_ATTR__]');
+        deselectElement(selectTarget);
       } else {
         selected = selectTarget;
         selectTarget.setAttribute('__GLIDE_SELECTED_ATTR__', '');
@@ -1697,9 +1702,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           }
         }
         if (isShift && el.hasAttribute('__GLIDE_SELECTED_ATTR__')) {
-          el.removeAttribute('__GLIDE_SELECTED_ATTR__');
-          sendMsg('glide:element-deselected', el, isShift);
-          selected = document.querySelector('[__GLIDE_SELECTED_ATTR__]');
+          deselectElement(el);
         } else {
           selected = el;
           el.setAttribute('__GLIDE_SELECTED_ATTR__', '');

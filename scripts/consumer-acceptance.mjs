@@ -69,9 +69,27 @@ try {
   document.body.append(<button title="Fixture title" style={{ width: '160px', height: '60px' }}>Consumer button</button>);
   document.body.append(<main style={{ position: 'relative', width: '600px', height: '300px', marginTop: '140px' }}></main>);
 `);
+  fs.writeFileSync(path.join(project, 'Nested.tsx'), `function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) el.setAttribute(key, value);
+    el.append(...children);
+    return el;
+  }
+  document.body.append(<section><h2><span>Nested title</span></h2><p>Nested paragraph</p></section>);
+`);
   const { createServer, build, preview } = await import(pathToFileURL(requireConsumer.resolve('vite')));
   const { glideSourceStamping } = await import(pathToFileURL(requireConsumer.resolve('@srivarsank/glide/vite-plugin')));
-  vite = await createServer({ root: project, configFile: false, esbuild: { jsxFactory: 'h' }, plugins: [glideSourceStamping()], server: { host: '127.0.0.1', port: 0, watch: { usePolling: true } } });
+  // Serve one page without Vite's HTML transform to exercise Glide's standalone bridge.
+  const standalonePage = {
+    name: 'standalone-selection-fixture',
+    configureServer(server) {
+      server.middlewares.use('/nested-selection', (_request, answer) => {
+        answer.setHeader('Content-Type', 'text/html');
+        answer.end('<!doctype html><html><head></head><body><script type="module" src="/Nested.tsx"></script></body></html>');
+      });
+    },
+  };
+  vite = await createServer({ root: project, configFile: false, esbuild: { jsxFactory: 'h' }, plugins: [standalonePage, glideSourceStamping()], server: { host: '127.0.0.1', port: 0, watch: { usePolling: true } } });
   await vite.listen();
   const targetPort = vite.httpServer.address().port;
   const reserve = createNetServer();
@@ -347,6 +365,40 @@ try {
   assert.equal(await page.evaluate(() => currentFile), activeFile, 'Hover must not switch the source tree');
   console.log('PASS: selection alignment during persistence and stable source tree during cross-file hover');
 
+  await page.evaluate(() => loadApp('/nested-selection'));
+  const nestedTitle = frame.getByText('Nested title', { exact: true });
+  const nestedParagraph = frame.getByText('Nested paragraph', { exact: true });
+  const expectTag = tag => page.waitForFunction(tagName => document.getElementById('selected-tag').textContent === tagName, tag);
+  await nestedTitle.click();
+  await expectTag('<section>');
+  await nestedTitle.dblclick();
+  await expectTag('<h2>');
+  await nestedTitle.dblclick();
+  await expectTag('<span>');
+  const nestedSource = await nestedTitle.getAttribute('data-gl-source');
+  const paragraphSource = await nestedParagraph.getAttribute('data-gl-source');
+  const paragraphLayer = page.locator('.layer-item[data-source="' + paragraphSource + '"]');
+  await paragraphLayer.click({ modifiers: ['Shift'] });
+  await expectTag('<p>');
+  assert.equal(await nestedTitle.getAttribute('data-glide-selected'), '', 'Shift-selecting a layer keeps the existing canvas selection');
+  await paragraphLayer.click({ modifiers: ['Shift'] });
+  await expectTag('<span>');
+  assert.equal(await page.locator('#prop-text-content').inputValue(), 'Nested title');
+  assert.deepEqual(await page.locator('.layer-item.active').evaluateAll(items => items.map(item => item.dataset.source)), [nestedSource]);
+  assert.equal(await nestedParagraph.getAttribute('data-glide-selected'), null);
+  const toggleProperties = page.locator('#toggle-right-sidebar');
+  await toggleProperties.click();
+  assert.equal(await page.locator('#glide-properties.collapsed').count(), 1);
+  await toggleProperties.click();
+  assert.equal(await page.locator('#glide-properties.collapsed').count(), 0);
+  assert.equal(await page.locator('#selected-tag').textContent(), '<span>');
+  await page.locator('#canvas-container').evaluate(canvas => canvas.click());
+  await expectTag('');
+  await frame.locator('[data-glide-selected]').waitFor({ state: 'detached' });
+  console.log('PASS: nested selection, layer Shift-click, and properties after a deselection or panel toggle');
+
+  await page.reload();
+  await frame.locator('main').waitFor();
   fs.appendFileSync(path.join(project, 'App.tsx'), `\n['First instance', 'Second instance'].forEach(label => document.body.append(<p className="repeated">{label}</p>));\n`);
   const repeated = frame.locator('.repeated');
   await repeated.nth(1).waitFor();

@@ -4264,25 +4264,21 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const menu = document.getElementById('glide-context-menu');
             if (menu) menu.style.display = 'none';
 
-            const isSidebar = e.target.closest('.sidebar');
-            const isHeader = e.target.closest('header');
-            const isToolbar = e.target.closest('#figma-toolbar');
-            const isIframe = e.target.closest('#app-iframe');
-            if (e.target.closest('#workspace-objects, #workspace-layers, #btn-move-to-canvas, #editor-zoom-menu, #editor-shortcut-dialog')) return;
+            // Toolbar handlers can replace an SVG icon before this listener sees the click.
+            const controls = '.sidebar, header, #figma-toolbar, #app-iframe, #workspace-objects, #workspace-layers, #btn-move-to-canvas, #editor-zoom-menu, #editor-shortcut-dialog';
+            if (e.composedPath().some(node => node instanceof Element && node.matches(controls))) return;
 
-            if (!isSidebar && !isHeader && !isToolbar && !isIframe) {
-              selectedSources = [];
-              selectedRects = [];
-              selectedElement = null;
-              selectedRect = null;
-              clearOverlay();
-              showNoSelection();
-              document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
+            selectedSources = [];
+            selectedRects = [];
+            selectedElement = null;
+            selectedRect = null;
+            clearOverlay();
+            showNoSelection();
+            document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
 
-              const iframe = document.getElementById('app-iframe');
-              if (iframe && iframe.contentWindow) {
-                iframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
-              }
+            const iframe = document.getElementById('app-iframe');
+            if (iframe && iframe.contentWindow) {
+              iframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
             }
           });
 
@@ -5017,22 +5013,22 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
             if (data.type === 'glide:element-deselected') {
               isPendingPositionUpdate = false;
-              const source = data.source;
+              const source = pendingStampRemaps.length ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile) : data.source;
               const idx = selectedSources.findIndex(s => isSourceMatch(s, source));
               if (idx !== -1) {
                 selectedSources.splice(idx, 1);
                 selectedRects.splice(idx, 1);
               }
-              if (selectedSources.length > 0) {
-                selectedElement = { source: selectedSources[selectedSources.length - 1] };
-                selectedRect = selectedRects[selectedRects.length - 1];
-                resetEditScope();
-              } else {
+              // The bridge reports the remaining primary element with its current bounds and properties.
+              if (selectedSources.length === 0 || isSourceMatch(selectedElement?.source, source)) {
                 selectedElement = null;
                 selectedRect = null;
-                showNoSelection();
+                selectedComputedStyles = null;
               }
-              drawOverlay();
+              if (selectedSources.length === 0) {
+                showNoSelection();
+                drawOverlay();
+              }
 
               // Update highlights in layers tree
               document.querySelectorAll('.layer-item').forEach(item => {

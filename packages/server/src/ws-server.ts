@@ -219,6 +219,26 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   }
 
   var hovered = null, selected = null;
+
+  function clearSelectionMarkers() {
+    var marked = document.querySelectorAll('[${selectedAttr}]');
+    for (var i = 0; i < marked.length; i++) marked[i].removeAttribute('${selectedAttr}');
+  }
+
+  function selectElement(target, isShift) {
+    if (isShift && target.hasAttribute('${selectedAttr}')) {
+      target.removeAttribute('${selectedAttr}');
+      if (selected === target) selected = document.querySelector('[${selectedAttr}]');
+      window.parent.postMessage({ type: 'glide:element-deselected', source: getElId(target) }, '*');
+      if (selected) sendMsgForAny('glide:element-selected', selected, false, true);
+      return;
+    }
+    if (!isShift) clearSelectionMarkers();
+    selected = target;
+    target.setAttribute('${selectedAttr}', '');
+    sendMsgForAny('glide:element-selected', target, isShift);
+  }
+
   // Where the selection sits among the stamped elements: a remount after a save can move every stamp.
   var selectedSlot = null;
   function rememberSlot(el) {
@@ -415,6 +435,11 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     }
     if (e.data.type === 'glide:request-dom-tree') { sendDOMTree(); }
     if (e.data.type === 'glide:request-scene-nodes') { sendDOMTree(); }
+    if (e.data.type === 'glide:clear-selection') {
+      selected = null;
+      clearSelectionMarkers();
+      return;
+    }
     if (e.data.type === 'glide:select-element-by-id') {
       var id = e.data.id;
       var target = null;
@@ -427,13 +452,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
         // Try data-gl-source attr match
         try { target = document.querySelector('[${sourceAttr}="' + id.replace(/"/g,'\\"') + '"]'); } catch(e2) {}
       }
-      if (target) {
-        var old2 = document.querySelectorAll('[${selectedAttr}]');
-        for (var k = 0; k < old2.length; k++) old2[k].removeAttribute('${selectedAttr}');
-        selected = target;
-        target.setAttribute('${selectedAttr}', '');
-        sendMsgForAny('glide:element-selected', target, !!(e.data.isShift));
-      }
+      if (target) selectElement(target, !!e.data.isShift);
     }
     if (e.data.type === 'glide:hover-element-by-id') {
       var hid = e.data.id;
@@ -557,24 +576,11 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     var isShift = !!e.shiftKey;
     var targetEl = (isDeep || !leaf.hasAttribute('${sourceAttr}')) ? leaf : findTopStampedContainer(leaf);
 
-    if (isShift) {
-      if (targetEl.hasAttribute('${selectedAttr}')) {
-        targetEl.removeAttribute('${selectedAttr}');
-        var src = getElId(targetEl);
-        window.parent.postMessage({ type: 'glide:element-deselected', source: src }, '*');
-        selected = document.querySelector('[${selectedAttr}]');
-      } else {
-        selected = targetEl;
-        targetEl.setAttribute('${selectedAttr}', '');
-        sendMsgForAny('glide:element-selected', targetEl, true);
-      }
-    } else {
-      var old = document.querySelectorAll('[${selectedAttr}]');
-      for (var i = 0; i < old.length; i++) old[i].removeAttribute('${selectedAttr}');
-      selected = targetEl;
-      targetEl.setAttribute('${selectedAttr}', '');
-      sendMsgForAny('glide:element-selected', targetEl, false);
+    if (!isDeep && !isShift && selected && selected.contains(leaf)) {
+      // Preserve the current depth until the double-click drills into its child.
+      targetEl = selected;
     }
+    selectElement(targetEl, isShift);
     e.preventDefault();
     e.stopPropagation();
   }, true);
@@ -594,11 +600,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
         }
         curr = curr.parentElement;
       }
-      var old = document.querySelectorAll('[${selectedAttr}]');
-      for (var i = 0; i < old.length; i++) old[i].removeAttribute('${selectedAttr}');
-      selected = stampedUnder;
-      stampedUnder.setAttribute('${selectedAttr}', '');
-      sendMsgForAny('glide:element-selected', stampedUnder, false);
+      selectElement(stampedUnder, false);
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -648,6 +650,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       e.preventDefault(); e.stopPropagation();
     } else {
       selected = null;
+      clearSelectionMarkers();
       window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
     }
   }, true);
