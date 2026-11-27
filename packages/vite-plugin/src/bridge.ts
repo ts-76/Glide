@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -12,6 +12,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   if (window.__glide_initialized__) return;
   window.__glide_initialized__ = true;
+  var elementInstances = createElementInstances();
 
   // Inject highlight styles
   var style = document.createElement('style');
@@ -39,7 +40,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   function deselectElement(el) {
     el.removeAttribute('__GLIDE_SELECTED_ATTR__');
     if (selected === el) selected = document.querySelector('[__GLIDE_SELECTED_ATTR__]');
-    window.parent.postMessage({ type: 'glide:element-deselected', source: getElId(el) }, '*');
+    window.parent.postMessage({ type: 'glide:element-deselected', source: getElId(el), instanceId: elementInstances.identify(el) }, '*');
     if (selected) sendMsg('glide:element-selected', selected, false, true);
   }
   var readyStateSent = false;
@@ -155,6 +156,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   function sendMsgForAny(type, el, isShift) {
     if (type === 'glide:element-selected') rememberSlot(el);
     var src = getElId(el);
+    var instanceId = elementInstances.identify(el);
     var r = el.getBoundingClientRect();
     var cs = window.getComputedStyle(el);
     var computedStyles = {
@@ -181,6 +183,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     window.parent.postMessage({
       type: type,
       source: src,
+      instanceId: instanceId,
       isUnstamped: isUnstamped,
       tagName: el.tagName.toLowerCase(),
       classNames: el.className,
@@ -190,6 +193,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     window.parent.postMessage({
       type: 'glide:overlay',
       source: src,
+      instanceId: instanceId,
       isUnstamped: isUnstamped,
       isShift: !!isShift,
       rect: { x: r.left, y: r.top, width: r.width, height: r.height },
@@ -247,6 +251,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     return {
       id: id,
+      instanceId: elementInstances.list(el),
       name: tag,
       className: cls,
       text: text || undefined,
@@ -289,6 +294,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   function sendDOMTree(rendered) {
     var body = document.body;
     if (!body) return;
+    elementInstances.reset();
     var tree = [];
     for (var i = 0; i < body.children.length; i++) {
       var node = serializeDOMNode(body.children[i], 0);
@@ -410,6 +416,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   function sendMsg(type, el, isShift, refresh) {
     if (type === 'glide:element-selected') rememberSlot(el);
     var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || getElId(el);
+    var instanceId = elementInstances.identify(el);
     var r = el.getBoundingClientRect();
 
     // Extract computed styles
@@ -467,6 +474,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     window.parent.postMessage({
       type: type,
       source: src,
+      instanceId: instanceId,
       tagName: el.tagName.toLowerCase(),
       classNames: el.className,
       isShift: !!isShift,
@@ -482,6 +490,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     window.parent.postMessage({
       type: 'glide:overlay',
       source: src,
+      instanceId: instanceId,
       isShift: !!isShift,
       refresh: !!refresh,
       rect: {
@@ -1487,7 +1496,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       });
     }
     if (e.data.type === 'glide:optimistic-text') {
-      var el = resolveElementById(e.data.source || e.data.id);
+      var el = e.data.instanceId ? elementInstances.find(e.data.instanceId) : resolveElementById(e.data.source || e.data.id);
       if (el) {
         if (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') {
           el.value = e.data.value;
@@ -1692,7 +1701,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
 
     if (e.data.type === 'glide:select-element-by-id') {
-      var el = resolveElementById(e.data.id);
+      var el = e.data.instanceId ? elementInstances.find(e.data.instanceId) : resolveElementById(e.data.id);
       var isShift = e.data.isShift;
       if (el) {
         if (!isShift) {
@@ -1712,7 +1721,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       }
     }
     if (e.data.type === 'glide:hover-element-by-id') {
-      var el = resolveElementById(e.data.id);
+      var el = e.data.instanceId ? elementInstances.find(e.data.instanceId) : resolveElementById(e.data.id);
       if (el) {
         if (hovered && hovered !== el) {
           hovered.removeAttribute('__GLIDE_HOVER_ATTR__');

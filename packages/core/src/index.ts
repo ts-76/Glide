@@ -21,3 +21,4 @@ export type { ResolveComponentOptions } from './resolve.js';
 
 export { trustedWindowMessage } from './window-messages.js';
 export { createFrameQueries } from './frame-queries.js';
+export { createElementInstances } from './element-instances.js';

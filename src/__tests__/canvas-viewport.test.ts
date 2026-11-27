@@ -72,10 +72,9 @@ function canvasHarness() {
       'draw-zoom-select': {}, 'canvas-loading': { style: style() },
     };
     const document = { getElementById(id) { return elements[id] || null; } };
-    let layerTree = [{ id: 'existing' }];
-    let expandedNodeIds = new Set();
+    let renderedLayerTree = [], renderedLayerSignature = '';
     const snapObjectEnabled = true, snapPixelEnabled = true;
-    function renderLayersTree() {}
+    function updateLayerTree() {}
     function pageRendered() {}
     ${functions}
     function receive(data) {

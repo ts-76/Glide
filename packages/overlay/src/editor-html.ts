@@ -2,6 +2,7 @@ import { GlideConfig, DEFAULT_CONFIG, trustedWindowMessage, createFrameQueries }
 import { createSourceMapping } from './source-mapping.js';
 import { createMutationTransport } from './mutation-transport.js';
 import { createSourceProps } from './source-props.js';
+import { expandLayerInstances } from './layer-instances.js';
 import { createMutationScope } from './mutation-scope.js';
 import { createSelectionFeedback } from './selection-feedback.js';
 import { createWorkspaceCanvas } from './workspace-canvas.js';
@@ -2287,12 +2288,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // Clipboard state
           let glideClipboard = null; // { source: string }
 
-          function findNodeBySource(nodes, source) {
+          function findNodeBySource(nodes, source, instanceId) {
             for (const node of nodes) {
-              const nodeSource = convertNodeIdToSource(node.id, currentFile);
-              if (isSourceMatch(nodeSource, source)) return node;
+              if (matchesLayerSelection(layerSource(node), node.instanceId, source, instanceId)) return node;
               if (node.children) {
-                const found = findNodeBySource(node.children, source);
+                const found = findNodeBySource(node.children, source, instanceId);
                 if (found) return found;
               }
             }
@@ -2477,7 +2477,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   const dormantSources = (message.workspaceObjects || []).map(object => object.source);
                   const visibleLayers = nodes => nodes.filter(node => !dormantSources.some(source => isSourceMatch(convertNodeIdToSource(node.id, message.file), source)))
                     .map(node => ({ ...node, children: visibleLayers(node.children || []) }));
-                  layerTree = visibleLayers(message.tree);
+                  if (!sameSourceFile(authoredLayerFile, message.file)) {
+                    expandedNodeIds.clear();
+                    visibleLayerIds.clear();
+                    visibleLayerSignature = null;
+                  }
+                  authoredLayerFile = message.file;
+                  authoredLayerTree = visibleLayers(message.tree);
 
                   const baseName = currentFile ? normalizePathSlash(currentFile).split('/').pop() : 'Page 1';
                   const activePageName = document.getElementById('active-page-name');
@@ -2485,33 +2491,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   const headerFileName = document.getElementById('header-file-name');
                   if (headerFileName) { headerFileName.textContent = baseName; headerFileName.title = currentFile || ''; }
 
-                  // Always expand all nodes when loading a (possibly new) file tree
-                  if (layerTree) {
-                    expandedNodeIds.clear();
-                    function expandAll(nodes) {
-                      if (!nodes || !Array.isArray(nodes)) return;
-                      nodes.forEach(n => {
-                        expandedNodeIds.add(n.id);
-                        if (n.children && n.children.length > 0) expandAll(n.children);
-                      });
-                    }
-                    expandAll(layerTree);
-                  }
-
-                  // Auto-expand ancestors of currently selected element(s)
-                  if (layerTree && selectedSources.length > 0) {
-                    selectedSources.forEach(source => {
-                      const node = findNodeBySource(layerTree, source);
-                      if (node) {
-                        const ancestors = findAncestors(layerTree, node.id);
-                        if (ancestors) {
-                          ancestors.forEach(id => expandedNodeIds.add(id));
-                        }
-                      }
-                    });
-                  }
-
-                  renderLayersTree(layerTree);
+                  updateLayerTree();
 
                   // Auto-scroll selected element into view
                   if (selectedSources.length > 0) {
@@ -3087,6 +3067,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const parsed = parseSource(source);
               return parsed && deleted.has(parsed.file + ':' + parsed.line + ':' + parsed.column);
             };
+            selectedRects = selectedRects.filter((_, index) => !isDeleted(selectedSources[index]));
             selectedSources = selectedSources.filter(source => !isDeleted(source));
             if (selectedElement && isDeleted(selectedElement.source)) {
               selectedElement = null;
@@ -3162,6 +3143,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             return sources.some(s => isSourceMatch(src, s));
           }
 
+          function matchesLayerSelection(firstSource, firstInstance, secondSource, secondInstance) {
+            return firstInstance && secondInstance ? firstInstance === secondInstance : isSourceMatch(firstSource, secondSource);
+          }
+
+          function isLayerSelected(source, instanceId) {
+            return selectedSources.some((selected, index) => matchesLayerSelection(source, instanceId, selected, selectedRects[index]?.instanceId));
+          }
+
           function convertNodeIdToSource(nodeId, file) {
             if (!nodeId || typeof nodeId !== 'string') return '';
             const match = nodeId.match(/^line:([0-9]+):col:([0-9]+)(?::([a-fA-F0-9]+))?$/);
@@ -3199,6 +3188,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 type: 'glide:optimistic-text',
                 source: source,
                 id: source,
+                instanceId: node?.instanceId,
                 value: newText
               }, '*');
             }
@@ -3236,6 +3226,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               iframe.contentWindow.postMessage({
                 type: 'glide:select-element-by-id',
                 id: source,
+                instanceId: node?.instanceId,
                 isShift: false
               }, '*');
             }
@@ -3879,7 +3870,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             host: document.getElementById('workspace-objects'), layers: document.getElementById('workspace-layers'),
             point: canvasPoint, inside: insideFrame, destination: resolveParentAtPoint, mutate: mutateWorkspace,
             error: message => showToast('error', message),
-            select: source => { selectedElement = { source }; selectedSources = [source]; clearOverlay(); showNoSelection(); }
+            select: source => { selectedElement = { source }; selectedSources = [source]; selectedRects = []; clearOverlay(); showNoSelection(); }
           });
           function detachToCanvas(source, x, y) {
             mutateWorkspace(source, { type: 'detach', workspaceId: crypto.randomUUID(), x: Math.round(x), y: Math.round(y) });
@@ -4098,7 +4089,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 const newY = resizeDir.includes('t') ? startRect.y + (startRect.height - resizeFinalH) : startRect.y;
                 const freshRect = { x: newX, y: newY, width: resizeFinalW, height: resizeFinalH };
                 selectedRect = freshRect;
-                if (selectedRects.length > 0) selectedRects[0] = freshRect;
+                if (selectedRects.length > 0) selectedRects[0] = { ...freshRect, instanceId: selectedRects[0]?.instanceId };
 
                 // Ask iframe to re-report the element after HMR settles (gives
                 // fresh computed styles and confirms actual rendered dimensions)
@@ -4775,8 +4766,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const isShift = data.isShift;
             // A page that has not re-rendered a save yet reports the coordinates from before it.
             const source = pendingStampRemaps.length ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile) : data.source;
-            const rect = data.rect;
-            const refreshingSelection = !!data.refresh && isSourceMatch(selectedElement?.source, source);
+            const instanceId = data.instanceId;
+            const rect = instanceId && data.rect ? { ...data.rect, instanceId } : data.rect;
+            let selectedIndex = selectedSources.findIndex((candidate, index) => {
+              const previousInstance = selectedRects[index]?.instanceId;
+              return instanceId && previousInstance ? instanceId === previousInstance : isSourceMatch(candidate, source);
+            });
+            const samePrimarySource = isSourceMatch(selectedElement?.source, source);
+            if (data.refresh && selectedIndex === -1 && instanceId && selectedElement?.instanceId && samePrimarySource) {
+              // A remounted element receives a new DOM identity while keeping the same source mapping.
+              selectedIndex = selectedRects.findIndex(previous => previous?.instanceId === selectedElement.instanceId);
+            }
+            const refreshingSelection = !!data.refresh && samePrimarySource;
 
             if (source) {
               const parsed = parseSource(source);
@@ -4785,28 +4786,28 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
             }
 
-            const refreshed = data.refresh ? selectedSources.findIndex(item => isSourceMatch(item, source)) : -1;
-            if (refreshed !== -1) {
+            if (data.refresh && selectedIndex !== -1) {
               // The element moved or re-rendered: keep a shift-click multi-selection.
-              selectedRects[refreshed] = rect;
+              selectedSources[selectedIndex] = source;
+              selectedRects[selectedIndex] = rect;
             } else if (!isShift) {
               selectedSources = [source];
               selectedRects = [rect];
             } else {
-              if (!isSourceSelected(source, selectedSources)) {
+              if (selectedIndex === -1) {
                 selectedSources.push(source);
                 selectedRects.push(rect);
               }
             }
 
-            selectedElement = { source: source, owners: data.owners || [] };
+            selectedElement = { source: source, instanceId: instanceId, owners: data.owners || [] };
             selectedRect = rect;
             selectedComputedStyles = data.computedStyles;
             populatePropsFromComputed(data.computedStyles || {}, rect || {}, data.textContent, refreshingSelection);
 
             // Highlight selected items in layers tree
             document.querySelectorAll('.layer-item').forEach(item => {
-              if (isSourceSelected(item.dataset.source, selectedSources)) {
+              if (isLayerSelected(item.dataset.source, item.dataset.instanceId)) {
                 item.classList.add('active');
               } else {
                 item.classList.remove('active');
@@ -4965,20 +4966,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (loadingEl) loadingEl.style.display = 'none';
 
               if (!data.tree || !Array.isArray(data.tree)) return;
-              // Only adopt DOM tree if layerTree is currently empty
-              if (!layerTree || layerTree.length === 0) {
-                layerTree = data.tree;
-                if (expandedNodeIds.size === 0 && layerTree.length > 0) {
-                  function expandAllCST(nodes) {
-                    if (!nodes || !Array.isArray(nodes)) return;
-                    nodes.forEach(function(n) {
-                      expandedNodeIds.add(n.id);
-                      if (n.children && n.children.length > 0) expandAllCST(n.children);
-                    });
-                  }
-                  expandAllCST(layerTree);
-                }
-                renderLayersTree(layerTree);
+              const signature = JSON.stringify(data.tree);
+              if (signature !== renderedLayerSignature) {
+                renderedLayerTree = data.tree;
+                renderedLayerSignature = signature;
+                updateLayerTree();
               }
               drawRulers();
               // Sync iframe with current snap settings
@@ -4998,11 +4990,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               // the final observation during a save: the bridge may not send it again.
               if (isResizing || isDragging) return;
               if (data.isHover) {
-                hoveredElement = { source: data.source };
+                hoveredElement = { source: data.source, instanceId: data.instanceId };
                 hoveredRect = data.rect;
                 document.querySelectorAll('.layer-item.hovered').forEach(el => el.classList.remove('hovered'));
                 document.querySelectorAll('.layer-item').forEach(el => {
-                  if (isSourceMatch(el.dataset.source, data.source)) {
+                  if (matchesLayerSelection(el.dataset.source, el.dataset.instanceId, data.source, data.instanceId)) {
                     el.classList.add('hovered');
                   }
                 });
@@ -5014,13 +5006,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (data.type === 'glide:element-deselected') {
               isPendingPositionUpdate = false;
               const source = pendingStampRemaps.length ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile) : data.source;
-              const idx = selectedSources.findIndex(s => isSourceMatch(s, source));
+              const idx = selectedSources.findIndex((s, index) => matchesLayerSelection(s, selectedRects[index]?.instanceId, source, data.instanceId));
               if (idx !== -1) {
                 selectedSources.splice(idx, 1);
                 selectedRects.splice(idx, 1);
               }
               // The bridge reports the remaining primary element with its current bounds and properties.
-              if (selectedSources.length === 0 || isSourceMatch(selectedElement?.source, source)) {
+              if (selectedSources.length === 0 || matchesLayerSelection(selectedElement?.source, selectedElement?.instanceId, source, data.instanceId)) {
                 selectedElement = null;
                 selectedRect = null;
                 selectedComputedStyles = null;
@@ -5032,7 +5024,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               // Update highlights in layers tree
               document.querySelectorAll('.layer-item').forEach(item => {
-                if (isSourceSelected(item.dataset.source, selectedSources)) {
+                if (isLayerSelected(item.dataset.source, item.dataset.instanceId)) {
                   item.classList.add('active');
                 } else {
                   item.classList.remove('active');
@@ -5096,7 +5088,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (data.rect) {
                 selectedRect = data.rect;
                 if (selectedRects && selectedRects.length > 0) {
-                  selectedRects[0] = data.rect;
+                  selectedRects[0] = { ...data.rect, instanceId: selectedRects[0]?.instanceId };
                 }
               }
 
@@ -5219,7 +5211,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // Highlight active layer node in current tree
             const targetSrc = data.source;
             if (!data.refresh && layerTree?.length) {
-              const target = findNodeBySource(layerTree, targetSrc);
+              const target = findNodeBySource(layerTree, targetSrc, data.instanceId);
               const ancestors = target ? findAncestors(layerTree, target.id) : null;
               const collapsed = ancestors?.filter(id => !expandedNodeIds.has(id));
               if (collapsed?.length) {
@@ -5229,12 +5221,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
             document.querySelectorAll('.layer-item').forEach(item => {
               const itemSrc = item.dataset.source || item.dataset.nodeSource || '';
-              const matches = isSourceMatch(itemSrc, targetSrc);
+              const matches = matchesLayerSelection(itemSrc, item.dataset.instanceId, targetSrc, data.instanceId);
               if (matches) {
                 const newlySelected = !item.classList.contains('active');
                 item.classList.add('active');
                 if (newlySelected) item.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-              } else if (!isSourceSelected(itemSrc, selectedSources)) {
+              } else if (!isLayerSelected(itemSrc, item.dataset.instanceId)) {
                 item.classList.remove('active');
               }
             });
@@ -5357,7 +5349,46 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
           }
 
+          const withLayerInstances = (${expandLayerInstances.toString()});
+          let authoredLayerFile = null;
+          let authoredLayerTree = null;
+          let renderedLayerTree = [];
+          let renderedLayerSignature = '';
+          const repeatedLayerSources = new Set();
+          let visibleLayerSignature = null;
+          let visibleLayerIds = new Set();
           let layerTree = null;
+
+          function layerSource(node) {
+            return node.source || convertNodeIdToSource(node.id, authoredLayerFile || currentFile);
+          }
+
+          function updateLayerTree() {
+            const sourceKey = source => {
+              const parsed = parseSource(source);
+              if (!parsed) return source;
+              const file = sourceFileAliases.get(parsed.file) || parsed.file;
+              return (/^[a-z]:/i.test(file) ? file.toLowerCase() : file) + ':' + parsed.line + ':' + parsed.column;
+            };
+            const next = withLayerInstances(authoredLayerTree, renderedLayerTree,
+              id => convertNodeIdToSource(id, authoredLayerFile), sourceKey, repeatedLayerSources);
+            const signature = JSON.stringify(next);
+            if (signature === visibleLayerSignature) return;
+            visibleLayerSignature = signature;
+
+            const ids = new Set();
+            function record(nodes) {
+              for (const node of nodes) {
+                ids.add(node.id);
+                if (!visibleLayerIds.has(node.id)) expandedNodeIds.add(node.id);
+                if (node.children) record(node.children);
+              }
+            }
+            record(next);
+            expandedNodeIds.forEach(id => { if (!ids.has(id)) expandedNodeIds.delete(id); });
+            visibleLayerIds = ids;
+            renderLayersTree(next);
+          }
 
           function escapeHtml(s) {
             return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -5407,8 +5438,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               });
               item.dataset.nodeId = node.id;
 
-              const nodeSource = convertNodeIdToSource(node.id, currentFile);
+              const nodeSource = layerSource(node);
               item.dataset.source = nodeSource;
+              if (node.instanceId) item.dataset.instanceId = node.instanceId;
 
               const isLocked = lockedIds.has(node.id);
               if (isLocked) item.classList.add('locked-node');
@@ -5426,7 +5458,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
 
               // Active state
-              if (isSourceSelected(nodeSource, selectedSources)) {
+              if (isLayerSelected(nodeSource, node.instanceId)) {
                 item.classList.add('active');
               }
 
@@ -5498,6 +5530,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const jumpActionHTML = isComponent
                 ? '<button class="layer-action-btn jump-btn" data-component-name="' + escapeHtml(node.name) + '" title="Jump to <' + escapeHtml(node.name) + '> definition">' + jumpSVG + '</button>'
                 : '';
+              const escapedNodeId = escapeHtml(node.id);
 
               item.innerHTML =
                 caretSVG +
@@ -5508,9 +5541,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 '</span>' +
                 '<div class="layer-actions">' +
                   jumpActionHTML +
-                  '<button class="layer-action-btn edit-btn" data-node-id="' + node.id + '" title="Edit text directly">' + editSVG + '</button>' +
-                  '<button class="layer-action-btn lock-btn' + (isLocked ? ' locked-state' : '') + '" data-node-id="' + node.id + '" title="Toggle lock">' + lockSVG + '</button>' +
-                  '<button class="layer-action-btn eye-btn' + (isHidden ? ' hidden-state' : '') + '" data-node-id="' + node.id + '" title="Toggle visibility">' + eyeSVG + '</button>' +
+                  '<button class="layer-action-btn edit-btn" data-node-id="' + escapedNodeId + '" title="Edit text directly">' + editSVG + '</button>' +
+                  '<button class="layer-action-btn lock-btn' + (isLocked ? ' locked-state' : '') + '" data-node-id="' + escapedNodeId + '" title="Toggle lock">' + lockSVG + '</button>' +
+                  '<button class="layer-action-btn eye-btn' + (isHidden ? ' hidden-state' : '') + '" data-node-id="' + escapedNodeId + '" title="Toggle visibility">' + eyeSVG + '</button>' +
                 '</div>';
 
               if (isComponent) {
@@ -5550,6 +5583,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 if (isComponent) {
                   selectedElement = { source: nodeSource };
                   selectedSources = [nodeSource];
+                  selectedRects = [];
                   showPropsPanel(node.name || node.tagName);
                   return;
                 }
@@ -5565,6 +5599,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   iframe.contentWindow.postMessage({
                     type: 'glide:select-element-by-id',
                     id: nodeSource,
+                    instanceId: node.instanceId,
                     isShift: isShift,
                     scrollIntoView: !isShift
                   }, '*');
@@ -5577,7 +5612,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 if (iframe && iframe.contentWindow) {
                   iframe.contentWindow.postMessage({
                     type: 'glide:hover-element-by-id',
-                    id: nodeSource
+                    id: nodeSource,
+                    instanceId: node.instanceId
                   }, '*');
                 }
               });
@@ -5648,7 +5684,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
                 const parentNode = findParentNodeInTree(layerTree, node.id);
                 if (parentNode && socket && socket.readyState === WebSocket.OPEN) {
-                  const parentSource = convertNodeIdToSource(parentNode.id, currentFile);
+                  const parentSource = layerSource(parentNode);
                   socket.send(JSON.stringify({
                     type: 'reorder',
                     file: currentFile,
@@ -5823,6 +5859,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           function _doLoadApp(url, iframe, loading, statusEl) {
             if (loading) loading.style.display = 'flex';
             if (statusEl) statusEl.textContent = 'Loading ' + url + '...';
+            renderedLayerTree = [];
+            renderedLayerSignature = '';
+            repeatedLayerSources.clear();
             iframe.onload = function() {
               // A new document invalidates every cached screen rectangle.
               selectedRect = null; selectedRects = []; hoveredRect = null;
@@ -7179,12 +7218,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           function triggerGroup() {
-            if (selectedSources.length < 2) {
+            const sources = selectedSources.filter((source, index) => selectedSources.findIndex(candidate => isSourceMatch(candidate, source)) === index);
+            if (sources.length < 2) {
               alert('Select 2 or more elements to group');
               return;
             }
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
-            const parsed = parseSource(selectedSources[0]);
+            const parsed = parseSource(sources[0]);
             if (!parsed) return;
             socket.send(JSON.stringify({
               type: 'edit',
@@ -7195,7 +7235,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               viewportWidth: iframeWidth.current,
               change: {
                 type: 'group',
-                sources: selectedSources
+                sources: sources
               }
             }));
             const menu = document.getElementById('glide-context-menu');

@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, loadTailwindTheme } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -72,6 +72,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   if (window === window.top) return;
   if (window.__glide_initialized__) return;
   window.__glide_initialized__ = true;
+  var elementInstances = (${createElementInstances.toString()})();
 
   // Inject highlight styles
   var style = document.createElement('style');
@@ -118,6 +119,17 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     if (!el) return '';
     var src = el.getAttribute && el.getAttribute('${sourceAttr}');
     return src || ('__glide_cst_' + getCSSPath(el));
+  }
+
+  function resolveElementById(id, instanceId) {
+    if (instanceId) return elementInstances.find(instanceId);
+    if (!id) return null;
+    if (selected && selected.isConnected && getElId(selected) === id) return selected;
+    var prefix = '__glide_cst_';
+    try {
+      return id.startsWith(prefix) ? document.querySelector(id.slice(prefix.length))
+        : document.querySelector('[${sourceAttr}="' + id.replace(/"/g,'\\"') + '"]');
+    } catch(e) { return null; }
   }
 
   function resolveElementAtPoint(x, y) {
@@ -186,6 +198,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     if (!el) return;
     if (type === 'glide:element-selected') rememberSlot(el);
     var src = getElId(el);
+    var instanceId = elementInstances.identify(el);
     var r = el.getBoundingClientRect();
     var cs = window.getComputedStyle(el);
     var styles = {
@@ -208,10 +221,10 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       flex: cs.flex, flexGrow: cs.flexGrow, alignSelf: cs.alignSelf,
       inlineStyle: (el.getAttribute && el.getAttribute('style')) || ''
     };
-    window.parent.postMessage({ type: type, source: src,
+    window.parent.postMessage({ type: type, source: src, instanceId: instanceId,
       tagName: el.tagName.toLowerCase(), classNames: el.className, isShift: !!isShift, refresh: !!refresh,
       rect: { left: r.left, top: r.top, width: r.width, height: r.height } }, '*');
-    window.parent.postMessage({ type: 'glide:overlay', source: src, isShift: !!isShift, refresh: !!refresh,
+    window.parent.postMessage({ type: 'glide:overlay', source: src, instanceId: instanceId, isShift: !!isShift, refresh: !!refresh,
       rect: { x: r.left, y: r.top, width: r.width, height: r.height },
       isHover: type === 'glide:element-hovered', computedStyles: styles,
       textContent: getElementTextContent(el)
@@ -229,7 +242,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     if (isShift && target.hasAttribute('${selectedAttr}')) {
       target.removeAttribute('${selectedAttr}');
       if (selected === target) selected = document.querySelector('[${selectedAttr}]');
-      window.parent.postMessage({ type: 'glide:element-deselected', source: getElId(target) }, '*');
+      window.parent.postMessage({ type: 'glide:element-deselected', source: getElId(target), instanceId: elementInstances.identify(target) }, '*');
       if (selected) sendMsgForAny('glide:element-selected', selected, false, true);
       return;
     }
@@ -294,6 +307,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     }
     return {
       id: id,
+      instanceId: elementInstances.list(el),
       name: tag,
       className: cls,
       text: text || undefined,
@@ -338,6 +352,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   function sendDOMTree(rendered) {
     var body = document.body;
     if (!body) return;
+    elementInstances.reset();
     var tree = [];
     for (var i = 0; i < body.children.length; i++) {
       var node = serializeDOMNode(body.children[i], 0);
@@ -441,29 +456,14 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       return;
     }
     if (e.data.type === 'glide:select-element-by-id') {
-      var id = e.data.id;
-      // Repeated JSX instances share a source id. Keep the instance already selected on the canvas.
-      var target = selected && selected.isConnected && getElId(selected) === id ? selected : null;
-      if (!target && id) {
-        var cstPrefix = '__glide_cst_';
-        if (id.startsWith(cstPrefix)) {
-          try { target = document.querySelector(id.slice(cstPrefix.length)); } catch(e2) {}
-        } else {
-          try { target = document.querySelector('[${sourceAttr}="' + id.replace(/"/g,'\\"') + '"]'); } catch(e2) {}
-        }
-      }
+      var target = resolveElementById(e.data.id, e.data.instanceId);
       if (target) {
         if (e.data.scrollIntoView) target.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
         selectElement(target, !!e.data.isShift);
       }
     }
     if (e.data.type === 'glide:hover-element-by-id') {
-      var hid = e.data.id;
-      var htarget = null;
-      var cstPfx = '__glide_cst_';
-      if (hid && hid.startsWith(cstPfx)) {
-        try { htarget = document.querySelector(hid.slice(cstPfx.length)); } catch(e3) {}
-      }
+      var htarget = resolveElementById(e.data.id, e.data.instanceId);
       if (htarget) {
         if (hovered && hovered !== htarget) hovered.removeAttribute('${hoverAttr}');
         hovered = htarget;
@@ -473,20 +473,14 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     }
     if (e.data.type === 'glide:hover-element-exit') {
       if (hovered) { hovered.removeAttribute('${hoverAttr}'); hovered = null; }
+      window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
     }
     if (e.data.type === 'glide:refresh-rects' || e.data.type === 'glide:refresh-selection') {
       if (selected) sendMsgForAny('glide:element-selected', selected, false, true);
       if (hovered) sendMsgForAny('glide:element-hovered', hovered);
     }
     if (e.data.type === 'glide:optimistic-text') {
-      var id = e.data.source || e.data.id;
-      var target = null;
-      var cstPrefix = '__glide_cst_';
-      if (id && id.startsWith(cstPrefix)) {
-        try { target = document.querySelector(id.slice(cstPrefix.length)); } catch(e2) {}
-      } else if (id) {
-        try { target = document.querySelector('[${sourceAttr}="' + id.replace(/"/g,'\\"') + '"]'); } catch(e2) {}
-      }
+      var target = resolveElementById(e.data.source || e.data.id, e.data.instanceId);
       if (target) {
         if (target.tagName.toLowerCase() === 'input' || target.tagName.toLowerCase() === 'textarea') {
           target.value = e.data.value;

@@ -21,10 +21,11 @@ fs.writeFileSync(path.join(project, 'App.tsx'), `function h(tag, attrs, ...child
     if (key === 'style') Object.assign(el.style, value);
     else el.setAttribute(key === 'className' ? 'class' : key, value);
   }
-  el.append(...children.filter(child => child !== false && child !== null)); return el;
+  el.append(...children.flat().filter(child => child !== false && child !== null)); return el;
 }
 document.body.append(<button style={{ width: '160px', height: '60px' }}>Hosted button</button>);
 document.body.append(<span>Hosted note</span>);
+document.body.append(<ol>{['First hosted item', 'Second hosted item', 'Third hosted item'].map(label => <li>{label}</li>)}</ol>);
 globalThis.h = h;
 import('./Panel.tsx');
 `);
@@ -64,6 +65,18 @@ try {
   assert.equal(await page.evaluate(() => { try { return !!document.getElementById('app-iframe').contentDocument; } catch { return false; } }), false,
     'the editor must not be able to read the preview document either: the origins differ');
   console.log('PASS: editor on 127.0.0.1, preview on localhost');
+
+  const hostedItems = frame.locator('ol > li');
+  const itemSource = await hostedItems.first().getAttribute('data-gl-source');
+  const itemRows = page.locator('.layer-item[data-source="' + itemSource + '"]');
+  await itemRows.nth(2).waitFor();
+  assert.deepEqual(await itemRows.locator('.layer-name-text').allTextContents(), [
+    'First hosted item', 'Second hosted item', 'Third hosted item',
+  ]);
+  await itemRows.nth(2).click();
+  await frame.locator('ol > li[data-glide-selected]').filter({ hasText: 'Third hosted item' }).waitFor();
+  assert.equal(await hostedItems.first().getAttribute('data-glide-selected'), null);
+  console.log('PASS: repeated DOM layers select individual instances in the hosted preview');
 
   // Selection and an edit still work across the two origins.
   await frame.getByRole('button', { name: 'Hosted button' }).click();

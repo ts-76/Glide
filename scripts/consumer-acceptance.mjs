@@ -77,7 +77,7 @@ try {
   }
   document.body.append(<section><h2><span>Nested title</span></h2><p>Nested paragraph</p></section>);
   document.body.append(<footer style="margin-top: 1400px"><div><p>Distant descendant</p></div></footer>);
-  ['First nested instance', 'Second nested instance'].forEach(label => document.body.append(<aside><div><h3>{label}</h3></div></aside>));
+  ['First nested instance', 'Second nested instance', 'Third nested instance'].forEach(label => document.body.append(<aside><div><h3>{label}</h3></div></aside>));
 `);
   const { createServer, build, preview } = await import(pathToFileURL(requireConsumer.resolve('vite')));
   const { glideSourceStamping } = await import(pathToFileURL(requireConsumer.resolve('@srivarsank/glide/vite-plugin')));
@@ -424,25 +424,34 @@ try {
   await secondInstance.click({ modifiers: ['Meta'] });
   await expectTag('<h3>');
   const instanceSource = await secondInstance.getAttribute('data-gl-source');
-  await Promise.all([
-    page.evaluate(source => new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('The preview did not report the selected instance')), 5000);
-      function selected(event) {
-        if (event.data?.type !== 'glide:element-selected' || event.data.source !== source || event.data.refresh) return;
-        window.removeEventListener('message', selected);
-        clearTimeout(timeout);
-        resolve();
-      }
-      window.addEventListener('message', selected);
-    }), instanceSource),
-    page.locator('.layer-item[data-source="' + instanceSource + '"]').click(),
+  const instanceRows = page.locator('.layer-item[data-source="' + instanceSource + '"]');
+  await instanceRows.nth(2).waitFor();
+  assert.deepEqual(await instanceRows.locator('.layer-name-text').allTextContents(), [
+    'First nested instance', 'Second nested instance', 'Third nested instance',
   ]);
-  assert.equal(await secondInstance.getAttribute('data-glide-selected'), '', 'The shared layer keeps the selected rendered instance');
+  assert.equal(await instanceRows.nth(1).evaluate(row => row.classList.contains('active')), true);
+  const thirdInstance = frame.getByText('Third nested instance', { exact: true });
+  await instanceRows.nth(2).click();
+  await frame.locator('h3[data-glide-selected]').filter({ hasText: 'Third nested instance' }).waitFor();
+  assert.equal(await secondInstance.getAttribute('data-glide-selected'), null);
+  assert.equal(await page.locator('#prop-text-content').inputValue(), 'Third nested instance');
+  await instanceRows.nth(1).click({ modifiers: ['Shift'] });
+  await frame.locator('h3[data-glide-selected]').filter({ hasText: 'Second nested instance' }).waitFor();
+  assert.equal(await thirdInstance.getAttribute('data-glide-selected'), '');
+  await page.waitForFunction(() => selectedRects.length === 2);
+  await instanceRows.nth(2).click({ modifiers: ['Shift'] });
+  await page.waitForFunction(() => selectedRects.length === 1);
+  assert.equal(await page.locator('#prop-text-content').inputValue(), 'Second nested instance');
+  await thirdInstance.evaluate(el => el.closest('aside').remove());
+  await secondInstance.evaluate(el => el.closest('aside').remove());
+  await page.waitForFunction(source => Array.from(document.querySelectorAll('.layer-item'))
+    .filter(row => row.dataset.source === source).length === 1, instanceSource);
+  assert.deepEqual(await instanceRows.locator('.layer-name-text').allTextContents(), ['First nested instance']);
 
   await page.locator('#canvas-container').evaluate(canvas => canvas.click());
   await expectTag('');
   await frame.locator('[data-glide-selected]').waitFor({ state: 'detached' });
-  console.log('PASS: nested selection, layer reveal and scrolling, Shift-click, and properties after selection and panel changes');
+  console.log('PASS: nested selection, DOM instances, layer reveal and scrolling, and properties after selection changes');
 
   await page.reload();
   await frame.locator('main').waitFor();

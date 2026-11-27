@@ -71,6 +71,7 @@ test('the served editor executes the typed mapper and consumes successful transa
   vm.runInContext(`${initializer}
     let currentFile = 'App.tsx';
     let selectedSources = ['App.tsx:1:1:aaaaaaaa'];
+    let selectedRects = [];
     let selectedElement = { source: selectedSources[0] };
     let glideClipboard = { source: selectedSources[0] };
     const fileDigests = new Map();
