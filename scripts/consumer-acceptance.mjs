@@ -1096,6 +1096,47 @@ document.body.append(<section className="legacy-layout-fixture">
   assert.deepEqual(errors, []);
   console.log('PASS: a short click on the move border selects the element under it without moving the layer');
 
+  fs.appendFileSync(appFile, `\ndocument.body.append(<main className="block-reorder-example" style={{ position: 'fixed', left: '160px', top: '90px', width: '380px', zIndex: '2000' }}>
+    <section className="block-demo-hero" style={{ display: 'flex', height: '74px', backgroundColor: '#eee' }}>
+      <h1>Block demo hero title</h1>
+    </section>
+    <section className="block-demo-workflow" style={{ height: '74px', backgroundColor: '#ddd' }}>
+      <h2>Block demo workflow title</h2>
+    </section>
+    <section className="block-demo-samples" style={{ height: '60px', backgroundColor: '#eee' }}>
+      <h2>Block demo samples title</h2>
+    </section>
+  </main>);\n`);
+  const blockGroup = reactFrame.locator('.block-reorder-example');
+  const blockSelectors = { 'block-demo-hero': blockGroup.locator('.block-demo-hero'),
+    'block-demo-workflow': blockGroup.locator('.block-demo-workflow') };
+  await blockGroup.waitFor();
+  const originalBlockCode = fs.readFileSync(appFile, 'utf8');
+  async function dragSiblingBlock(from, to, fraction) {
+    await layersPanel.getByRole('button', { name: from, exact: true }).click();
+    await blockSelectors[from].and(reactFrame.locator('[data-glide-workbench-draggable]')).waitFor();
+    const start = await blockSelectors[from].boundingBox(), end = await blockSelectors[to].boundingBox();
+    assert.ok(start && end);
+    await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height * fraction, { steps: 7 });
+    await page.locator('.canvas-drop-line[data-axis="y"]').waitFor();
+    assert.equal(fs.readFileSync(appFile, 'utf8'), originalBlockCode);
+    await page.mouse.up();
+    await blockGroup.locator(':scope > .block-demo-workflow:first-child').waitFor();
+    assert.deepEqual(await blockGroup.locator(':scope > section').evaluateAll(items => items.map(el => el.className)),
+      ['block-demo-workflow', 'block-demo-hero', 'block-demo-samples']);
+    assert.doesNotMatch(fs.readFileSync(appFile, 'utf8').split('className="block-reorder-example"')[1], /translate:/);
+    await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+    await blockGroup.locator(':scope > .block-demo-hero:first-child').waitFor();
+    assert.equal(fs.readFileSync(appFile, 'utf8'), originalBlockCode);
+  }
+  await dragSiblingBlock('block-demo-hero', 'block-demo-workflow', .8);
+  await dragSiblingBlock('block-demo-workflow', 'block-demo-hero', .2);
+  assert.deepEqual(errors, []);
+  console.log('PASS: sibling blocks can reorder in both directions even when one block is itself flex');
+
+
 
 
 } finally {

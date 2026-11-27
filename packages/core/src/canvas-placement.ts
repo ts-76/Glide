@@ -8,7 +8,7 @@ export interface CanvasBox {
 export interface CanvasLanding {
   id: string;
   rect: CanvasBox;
-  flex: boolean;
+  layout: 'flex' | 'block' | null;
   insertion?: { id: string; position: 'before' | 'after' | 'inside'; line: CanvasBox; axis: 'x' | 'y' };
 }
 
@@ -26,6 +26,9 @@ export function canvasLandings(win: Window, moving: Element, x: number, y: numbe
   const cursor = { x, y };
   const visited = new Set<Element>();
   const candidates: CanvasLanding[] = [];
+  const movingStyle = win.getComputedStyle(moving);
+  const isBlock = (style: CSSStyleDeclaration) =>
+    ['block', 'flow-root', 'flex', 'grid', 'list-item'].includes(style.display) && style.cssFloat === 'none';
 
   for (const hit of win.document.elementsFromPoint(x, y)) {
     for (let container: Element | null = hit; container && candidates.length < 12; container = container.parentElement) {
@@ -34,18 +37,20 @@ export function canvasLandings(win: Window, moving: Element, x: number, y: numbe
       if (moving.contains(container) || !container.hasAttribute(sourceAttribute)) continue;
       const style = win.getComputedStyle(container);
       const flex = style.display === 'flex' || style.display === 'inline-flex';
-      if (!flex && !container.childElementCount) continue;
+      const block = container === moving.parentElement && ['block', 'flow-root'].includes(style.display)
+        && style.columnCount === 'auto' && style.columnWidth === 'auto' && isBlock(movingStyle);
+      if (!flex && !block && !container.childElementCount) continue;
       const rect = bounds(container);
       if (rect.width <= 0 || rect.height <= 0 || !inside(rect)) continue;
       const id = identify(container);
-      const landing: CanvasLanding = { id, rect, flex };
+      const landing: CanvasLanding = { id, rect, layout: block ? 'block' : flex ? 'flex' : null };
       candidates.push(landing);
-      if (!flex || win.getComputedStyle(moving).order !== '0') continue;
+      if ((!flex && !block) || (flex && movingStyle.order !== '0')) continue;
 
-      const row = style.flexDirection.startsWith('row');
+      const row = flex && style.flexDirection.startsWith('row');
       const axis = row === style.writingMode.startsWith('horizontal') ? 'x' : 'y';
       const cross = axis === 'x' ? 'y' : 'x';
-      const reversed = style.flexDirection.endsWith('-reverse') !==
+      const reversed = (flex && style.flexDirection.endsWith('-reverse')) !==
         (row ? style.direction === 'rtl' : style.writingMode.endsWith('-rl'));
       const sign = reversed ? -1 : 1;
 
@@ -55,16 +60,21 @@ export function canvasLandings(win: Window, moving: Element, x: number, y: numbe
         if (child === moving) continue;
         const css = win.getComputedStyle(child);
         if (css.display === 'none' || css.position === 'absolute' || css.position === 'fixed') continue;
-        if (css.order !== '0' || css.display === 'contents' || !child.hasAttribute(sourceAttribute)) { supported = false; break; }
+        if (!child.hasAttribute(sourceAttribute) || css.display === 'contents'
+            || (flex && css.order !== '0') || (block && !isBlock(css))) {
+          supported = false;
+          break;
+        }
         const box = bounds(child);
         if (box.width > 0 && box.height > 0) slots.push({ child, box });
       }
-      if (!supported) continue;
+      if (!supported || (block && !slots.length)) continue;
 
       const distanceToBand = (box: CanvasBox) =>
         Math.max(box[cross] - cursor[cross], cursor[cross] - box[cross] - box[size[cross]], 0);
       let band = slots;
-      if (style.flexWrap !== 'nowrap' && slots.length) {
+      const wraps = flex && style.flexWrap !== 'nowrap';
+      if (wraps && slots.length) {
         const closest = slots.reduce((nearest, item) =>
           distanceToBand(item.box) < distanceToBand(nearest.box) ? item : nearest);
         band = slots.filter(({ box }) => box[cross] < closest.box[cross] + closest.box[size[cross]]
@@ -78,8 +88,11 @@ export function canvasLandings(win: Window, moving: Element, x: number, y: numbe
       const afterEdge = after && after.box[axis] + (reversed ? after.box[size[axis]] : 0);
       const edge = beforeEdge !== undefined && afterEdge !== undefined ? (beforeEdge + afterEdge) / 2
         : (beforeEdge ?? afterEdge ?? rect[axis] + (reversed ? rect[size[axis]] - 4 : 4));
-      const crossStart = style.flexWrap !== 'nowrap' && anchor ? anchor.box[cross] : rect[cross] + 3;
-      const crossSize = style.flexWrap !== 'nowrap' && anchor ? anchor.box[size[cross]] : Math.max(1, rect[size[cross]] - 6);
+      if (block && anchor) landing.rect = slots.find(({ box }) => inside(box))?.box ?? anchor.box;
+      const crossBox = wraps && anchor ? anchor.box : landing.rect;
+      const inset = wraps ? 0 : 3;
+      const crossStart = crossBox[cross] + inset;
+      const crossSize = Math.max(1, crossBox[size[cross]] - inset * 2);
       landing.insertion = {
         id: anchor ? identify(anchor.child) : id,
         position: after ? 'before' : before ? 'after' : 'inside',

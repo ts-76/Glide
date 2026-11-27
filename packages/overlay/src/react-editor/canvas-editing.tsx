@@ -252,7 +252,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
         };
         await editor.reorderLayer(drag.layerMove, insertion.id, insertion.position, flow);
       } else {
-        if (destination?.flex) throw new Error('This layout does not have a source-backed insertion point.');
+        if (destination?.layout === 'flex') throw new Error('This layout does not have a source-backed insertion point.');
         await save(drag.target, styles);
       }
     } catch (error) {

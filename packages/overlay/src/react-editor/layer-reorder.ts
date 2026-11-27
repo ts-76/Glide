@@ -105,17 +105,24 @@ export function chooseCanvasLanding(targets: ReturnType<typeof layerMoveTargets>
   const source = targets.get(from);
   if (!source?.parent) return null;
   let firstFrame: CanvasLanding | null = null;
+  let flexInsertion: CanvasLanding | null = null;
   for (const candidate of candidates) {
     const container = targets.get(candidate.id);
     if (!container || container.file !== source.file || candidate.id === from || container.ancestors.includes(from)
         || (source.parent !== candidate.id && !canReparentLayer(source.tag, container.tag))) continue;
     const insertion = candidate.insertion;
-    if (insertion?.position === 'inside' && insertion.id === candidate.id) return candidate;
     const anchor = insertion && targets.get(insertion.id);
-    if (anchor?.parent === candidate.id && anchor.file === source.file && insertion?.id !== from) return candidate;
-    if (!firstFrame || (!firstFrame.flex && candidate.flex)) firstFrame = { ...candidate, insertion: undefined };
+    const adjacent = insertion && insertion.position !== 'inside' && insertion.id !== from
+      && anchor?.parent === candidate.id && anchor.file === source.file;
+    if (candidate.layout === 'block' && source.parent === candidate.id && adjacent) return candidate;
+    if (candidate.layout === 'flex' && (adjacent || (insertion?.position === 'inside' && insertion.id === candidate.id))) {
+      flexInsertion ??= candidate;
+    }
+    if (!firstFrame || (firstFrame.layout !== 'flex' && candidate.layout === 'flex')) {
+      firstFrame = { ...candidate, insertion: undefined };
+    }
   }
-  return firstFrame;
+  return flexInsertion ?? firstFrame;
 }
 
 type Gesture = {
