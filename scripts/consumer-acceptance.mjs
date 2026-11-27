@@ -579,6 +579,38 @@ try {
   await tools.getByRole('button', { name: 'Fit' }).click();
   assert.equal(await zoom.textContent(), initialZoom);
 
+  const viewport = page.getByRole('combobox', { name: 'Viewport', exact: true });
+  const viewportSize = () => reactFrame.locator('html').evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  const desktopViewport = await viewportSize();
+  async function chooseViewport(name) {
+    await viewport.click();
+    await page.getByRole('option', { name, exact: true }).click();
+  }
+  await chooseViewport('Tablet');
+  assert.deepEqual(await viewportSize(), { width: 768, height: desktopViewport.height });
+  await chooseViewport('Mobile');
+  assert.deepEqual(await viewportSize(), { width: 390, height: desktopViewport.height });
+  assert.ok(await reactFrame.locator('html').evaluate(() => matchMedia('(max-width: 480px)').matches));
+  await tools.getByRole('button', { name: 'Zoom in' }).click();
+  assert.equal((await viewportSize()).width, 390);
+  await chooseViewport('Custom');
+  const customWidth = page.getByRole('textbox', { name: 'Viewport width' });
+  await customWidth.fill('239');
+  await customWidth.press('Enter');
+  assert.equal((await viewportSize()).width, 390);
+  await customWidth.fill('540');
+  await customWidth.press('Enter');
+  assert.equal((await viewportSize()).width, 540);
+  assert.equal(await reactFrame.locator('html').evaluate(() => matchMedia('(max-width: 480px)').matches), false);
+  await chooseViewport('Desktop');
+  assert.deepEqual(await viewportSize(), desktopViewport);
+  await chooseViewport('Custom');
+  assert.equal((await viewportSize()).width, 540);
+  await chooseViewport('Desktop');
+  await tools.getByRole('button', { name: 'Fit' }).click();
+  console.log('PASS: responsive iframe viewport, remembered custom width, and independent zoom');
+
+
   await tools.getByRole('button', { name: 'Preview', exact: true }).click();
   await reactFrame.locator('html:not([data-glide-design-mode])').waitFor();
   await reactButton.evaluate(() => window.location.assign('/linked-preview'));
@@ -749,6 +781,161 @@ document.body.append(<section className="legacy-layout-fixture">
   await reorderFixture.locator(':scope > .moving-layer:nth-child(2)').waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS: layer drag indicator, Escape, sibling order, keyboard movement, and Undo/Redo');
+
+  fs.appendFileSync(appFile, `\ndocument.body.append(<section className="reparent-fixture">
+  <div className="origin-parent"><div className="relocated-layer"><strong>Keep this descendant</strong></div></div>
+  <aside className="destination-parent" />
+</section>);\n`);
+  const reparentFixture = reactFrame.locator('.reparent-fixture');
+  const relocatedLayer = layersPanel.getByRole('button', { name: 'relocated-layer', exact: true });
+  const destinationRow = layersPanel.getByRole('button', { name: 'destination-parent', exact: true }).locator('..');
+  await reparentFixture.waitFor();
+  const beforeReparent = fs.readFileSync(appFile, 'utf8');
+  await relocatedLayer.scrollIntoViewIfNeeded();
+  await destinationRow.scrollIntoViewIfNeeded();
+  const reparentGrip = await relocatedLayer.locator('..').locator('.layer-grip').boundingBox();
+  const reparentDrop = await destinationRow.boundingBox();
+  assert.ok(reparentGrip && reparentDrop);
+  await page.mouse.move(reparentGrip.x + reparentGrip.width / 2, reparentGrip.y + reparentGrip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(reparentDrop.x + reparentDrop.width / 2, reparentDrop.y + reparentDrop.height / 2, { steps: 5 });
+  await destinationRow.and(layersPanel.locator('[data-drop="inside"]')).waitFor();
+  await page.mouse.up();
+  await reparentFixture.locator('.destination-parent > .relocated-layer > strong').waitFor();
+  await relocatedLayer.and(page.getByRole('button', { pressed: true })).waitFor();
+  const afterReparent = fs.readFileSync(appFile, 'utf8');
+  assert.notEqual(afterReparent, beforeReparent);
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await reparentFixture.locator('.origin-parent > .relocated-layer > strong').waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeReparent);
+  await tools.getByRole('button', { name: 'Redo', exact: true }).click();
+  await reparentFixture.locator('.destination-parent > .relocated-layer > strong').waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), afterReparent);
+  assert.deepEqual(errors, []);
+  console.log('PASS: drag into an empty parent, retain descendants and selection, and Undo/Redo the move');
+
+  fs.appendFileSync(appFile, `\ndocument.body.append(<p className="direct-edit-fixture" style={{ position: 'fixed', left: '100px', top: '100px', width: '120px', height: '48px' }}>Canvas text</p>);\n`);
+  const direct = reactFrame.locator('.direct-edit-fixture');
+  await direct.waitFor();
+  await layersPanel.getByRole('button', { name: 'Canvas text', exact: true }).click();
+  await direct.and(reactFrame.locator('[data-glide-selected]')).waitFor();
+  const directHandle = page.getByRole('button', { name: 'Resize from the bottom-right edge', exact: true });
+  await directHandle.waitFor();
+  const resizeBox = await directHandle.boundingBox();
+  const directBox = await direct.boundingBox();
+  assert.ok(resizeBox && directBox);
+  const canvasScale = directBox.width / await direct.evaluate(element => element.getBoundingClientRect().width);
+  const sourceBeforeResize = fs.readFileSync(appFile, 'utf8');
+  const resizeX = resizeBox.x + resizeBox.width / 2;
+  const resizeY = resizeBox.y + resizeBox.height / 2;
+  await page.mouse.move(resizeX, resizeY);
+  await page.mouse.down();
+  await page.mouse.move(resizeX + 40 * canvasScale, resizeY + 12 * canvasScale, { steps: 5 });
+  await direct.and(reactFrame.locator('[style*="width: 160px"]')).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), sourceBeforeResize);
+  await page.mouse.up();
+  await waitForSource(project, code => /direct-edit-fixture[^>]*width:\s*['"]160px['"]/.test(code));
+  await direct.and(reactFrame.locator('[style*="height: 60px"]')).waitFor();
+
+  async function editCanvasText(value) {
+    await direct.dblclick();
+    const editable = direct.and(reactFrame.locator('[contenteditable="plaintext-only"]'));
+    await editable.waitFor();
+    await editable.fill(value);
+    await editable.press('Enter');
+  }
+  await editCanvasText('Edited on the canvas');
+  await waitForSource(project, code => code.includes('>Edited on the canvas</p>'));
+  await direct.filter({ hasText: /^Edited on the canvas$/ }).waitFor();
+  console.log('PASS: direct canvas resize previews before save, and a double-click text edit persists');
+
+  await page.reload();
+  await layersPanel.getByRole('button', { name: 'Edited on the canvas', exact: true }).click();
+  await direct.and(reactFrame.locator('[data-glide-selected]')).waitFor();
+  const mode = page.getByLabel('Writeback mode');
+  await mode.selectOption('staged');
+  const beforeStaging = fs.readFileSync(appFile, 'utf8');
+  const review = page.getByRole('button', { name: 'Review changes', exact: true });
+  const diff = page.getByRole('dialog', { name: 'Source changes', exact: true });
+  await reactWidth.fill('210');
+  await reactWidth.press('Enter');
+  await direct.and(reactFrame.locator('[style*="width: 210px"]')).waitFor();
+  await editCanvasText('Staged canvas text');
+  await direct.filter({ hasText: /^Staged canvas text$/ }).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  const editorViewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 800 });
+  const propertiesToggle = page.getByRole('button', { name: 'Properties', exact: true });
+  const propertiesBox = await propertiesToggle.boundingBox();
+  assert.ok(propertiesBox && propertiesBox.x + propertiesBox.width <= 320, 'Staged review must leave the header controls accessible');
+  await review.click();
+  await diff.getByText(/Staged canvas text/).first().waitFor();
+  await diff.getByRole('button', { name: 'Discard changes', exact: true }).click();
+  await diff.waitFor({ state: 'hidden' });
+  await page.setViewportSize(editorViewport);
+  await direct.filter({ hasText: /^Edited on the canvas$/ }).waitFor();
+  await direct.and(reactFrame.locator('[style*="width: 160px"]')).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+
+  await reactWidth.fill('205');
+  await reactWidth.press('Enter');
+  await editCanvasText('Save both edits');
+  await review.click();
+  await diff.getByText(/Save both edits/).first().waitFor();
+  const applyStaging = diff.getByRole('button', { name: 'Apply changes', exact: true });
+  await applyStaging.click();
+  await diff.waitFor({ state: 'hidden' });
+  await waitForSource(project, code => /direct-edit-fixture[^>]*width:\s*['"]205px['"][^>]*>Save both edits<\/p>/.test(code));
+  await direct.filter({ hasText: /^Save both edits$/ }).waitFor();
+  await mode.selectOption('instant');
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await direct.filter({ hasText: /^Edited on the canvas$/ }).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  assert.deepEqual(errors, []);
+  console.log('PASS: stage style and canvas text, review the actual diff, discard, and apply as one Undo step');
+
+  await layersPanel.getByRole('button', { name: 'Edited on the canvas', exact: true }).click();
+  const leftRuler = page.getByRole('button', { name: 'Draw vertical guide', exact: true });
+  const moveGrip = page.getByRole('button', { name: 'Move layer', exact: true });
+  await moveGrip.waitFor();
+  const rulerBox = await leftRuler.boundingBox();
+  const iframeBox = await page.locator('iframe[title="App preview"]').boundingBox();
+  const movingBox = await direct.boundingBox();
+  const startX = await direct.evaluate(element => element.getBoundingClientRect().left);
+  assert.ok(rulerBox && iframeBox && movingBox);
+  const guideScale = movingBox.width / await direct.evaluate(element => element.getBoundingClientRect().width);
+  const stageX = Math.round(startX + 40);
+  const railY = movingBox.y + movingBox.height / 2;
+  await page.mouse.move(rulerBox.x + rulerBox.width / 2, railY);
+  await page.mouse.down();
+  await page.mouse.move(iframeBox.x + stageX * guideScale, railY, { steps: 6 });
+  await page.mouse.up();
+  const guide = page.getByRole('button', { name: /^Vertical guide at \d+ px$/ });
+  await guide.waitFor();
+  const guideX = Number((await guide.getAttribute('aria-label')).match(/\d+/)[0]);
+  const hover = await moveGrip.boundingBox();
+  assert.ok(hover);
+  const x = hover.x + hover.width / 2;
+  const y = hover.y + hover.height / 2;
+  const moveX = x + (guideX - startX) * guideScale - 3;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(moveX, y, { steps: 5 });
+  await page.locator('.glide-canvas-snap-guide[data-axis="x"]').waitFor();
+  assert.ok(Math.abs(await direct.evaluate(element => element.getBoundingClientRect().left) - guideX) <= 1);
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  await page.mouse.up();
+  await waitForSource(project, code => /direct-edit-fixture[^>]*translate:\s*['"]/.test(code));
+  await direct.and(reactFrame.locator('[style*="translate:"]')).waitFor();
+  assert.ok(Math.abs(await direct.evaluate(element => element.getBoundingClientRect().left) - guideX) <= 1);
+  await guide.focus();
+  await page.keyboard.press('Delete');
+  await guide.waitFor({ state: 'detached' });
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await direct.and(reactFrame.locator('[style]:not([style*="translate"])')).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  assert.deepEqual(errors, []);
+  console.log('PASS: ruler guide drag, canvas snap before source save, guide deletion, and Undo of the move');
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }
