@@ -1,11 +1,13 @@
-import { isAutoLayoutShortcut, trustedWindowMessage } from '@srivarsank/core';
+import { isAutoLayoutShortcut, trustedWindowMessage, type PreviewSizing } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
+import { sizeStyles, type SizeAxis, type SizeMode } from './sizing.js';
 
 export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft'
   | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft'
   | 'display' | 'flexDirection' | 'flexWrap' | 'justifyContent' | 'alignItems' | 'rowGap' | 'columnGap'
+  | 'flexGrow' | 'flexShrink' | 'flexBasis'
   | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
 
 export interface Layer {
@@ -21,6 +23,8 @@ export interface Selection {
   instanceId: string;
   source: string;
   styles: Partial<Record<StyleProperty, string>>;
+  sizing: PreviewSizing;
+  size: Record<SizeAxis, number>;
   tag: string;
   text?: string;
   sharedInstances: number;
@@ -247,6 +251,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         ? [...new Set([...snapshot.selectedIds, data.instanceId])] : [data.instanceId];
       update({ selection: {
         instanceId: data.instanceId, source, styles: data.computedStyles,
+        sizing: data.sizing ?? { mainAxis: null, width: '', height: '', flexGrow: '', flexBasis: '' },
+        size: { width: data.rect?.width ?? 0, height: data.rect?.height ?? 0 },
         tag: typeof data.computedStyles.tagName === 'string' ? data.computedStyles.tagName : 'Element',
         text: typeof data.textContent === 'string' ? data.textContent : undefined,
         sharedInstances: findLayers(snapshot.layers, source, true).length,
@@ -291,7 +297,11 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     return mutate(target, { type: 'style', value: styles, authoringRepresentation: 'inline' }, () => {
       const selection = snapshot.selection;
       if (selection?.instanceId === target.instanceId) {
-        update({ selection: { ...selection, styles: { ...selection.styles, ...styles } } });
+        const sizing = { ...selection.sizing };
+        for (const key of ['width', 'height', 'flexGrow', 'flexBasis'] as const) {
+          if (styles[key] !== undefined) sizing[key] = styles[key];
+        }
+        update({ selection: { ...selection, sizing, styles: { ...selection.styles, ...styles } } });
       }
     });
   }
@@ -374,6 +384,11 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     },
     write(target: Selection, property: StyleProperty, value: string) {
       return writeStyles(target, { [property]: value });
+    },
+    writeSize(target: Selection, axis: SizeAxis, mode: SizeMode) {
+      const computed = target.styles[axis];
+      const fixed = computed?.endsWith('px') ? computed : Math.max(0, Math.round(target.size[axis])) + 'px';
+      return writeStyles(target, sizeStyles(target.sizing, axis, mode, fixed, target.styles.display));
     },
   };
 }

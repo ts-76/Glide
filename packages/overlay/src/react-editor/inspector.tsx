@@ -4,13 +4,13 @@ import { Selector } from '@astryxdesign/core/Selector';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Frame, MousePointer2 } from 'lucide-react';
 import type { EditorSession, Selection, StyleProperty } from './session.js';
+import { sizeMode, type SizeAxis, type SizeMode } from './sizing.js';
 
 type Snapshot = ReturnType<EditorSession['getSnapshot']>;
 type FieldContext = { editor: EditorSession; selection: Selection; disabled: boolean };
 type FieldProps = FieldContext & { property: StyleProperty; label: string };
 type FieldFormat = 'length' | 'margin' | 'percent' | 'color';
 
-const sizeFields = [['width', 'Width', 'W'], ['height', 'Height', 'H']] as const;
 const paddingFields = [['paddingTop', 'Top padding', 'T'], ['paddingRight', 'Right padding', 'R'],
   ['paddingBottom', 'Bottom padding', 'B'], ['paddingLeft', 'Left padding', 'L']] as const;
 const marginFields = [['marginTop', 'Top margin', 'T'], ['marginRight', 'Right margin', 'R'],
@@ -159,6 +159,43 @@ function ValueRow({ label, suffix, ...props }: FieldProps & { format?: FieldForm
   );
 }
 
+const sizeOptions = [
+  { value: 'fixed', label: 'Fixed' },
+  { value: 'hug', label: 'Hug' },
+  { value: 'fill', label: 'Fill' },
+];
+const sizeOptionsWithSource = [...sizeOptions, { value: 'source', label: 'CSS', disabled: true }];
+
+function SizeRow({ axis, label, editor, selection, disabled }: FieldContext & { axis: SizeAxis; label: string }) {
+  const mode = sizeMode(selection.sizing, axis);
+  const [error, apply, pending] = useActionState(async (_: string | null, next: SizeMode) => {
+    try {
+      await editor.writeSize(selection, axis, next);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Glide could not save this size.';
+    }
+  }, null);
+  return (
+    <div className="inspector-row">
+      <span>{label}</span>
+      <div>
+        <div className="sizing-fields">
+          <Selector label={label + ' mode'} isLabelHidden size="sm" width="100%"
+            options={mode === 'source' ? sizeOptionsWithSource : sizeOptions}
+            value={mode} isDisabled={disabled || pending} isLoading={pending}
+            onChange={next => {
+              if (next === 'fixed' || next === 'hug' || next === 'fill') startTransition(() => apply(next));
+            }} />
+          <StyleInput editor={editor} selection={selection} property={axis} label={label}
+            disabled={disabled || pending || mode === 'hug' || mode === 'fill'} />
+        </div>
+        {error && <p role="alert" className="field-error">{error}</p>}
+      </div>
+    </div>
+  );
+}
+
 export function Inspector({ editor, snapshot }: { editor: EditorSession; snapshot: Snapshot }) {
   const { selection } = snapshot;
   const disabled = !snapshot.sourceReady || snapshot.connection !== 'ready' || snapshot.saving;
@@ -210,7 +247,8 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
               <StyleSelect {...context} property="alignItems" label="Align items" options={alignOptions} />
               <MetricRow label="Gap" fields={gapFields} context={context} />
             </>}
-            <MetricRow label="Size" fields={sizeFields} context={context} />
+            <SizeRow {...context} axis="width" label="Width" />
+            <SizeRow {...context} axis="height" label="Height" />
           </section>
           <section className="inspector-section">
             <h3>Spacing <span>px</span></h3>

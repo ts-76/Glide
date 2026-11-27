@@ -681,13 +681,17 @@ function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?:
     if (styleAttr.value && styleAttr.value.type === 'JSXExpressionContainer' && styleAttr.value.expression.type === 'ObjectExpression') {
       const existingProperties = styleAttr.value.expression.properties as any[];
       const mergedProperties = [...existingProperties];
+      const propertyIndex = (name: string) => mergedProperties.findIndex(p => p.type === 'ObjectProperty' &&
+        (t.isIdentifier(p.key) ? p.key.name : p.key.value) === name);
       newProperties.forEach(newProp => {
         const keyName = t.isIdentifier(newProp.key) ? newProp.key.name : (newProp.key as t.StringLiteral).value;
-        const idx = mergedProperties.findIndex(p => p.type === 'ObjectProperty' &&
-          (t.isIdentifier(p.key) ? p.key.name : p.key.value) === keyName);
-        if (idx !== -1) {
+        const idx = propertyIndex(keyName);
+        const precedesFlex = ['flexBasis', 'flexGrow', 'flexShrink'].includes(keyName) && idx < propertyIndex('flex');
+        if (idx !== -1 && !precedesFlex) {
           mergedProperties[idx].value = newProp.value;
         } else {
+          // An authored flex shorthand later in the object would otherwise erase this longhand.
+          if (idx !== -1) mergedProperties.splice(idx, 1);
           mergedProperties.push(newProp);
         }
       });

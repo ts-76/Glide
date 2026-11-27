@@ -311,6 +311,7 @@ body { margin: 0; }
 .inspector-row > span { padding-block-start: 6px; font-size: 12px; }
 .inspector-row small { margin-inline-start: 3px; font-size: var(--font-size-xs); }
 .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.sizing-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .65fr); gap: 6px; }
 .metric-control {
   display: grid;
   align-items: center;

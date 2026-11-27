@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, isAutoLayoutShortcut } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, isAutoLayoutShortcut, previewSizing } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -216,6 +216,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     window.parent.postMessage({ type: 'glide:overlay', source: src, instanceId: instanceId, isShift: !!isShift, refresh: !!refresh,
       rect: { x: r.left, y: r.top, width: r.width, height: r.height },
       isHover: type === 'glide:element-hovered', computedStyles: styles,
+      sizing: type === 'glide:element-selected' ? (${previewSizing.toString()})(el, cs) : null,
       textContent: getElementTextContent(el)
     }, '*');
   }

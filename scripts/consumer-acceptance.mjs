@@ -97,6 +97,10 @@ try {
         answer.setHeader('Content-Type', 'text/html');
         answer.end('<!doctype html><html><head></head><body><a href="/">Return to app</a></body></html>');
       });
+      server.middlewares.use('/standalone-layout', (_request, answer) => {
+        answer.setHeader('Content-Type', 'text/html');
+        answer.end('<!doctype html><html><head><script type="module" src="/@vite/client"></script></head><body><script type="module" src="/App.tsx"></script></body></html>');
+      });
     },
   };
   vite = await createServer({ root: project, configFile: false, esbuild: { jsxFactory: 'h' }, plugins: [standalonePage, glideSourceStamping()], server: { host: '127.0.0.1', port: 0, watch: { usePolling: true } } });
@@ -625,6 +629,45 @@ try {
   await layoutFixture.and(reactFrame.locator('section[style*="display: flex"]')).waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS: Shift+A wraps adjacent siblings, selects the wrapper, and works inside the preview');
+
+  fs.appendFileSync(appFile, `\ndocument.body.append(<section className="resize-fixture" style={{ display: 'flex', width: '360px', height: '140px', columnGap: '12px' }}>
+  <div className="resize-target" style={{ flexGrow: '0', flex: '0 0 auto', width: '80px', height: '40px' }}>Size target</div>
+  <div style={{ flex: '0 0 auto', width: '100px' }}>Fixed sibling</div>
+</section>);\n`);
+  await reactButton.evaluate(() => window.location.assign('/standalone-layout'));
+  const resizeTarget = reactFrame.locator('.resize-target');
+  const resizeLayer = layersPanel.getByRole('button', { name: 'Size target', exact: true });
+  await resizeTarget.waitFor();
+  await resizeLayer.click();
+  await resizeTarget.and(reactFrame.locator('[data-glide-selected]')).waitFor();
+
+  async function chooseSize(axis, mode) {
+    await page.getByRole('combobox', { name: axis + ' mode', exact: true }).click();
+    await page.getByRole('option', { name: mode, exact: true }).click();
+  }
+  await chooseSize('Width', 'Fill');
+  await resizeTarget.and(reactFrame.locator('[style*="flex: 1 1 0px"]')).waitFor();
+  assert.equal(await resizeTarget.evaluate(el => el.offsetWidth), 248);
+  await chooseSize('Height', 'Fill');
+  await resizeTarget.and(reactFrame.locator('[style*="height: stretch"], [style*="height: 100%"]')).waitFor();
+  assert.equal(await resizeTarget.evaluate(el => el.offsetHeight), 140);
+  await chooseSize('Width', 'Hug');
+  await resizeTarget.and(reactFrame.locator('[style*="width: fit-content"]')).waitFor();
+  const huggedWidth = await resizeTarget.evaluate(el => el.offsetWidth);
+  assert.ok(huggedWidth > 0 && huggedWidth < 100);
+  assert.equal(await resizeTarget.evaluate(el => el.offsetHeight), 140);
+  await chooseSize('Width', 'Fixed');
+  const fixedWidth = page.getByRole('textbox', { name: 'Width', exact: true });
+  await fixedWidth.fill('120');
+  await fixedWidth.press('Enter');
+  await resizeTarget.and(reactFrame.locator('[style*="width: 120px"]')).waitFor();
+  assert.equal(await resizeTarget.evaluate(el => el.offsetWidth), 120);
+  await page.reload();
+  await resizeLayer.click();
+  await page.getByRole('combobox', { name: 'Width mode', exact: true }).getByText('Fixed', { exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Height mode', exact: true }).getByText('Fill', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log('PASS: Hug, Fill on both axes, and Fixed sizing persist and reflect the authored styles');
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

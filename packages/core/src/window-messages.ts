@@ -17,3 +17,22 @@ export function isAutoLayoutShortcut(event: KeyboardEvent): boolean {
     && !(event.target instanceof Element
       && event.target.closest('input, textarea, select, [contenteditable], [role="combobox"]'));
 }
+
+export interface PreviewSizing {
+  mainAxis: 'width' | 'height' | null;
+  width: string;
+  height: string;
+  flexGrow: string;
+  flexBasis: string;
+}
+
+/** Read authored dimensions before computed styles resolve them to pixels. */
+export function previewSizing(element: HTMLElement | SVGElement, computed: CSSStyleDeclaration): PreviewSizing {
+  const parent = element.parentElement && window.getComputedStyle(element.parentElement);
+  const inFlex = !!parent?.display.includes('flex') && !['absolute', 'fixed'].includes(computed.position);
+  const mainAxis = inFlex && parent
+    ? parent.flexDirection.startsWith('row') === parent.writingMode.startsWith('horizontal') ? 'width' : 'height'
+    : null;
+  const { width = '', height = '', flexGrow = '', flexBasis = '' } = element.style || {};
+  return { mainAxis, width, height, flexGrow, flexBasis };
+}

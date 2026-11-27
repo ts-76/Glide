@@ -19,6 +19,6 @@ export * from './staged-edits.js';
 export { resolveComponentDefinition } from './resolve.js';
 export type { ResolveComponentOptions } from './resolve.js';
 
-export { isAutoLayoutShortcut, trustedWindowMessage } from './window-messages.js';
+export { isAutoLayoutShortcut, previewSizing, trustedWindowMessage, type PreviewSizing } from './window-messages.js';
 export { createFrameQueries } from './frame-queries.js';
 export { createElementInstances } from './element-instances.js';
