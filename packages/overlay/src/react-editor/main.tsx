@@ -21,7 +21,7 @@ import '@astryxdesign/theme-neutral/theme.css';
 import './workbench.css';
 import './viewport-controls.css';
 import { Inspector } from './inspector.js';
-import { sortableSiblings, useLayerReorder } from './layer-reorder.js';
+import { layerMoveTargets, useLayerReorder } from './layer-reorder.js';
 import { createEditorSession, type EditorSession, type Layer } from './session.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 
@@ -73,10 +73,10 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
   const query = useDeferredValue(search.trim().toLowerCase());
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const scroll = useRef<HTMLDivElement>(null);
-  const groups = useMemo(() => sortableSiblings(snapshot.layers), [snapshot.layers]);
+  const targets = useMemo(() => layerMoveTargets(snapshot.layers), [snapshot.layers]);
   const canReorder = !search.trim() && !query && revealed &&
     snapshot.connection === 'ready' && !snapshot.interacting && !snapshot.saving;
-  const reorder = useLayerReorder(editor, scroll, canReorder);
+  const reorder = useLayerReorder(editor, scroll, canReorder, targets);
   const selectedId = snapshot.selection?.instanceId;
   const [lastSelected, setLastSelected] = useState(selectedId);
   if (selectedId !== lastSelected) {
@@ -107,7 +107,8 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
           const open = query || !closed.has(layer.instanceId);
           const selected = snapshot.selectedIds.includes(layer.instanceId);
           const hovered = snapshot.hovered === layer.instanceId;
-          const peers = canReorder ? groups.get(layer.instanceId) : undefined;
+          const movable = canReorder ? targets.get(layer.instanceId) : undefined;
+          const peers = movable && movable.peers.length > 1 ? movable.peers : undefined;
           const label = layer.autoLayout ? 'Auto layout' : layer.text || layer.className?.split(' ')[0] || layer.name;
           return (
             <li key={layer.instanceId}>
@@ -132,8 +133,8 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
                   <Icon icon={layer.autoLayout ? LayoutList : layerIcon(layer.name)} size="sm" className="layer-type" aria-hidden="true" />
                   <span className="layer-label">{label}</span>
                 </button>
-                {peers && <span className="layer-grip" aria-hidden="true" title="Drag to reorder"
-                  onPointerDown={event => reorder.start(event, layer.instanceId, peers)}
+                {movable && <span className="layer-grip" aria-hidden="true" title="Drag to move layer"
+                  onPointerDown={event => reorder.start(event, layer.instanceId)}
                   onPointerMove={reorder.move} onPointerUp={reorder.end}
                   onPointerCancel={reorder.cancel} onLostPointerCapture={reorder.cancel}>
                   <Icon icon={GripVertical} size="xsm" />

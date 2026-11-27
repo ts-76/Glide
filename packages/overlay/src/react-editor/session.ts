@@ -2,6 +2,7 @@ import { editorShortcut, trustedWindowMessage, type EditorShortcut, type Preview
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
+import { canReparentLayer } from './layer-reorder.js';
 import { sizeStyles, type SizeAxis, type SizeMode } from './sizing.js';
 
 export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft'
@@ -52,7 +53,7 @@ interface EditorSnapshot {
 type HistoryAction = 'undo' | 'redo';
 type ChangedFile = { path: string; newDigest: string };
 type Applied = (remaps: SelectionRemap[], files: ChangedFile[]) => void;
-export type LayerDropPosition = 'before' | 'after';
+export type LayerDropPosition = 'before' | 'after' | 'inside';
 export interface LayerMove {
   id: string;
   source: string;
@@ -454,8 +455,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     return { id, source, layers: snapshot.layers, revision: layerRevision(ref.file) };
   }
 
-  async function reorderLayer(move: LayerMove, siblingId: string, position: LayerDropPosition) {
-    if (move.id === siblingId) return;
+  async function reorderLayer(move: LayerMove, targetId: string, position: LayerDropPosition) {
+    if (move.id === targetId) return;
     update({ actionError: null });
     try {
       const expectedDigest = await move.revision;
@@ -465,23 +466,39 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         throw new Error('The preview or source changed. Try dragging the layer again.');
       }
       const from = layerPath(move.layers, move.id);
-      const to = layerPath(move.layers, siblingId);
-      const sibling = to?.at(-1);
-      if (!from || !sibling || from.at(-2) !== to?.at(-2)) {
-        throw new Error('Drag layers under the same parent.');
+      const to = layerPath(move.layers, targetId);
+      const sourceLayer = from?.at(-1);
+      const anchor = to?.at(-1);
+      if (!from || !sourceLayer || !to || !anchor || to.some(layer => layer.instanceId === move.id)) {
+        throw new Error('Choose a destination outside the moving layer.');
       }
-      const siblingSource = liveSource(sibling.id);
-      if (sourceRef(siblingSource)?.file !== ref.file || [move.source, siblingSource].some(source =>
-        findLayers(move.layers, source, true).length !== 1)) {
+      const inside = position === 'inside';
+      const parent = to.at(inside ? -1 : -2);
+      const peers = from.at(-2)?.children ?? move.layers;
+      const sibling = inside ? undefined : liveSource(anchor.id);
+      const reorder = !inside && from.at(-2) === parent;
+      const authoredParent = parent && liveSource(parent.id);
+      const sources = [move.source];
+      if (sibling) sources.push(sibling);
+      if (!reorder && authoredParent) sources.push(authoredParent);
+      if (sources.some(source => sourceRef(source)?.file !== ref.file || findLayers(move.layers, source, true).length !== 1)) {
         throw new Error('These layers need distinct source elements in the same file.');
       }
-      const peers = from.at(-2)?.children ?? move.layers;
-      const originalIndex = peers.findIndex(layer => layer.instanceId === move.id);
-      const destinationIndex = peers.indexOf(sibling);
-      if (destinationIndex - originalIndex === (position === 'before' ? 1 : -1)) return;
-      await submit({ type: 'edit', ...ref, expectedDigest, change: {
-        type: 'reorder-sibling', siblingId: siblingSource, position,
-      } }, remaps => {
+      let change;
+      if (reorder) {
+        const originalIndex = peers.indexOf(sourceLayer);
+        const destinationIndex = peers.indexOf(anchor);
+        if (destinationIndex - originalIndex === (position === 'before' ? 1 : -1)) return;
+        change = { type: 'reorder-sibling', siblingId: sibling, position };
+      } else {
+        if (!parent || !authoredParent || !canReparentLayer(sourceLayer.name, parent.name)) {
+          throw new Error('Choose an editable container for this layer.');
+        }
+        if (inside && parent === from.at(-2) && peers.at(-1) === sourceLayer) return;
+        change = { type: 'reparent', parentId: authoredParent,
+          ...(sibling && { siblingId: sibling, position }) };
+      }
+      await submit({ type: 'edit', ...ref, expectedDigest, change }, remaps => {
         restoreIndex = undefined;
         selectAfterRender = { source: mapping.remap(move.source, remaps), parent: false };
       });

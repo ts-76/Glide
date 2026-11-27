@@ -4,7 +4,46 @@ import type { EditorSession, Layer, LayerDropPosition, LayerMove } from './sessi
 
 const { parse } = createSourceMapping();
 
-export function sortableSiblings(layers: Layer[]): Map<string, string[]> {
+// Use containers with an unambiguous child model for visual reparenting.
+const flowContainers = new Set(['article', 'aside', 'blockquote', 'dd', 'details', 'dialog', 'div',
+  'fieldset', 'figcaption', 'figure', 'footer', 'form', 'header', 'li', 'main', 'nav', 'section', 'td', 'th']);
+const requiredParents = new Map([
+  ['li', ['ul', 'ol', 'menu']],
+  ['dd', ['dl']],
+  ['dt', ['dl']],
+  ['tr', ['thead', 'tbody', 'tfoot']],
+  ['td', ['tr']],
+  ['th', ['tr']],
+  ['caption', ['table']],
+  ['colgroup', ['table']],
+  ['col', ['colgroup']],
+  ['thead', ['table']],
+  ['tbody', ['table']],
+  ['tfoot', ['table']],
+  ['option', ['select', 'optgroup', 'datalist']],
+  ['optgroup', ['select']],
+  ['legend', ['fieldset']],
+  ['summary', ['details']],
+  ['head', []],
+  ['body', []],
+  ['html', []],
+]);
+
+export function canReparentLayer(sourceTag: string, destinationTag: string) {
+  if (sourceTag === 'form' && destinationTag === 'form') return false;
+  const parents = requiredParents.get(sourceTag);
+  return parents ? parents.includes(destinationTag) : flowContainers.has(destinationTag);
+}
+
+interface LayerMoveTarget {
+  file: string;
+  tag: string;
+  parent: string | null;
+  ancestors: string[];
+  peers: string[];
+}
+
+export function layerMoveTargets(layers: Layer[]): Map<string, LayerMoveTarget> {
   const locations = new Map<Layer, SourceReference>();
   const counts = new Map<string, number>();
   const key = (ref: SourceReference) => `${ref.file}:${ref.line}:${ref.column}`;
@@ -21,32 +60,47 @@ export function sortableSiblings(layers: Layer[]): Map<string, string[]> {
     }
   }
 
-  const groups = new Map<string, string[]>();
-  function collect(nodes: Layer[]) {
+  const targets = new Map<string, LayerMoveTarget>();
+  function collect(nodes: Layer[], ancestors: string[]) {
     const files = new Map<string, string[]>();
+    const parent = ancestors.at(-1) ?? null;
     for (const node of nodes) {
       const ref = locations.get(node);
       if (ref && counts.get(key(ref)) === 1) {
         const peers = files.get(ref.file) ?? [];
         peers.push(node.instanceId);
         files.set(ref.file, peers);
+        targets.set(node.instanceId, { file: ref.file, tag: node.name, parent, ancestors, peers });
       }
-      collect(node.children);
-    }
-    for (const peers of files.values()) {
-      if (peers.length > 1) for (const id of peers) groups.set(id, peers);
+      if (node.children.length) collect(node.children, [...ancestors, node.instanceId]);
     }
   }
 
   index(layers);
-  collect(layers);
-  return groups;
+  collect(layers, []);
+  return targets;
 }
 
 type Drop = { id: string; position: LayerDropPosition };
+
+export function findLayerDrop(targets: ReturnType<typeof layerMoveTargets>, from: string, id: string, offset: number): Drop | null {
+  const source = targets.get(from);
+  const anchor = targets.get(id);
+  if (!source || !anchor || from === id || source.file !== anchor.file || anchor.ancestors.includes(from)) return null;
+
+  if (offset >= 0.25 && offset < 0.75 && canReparentLayer(source.tag, anchor.tag)) {
+    return { id, position: 'inside' };
+  }
+
+  const parent = anchor.parent ? targets.get(anchor.parent) : undefined;
+  const reorder = source.parent === anchor.parent;
+  const reparent = parent?.file === source.file && canReparentLayer(source.tag, parent.tag);
+  if (!reorder && !reparent) return null;
+  return { id, position: offset < 0.5 ? 'before' : 'after' };
+}
+
 type Gesture = {
   id: string;
-  peers: string[];
   pointerId: number;
   handle: HTMLElement;
   startX: number;
@@ -57,7 +111,8 @@ type Gesture = {
   scrollFrame?: number;
 };
 
-export function useLayerReorder(editor: EditorSession, scroll: RefObject<HTMLDivElement | null>, enabled: boolean) {
+export function useLayerReorder(editor: EditorSession, scroll: RefObject<HTMLDivElement | null>, enabled: boolean,
+  targets: ReturnType<typeof layerMoveTargets>) {
   const gesture = useRef<Gesture | null>(null);
   const [dragged, setDragged] = useState<string | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
@@ -92,9 +147,9 @@ export function useLayerReorder(editor: EditorSession, scroll: RefObject<HTMLDiv
   function hit(current: Gesture): Drop | null {
     const row = document.elementFromPoint(current.x, current.y)?.closest<HTMLElement>('[data-layer-id]');
     const id = row?.dataset.layerId;
-    if (!row || !id || id === current.id || !current.peers.includes(id) || !scroll.current?.contains(row)) return null;
+    if (!row || !id || !scroll.current?.contains(row)) return null;
     const { top, height } = row.getBoundingClientRect();
-    return { id, position: current.y < top + height / 2 ? 'before' : 'after' };
+    return findLayerDrop(targets, current.id, id, (current.y - top) / height);
   }
 
   function mark(current: Gesture) {
@@ -121,11 +176,11 @@ export function useLayerReorder(editor: EditorSession, scroll: RefObject<HTMLDiv
 
   return {
     dragged, drop,
-    start(event: PointerEvent<HTMLElement>, id: string, peers: string[]) {
-      if (!enabled || !event.isPrimary || event.button !== 0 || gesture.current) return;
+    start(event: PointerEvent<HTMLElement>, id: string) {
+      if (!enabled || !targets.has(id) || !event.isPrimary || event.button !== 0 || gesture.current) return;
       event.preventDefault();
       const { pointerId, clientX: x, clientY: y, currentTarget: handle } = event;
-      gesture.current = { id, peers, pointerId, handle, startX: x, startY: y, x, y };
+      gesture.current = { id, pointerId, handle, startX: x, startY: y, x, y };
       handle.setPointerCapture(pointerId);
     },
     move(event: PointerEvent<HTMLElement>) {

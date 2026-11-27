@@ -81,6 +81,40 @@ test.each([
   expect(f.history.getState().stack).toHaveLength(0);
 });
 
+test.each(['before', 'after'])('moves a subtree %s a sibling in a different parent and remaps it', async position => {
+  const code = 'const App = () => <main><section><div><strong>Nested</strong></div></section><aside><p>Stay</p></aside></main>;';
+  const f = fixture(code);
+  const result = await f.service.execute('move', [f.op('<div', {
+    type: 'reparent', parentId: f.ref('<aside'), siblingId: f.ref('<p'), position,
+  })]);
+  expect(result.success, result.error).toBe(true);
+  const updated = f.read();
+  expect(updated).toMatch(/<section>\s*<\/section>/);
+  const moved = '<div><strong>Nested</strong></div>';
+  const aside = updated.slice(updated.indexOf('<aside>'), updated.indexOf('</aside>'));
+  expect(aside).toContain(moved);
+  const movedBeforeAnchor = aside.indexOf(moved) < aside.indexOf('<p>Stay</p>');
+  expect(movedBeforeAnchor).toBe(position === 'before');
+  const selectedSource = result.selectionRemaps!.find(remap => remap.oldSourceId === f.ref('<div'));
+  const descendant = result.selectionRemaps!.find(remap => remap.oldSourceId === f.ref('<strong'));
+  expect(selectedSource).toBeDefined();
+  expect(descendant).toBeDefined();
+  expect((await f.service.restoreHistory('undo', f.history, 'undo')).success).toBe(true);
+  expect(f.read()).toBe(code);
+  expect((await f.service.restoreHistory('redo', f.history, 'redo')).success).toBe(true);
+  expect(f.read()).toBe(updated);
+});
+
+test('rejects reparenting relative to a sibling outside the destination', async () => {
+  const f = fixture();
+  const result = await f.service.execute('move', [f.op('<span>A', {
+    type: 'reparent', parentId: f.ref('<aside'), siblingId: f.ref('<span>B'), position: 'before',
+  })]);
+  expect(result.error).toContain('The sibling must belong to the destination.');
+  expect(f.read()).toBe(source);
+  expect(f.history.getState().stack).toHaveLength(0);
+});
+
 test.each(['<button id="same">A</button>', '<Button {...props} />', '<button>{readValue()}</button>'])('rejects unsafe copy of %s', async element => {
   const code = `const App = () => <main>${element}</main>;`;
   const f = fixture(code);
