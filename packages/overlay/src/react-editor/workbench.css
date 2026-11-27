@@ -386,5 +386,8 @@ body { margin: 0; }
 
 @media (max-width: 450px) {
   .workbench-header:has(.staged-count) .document-tab,
-  .workbench-header:has(.staged-count) .wordmark { display: none; }
+  .workbench-header:has(.staged-count) .wordmark,
+  .workbench-header:has(.staged-count) .staged-controls select { display: none; }
+  .workbench-header:has(.staged-count) .connection-label[data-state='ready'] { font-size: 0; gap: 0; }
+  .staged-dialog footer { flex-wrap: wrap; }
 }
