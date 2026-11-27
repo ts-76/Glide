@@ -2454,18 +2454,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   // shortcut: Tailwind from a CDN script is not detected, choose "Tailwind" in the Style format menu then.
                   if (message.tailwind === false) document.getElementById('edit-representation').value = 'inline';
                   sourceTransport.connected();
+                  sourceProps.connected();
                   socket.send(JSON.stringify({ type: 'get-tree' }));
                   return;
                 }
-                const firstDigest = message.type === 'tree' && message.digest && message.requestedFile && !fileDigests.has(normalizePathSlash(message.requestedFile));
                 if (message.file && message.digest) setFileDigest(message.file, message.digest);
                 if (message.type === 'tree' && message.file) {
                   sourceFileAliases.set(normalizePathSlash(message.file), normalizePathSlash(message.file));
                   if (message.requestedFile) sourceFileAliases.set(normalizePathSlash(message.requestedFile), normalizePathSlash(message.file));
                 }
                 if (message.requestedFile && message.digest) fileDigests.set(normalizePathSlash(message.requestedFile), message.digest);
-                // The first selection in a file asks for its props before the file's digest arrives; ask again.
-                if (firstDigest && selectedElement) sourceProps.request();
                 if (message.type === 'tree') {
                   lastRequestedTreeFile = null;
                   if (!message.tree) {
@@ -2474,6 +2472,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   }
                   currentFile = message.file;
                   currentGeneration = message.generation || 0;
+                  if (selectedElement) sourceProps.request();
                   workspaceCanvas.update(message.file, message.workspaceObjects || []);
                   const dormantSources = (message.workspaceObjects || []).map(object => object.source);
                   const visibleLayers = nodes => nodes.filter(node => !dormantSources.some(source => isSourceMatch(convertNodeIdToSource(node.id, message.file), source)))
@@ -2555,7 +2554,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   }
                   if (message.success) {
                     applyTransactionMappings(message);
-                    if (selectedElement) sourceProps.request();
+                    if (selectedElement) sourceProps.request(true);
                     if (typeof message.generation === 'number') {
                       currentGeneration = message.generation;
                     }
@@ -4781,6 +4780,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // A page that has not re-rendered a save yet reports the coordinates from before it.
             const source = pendingStampRemaps.length ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile) : data.source;
             const rect = data.rect;
+            const refreshingSelection = !!data.refresh && isSourceMatch(selectedElement?.source, source);
 
             if (source) {
               const parsed = parseSource(source);
@@ -4806,7 +4806,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             selectedElement = { source: source, owners: data.owners || [] };
             selectedRect = rect;
             selectedComputedStyles = data.computedStyles;
-            populatePropsFromComputed(data.computedStyles || {}, rect || {}, data.textContent);
+            populatePropsFromComputed(data.computedStyles || {}, rect || {}, data.textContent, refreshingSelection);
 
             // Highlight selected items in layers tree
             document.querySelectorAll('.layer-item').forEach(item => {
@@ -5977,13 +5977,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             return parseInt(val, 10) || 0;
           }
 
-          function populatePropsFromComputed(styles, rect, textContent) {
+          function populatePropsFromComputed(styles, rect, textContent, refreshingSelection) {
             showPropsPanel(styles.tagName);
             const activeEl = document.activeElement;
 
             const setVal = (id, val) => {
               const el = document.getElementById(id);
-              if (el) el.value = val;
+              if (el && (!refreshingSelection || el !== activeEl)) el.value = val;
             };
 
             // Content Section
@@ -6151,27 +6151,19 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const swatchBorder = document.getElementById('color-swatch-border');
               if (swatchBorder) swatchBorder.style.background = hex;
             }
-            const elBorderWidth = document.getElementById('prop-border-width');
-            if (elBorderWidth) elBorderWidth.value = parsePixels(styles.borderWidth) || 0;
-            const elBorderStyle = document.getElementById('prop-border-style');
-            if (styles.borderStyle && elBorderStyle) elBorderStyle.value = styles.borderStyle;
+            setVal('prop-border-width', parsePixels(styles.borderWidth) || 0);
+            if (styles.borderStyle) setVal('prop-border-style', styles.borderStyle);
 
             // Radius
-            const elBrTl = document.getElementById('prop-br-tl');
-            if (elBrTl) elBrTl.value = parsePixels(styles.borderTopLeftRadius) || 0;
-            const elBrTr = document.getElementById('prop-br-tr');
-            if (elBrTr) elBrTr.value = parsePixels(styles.borderTopRightRadius) || 0;
-            const elBrBr = document.getElementById('prop-br-br');
-            if (elBrBr) elBrBr.value = parsePixels(styles.borderBottomRightRadius) || 0;
-            const elBrBl = document.getElementById('prop-br-bl');
-            if (elBrBl) elBrBl.value = parsePixels(styles.borderBottomLeftRadius) || 0;
+            setVal('prop-br-tl', parsePixels(styles.borderTopLeftRadius) || 0);
+            setVal('prop-br-tr', parsePixels(styles.borderTopRightRadius) || 0);
+            setVal('prop-br-br', parsePixels(styles.borderBottomRightRadius) || 0);
+            setVal('prop-br-bl', parsePixels(styles.borderBottomLeftRadius) || 0);
 
             // Opacity
             const opacity = styles.opacity !== undefined ? Math.round(parseFloat(styles.opacity || 1) * 100) : 100;
-            const elOpacity = document.getElementById('prop-opacity');
-            if (elOpacity) elOpacity.value = opacity;
-            const elOpacitySlider = document.getElementById('prop-opacity-slider');
-            if (elOpacitySlider) elOpacitySlider.value = opacity;
+            setVal('prop-opacity', opacity);
+            setVal('prop-opacity-slider', opacity);
             // Visibility eye icon status update
             const iconVisibility = document.getElementById('icon-visibility');
             if (iconVisibility) {

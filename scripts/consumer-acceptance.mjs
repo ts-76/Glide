@@ -65,7 +65,8 @@ try {
     }
     el.append(...children.filter(child => child !== false && child !== null)); return el;
   }
-  document.body.append(<button style={{ width: '160px', height: '60px' }}>Consumer button</button>);
+  document.body.style.minHeight = '1400px';
+  document.body.append(<button title="Fixture title" style={{ width: '160px', height: '60px' }}>Consumer button</button>);
   document.body.append(<main style={{ position: 'relative', width: '600px', height: '300px', marginTop: '140px' }}></main>);
 `);
   const { createServer, build, preview } = await import(pathToFileURL(requireConsumer.resolve('vite')));
@@ -95,7 +96,17 @@ try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   const outbound = [];
   const errors = [];
+  let propsRequests = 0;
+  let onPropsReply;
   page.on('pageerror', error => errors.push(error.message));
+  page.on('websocket', socket => {
+    socket.on('framesent', ({ payload }) => {
+      if (String(payload).includes('"type":"inspect-props"')) propsRequests++;
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (String(payload).includes('"type":"source-props"') && String(payload).includes('"success":true')) onPropsReply?.();
+    });
+  });
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (!['127.0.0.1', 'localhost'].includes(url.hostname)) { outbound.push(url.href); return route.abort(); }
@@ -150,10 +161,36 @@ try {
   console.log('PASS: polished shell at 1280/1600, shortcut help, zoom presets, fit selection');
   await page.locator('#edit-representation').selectOption('inline');
   const width = page.locator('#prop-w');
+  const authoredTitle = await page.locator('#source-props').getByRole('textbox', { name: 'title' }).elementHandle();
+  const initialTop = await page.evaluate(() => selectedRect.y);
+  const propsBeforeScroll = propsRequests;
+  await width.fill('221');
+  for (const position of [12, 24, 36, 0]) {
+    await frame.locator('main').evaluate((_, y) => new Promise(resolve => {
+      window.addEventListener('scroll', () => requestAnimationFrame(() => resolve()), { once: true });
+      window.scrollTo(0, y);
+    }), position);
+    await page.waitForFunction(top => selectedRect && Math.abs(selectedRect.y - top) < 1, initialTop - position);
+  }
+  assert.equal(await width.inputValue(), '221', 'Scrolling must preserve the focused input');
+  assert.equal(propsRequests, propsBeforeScroll, 'Layout refreshes must reuse the authored props for the same source revision');
+  assert.equal(await authoredTitle.evaluate(input => input.isConnected), true, 'Scrolling must keep the authored props mounted');
+
+  const refreshedProps = new Promise(resolve => { onPropsReply = resolve; });
   await width.fill('240');
   await width.press('Enter');
   await page.waitForFunction(() => document.querySelector('#prop-w')?.value === '240');
   await waitForSource(project, code => code.includes('240'));
+  let propsReplyTimeout;
+  try {
+    await Promise.race([refreshedProps, new Promise((_, reject) => {
+      propsReplyTimeout = setTimeout(() => reject(new Error('Instant save did not refresh authored props')), 10000);
+    })]);
+  } finally {
+    clearTimeout(propsReplyTimeout);
+    onPropsReply = undefined;
+  }
+  assert.equal(await authoredTitle.evaluate(input => input.isConnected), true, 'Instant save must keep unchanged authored props mounted');
   assert.deepEqual(outbound, [], 'Editor must not request remote assets');
   assert.deepEqual(errors, [], 'Served editor must run without browser errors');
   for (const asset of ['lucide.js', ...[300, 400, 500, 600, 700].map(w => `inter-${w}.woff2`)]) {
