@@ -6,6 +6,7 @@ import { Icon, type IconType } from '@astryxdesign/core/Icon';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { Layout, LayoutContent, LayoutHeader, LayoutPanel } from '@astryxdesign/core/Layout';
 import { ResizeHandle, useResizable } from '@astryxdesign/core/Resizable';
+import { Selector } from '@astryxdesign/core/Selector';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Toolbar } from '@astryxdesign/core/Toolbar';
 import { Theme } from '@astryxdesign/core/theme';
@@ -18,6 +19,7 @@ import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/theme.css';
 import './workbench.css';
+import './viewport-controls.css';
 import { Inspector } from './inspector.js';
 import { sortableSiblings, useLayerReorder } from './layer-reorder.js';
 import { createEditorSession, type EditorSession, type Layer } from './session.js';
@@ -161,39 +163,99 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
   );
 }
 
+const viewportPresets = [
+  { value: 'desktop', label: 'Desktop' },
+  { value: 'tablet', label: 'Tablet', width: 768 },
+  { value: 'mobile', label: 'Mobile', width: 390 },
+  { value: 'custom', label: 'Custom' },
+] satisfies { value: string; label: string; width?: number }[];
+const minCustomWidth = 240;
+const maxCustomWidth = 4096;
+
 function Canvas({ editor, viewport, snapshot }: {
   editor: EditorSession;
   viewport: ReactEditorConfig['viewport'];
   snapshot: Snapshot;
 }) {
   const scene = useRef<HTMLDivElement>(null);
-  const [fitScale, setFitScale] = useState(1);
+  const [sceneSize, setSceneSize] = useState<{ width: number; height: number } | null>(null);
+  const [preset, setPreset] = useState(viewportPresets[0]);
+  const [customWidth, setCustomWidth] = useState<number | null>(null);
+  const [widthDraft, setWidthDraft] = useState<string | null>(null);
+  const [widthError, setWidthError] = useState(false);
   const [zoom, setZoom] = useState<number | null>(null);
+  const width = preset.width ?? (preset.value === 'custom' ? customWidth ?? viewport.width : viewport.width);
+  const fitScale = sceneSize
+    ? Math.min(1, Math.max(0.1, Math.min((sceneSize.width - 48) / width, (sceneSize.height - 120) / viewport.height)))
+    : 1;
   const scale = zoom ?? fitScale;
 
   useEffect(() => {
     if (!scene.current) return;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      setFitScale(Math.min(1, Math.max(0.1, Math.min((width - 48) / viewport.width, (height - 120) / viewport.height))));
+      setSceneSize({ width, height });
     });
     observer.observe(scene.current);
     return () => observer.disconnect();
-  }, [viewport]);
+  }, []);
+
+  function changePreset(value: string) {
+    const nextPreset = viewportPresets.find(option => option.value === value);
+    if (!nextPreset || nextPreset === preset) return;
+    if (nextPreset.value === 'custom' && customWidth === null) {
+      setCustomWidth(Math.max(minCustomWidth, Math.min(maxCustomWidth, width)));
+    }
+    setPreset(nextPreset);
+    setWidthDraft(null);
+    setWidthError(false);
+  }
+
+  function commitWidth() {
+    if (widthDraft === null) return;
+    const input = widthDraft.trim();
+    const pixels = Number(input);
+    if (!/^\d+$/.test(input) || pixels < minCustomWidth || pixels > maxCustomWidth) {
+      setWidthError(true);
+      return;
+    }
+    setCustomWidth(pixels);
+    setWidthDraft(null);
+    setWidthError(false);
+  }
 
   return (
-    <LayoutContent className="canvas" padding={0} isScrollable={false} role="main" label="Canvas">
+    <LayoutContent className="canvas canvas-with-viewport" padding={0} isScrollable={false} role="main" label="Canvas">
+      <div className="viewport-controls" role="group" aria-label="Preview viewport">
+        <Selector label="Viewport" isLabelHidden size="sm" width={114}
+          options={viewportPresets} value={preset.value} onChange={changePreset} />
+        {preset.value === 'custom' && (
+          <TextInput label="Viewport width" isLabelHidden size="sm" width={100} inputMode="numeric"
+            value={widthDraft ?? String(width)} onChange={value => {
+              setWidthDraft(value);
+              setWidthError(false);
+            }} onEnter={commitWidth} onBlur={commitWidth}
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                setWidthDraft(null);
+                setWidthError(false);
+              }
+            }}
+            status={widthError ? { type: 'error', message: `Enter ${minCustomWidth}–${maxCustomWidth} px.` } : undefined}
+            statusVariant="tooltip" />
+        )}
+      </div>
       <div className="canvas-scroll" ref={scene}>
         <div className="canvas-stage">
-          <div className="artboard-group" style={{ width: viewport.width * scale }}>
+          <div className="artboard-group" style={{ width: width * scale }}>
             <div className="artboard-label">
               <span>{snapshot.title}</span>
-              <span className="viewport-size">{viewport.width} × {viewport.height}</span>
+              <span className="viewport-size">{width} × {viewport.height}</span>
             </div>
             <Card className="artboard" padding={0} elevation="med" variant="transparent"
               height={viewport.height * scale} width="100%">
               <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
-                style={{ width: viewport.width, height: viewport.height, transform: `scale(${scale})` }} />
+                style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
               {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
             </Card>
           </div>

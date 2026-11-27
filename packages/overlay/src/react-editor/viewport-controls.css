@@ -1,0 +1,15 @@
+.workbench .canvas-with-viewport {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.viewport-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-inline-size: 0;
+  padding: 6px 12px;
+  border-block-end: 1px solid var(--editor-border);
+  background: var(--editor-panel);
+}
