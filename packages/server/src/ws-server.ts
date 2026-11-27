@@ -199,7 +199,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       marginLeft: cs.marginLeft, marginRight: cs.marginRight,
       paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom,
       paddingLeft: cs.paddingLeft, paddingRight: cs.paddingRight,
-      fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight,
+      fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight, translate: cs.translate,
       lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing,
       textAlign: cs.textAlign, color: cs.color,
       backgroundColor: cs.backgroundColor, background: cs.background,

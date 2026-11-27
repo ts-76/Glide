@@ -46,3 +46,39 @@
 .glide-canvas-resize-handle:is([data-resize-side="left"], [data-resize-side="right"]) { cursor: ew-resize; }
 .glide-canvas-resize-handle:is([data-resize-side="top-left"], [data-resize-side="bottom-right"]) { cursor: nwse-resize; }
 .glide-canvas-resize-handle:is([data-resize-side="top-right"], [data-resize-side="bottom-left"]) { cursor: nesw-resize; }
+
+.glide-canvas-move-handle {
+  position: absolute;
+  inset-block-end: calc(100% + 14px);
+  inset-inline-start: 50%;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--color-accent);
+  border-radius: 3px;
+  background: var(--editor-artboard);
+  color: var(--color-accent);
+  transform: translateX(-50%);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.glide-canvas-move-handle:active { cursor: grabbing; }
+.glide-canvas-move-handle:disabled { pointer-events: none; }
+.glide-canvas-move-handle[data-grip-below] {
+  inset-block-start: calc(100% + 14px);
+  inset-block-end: auto;
+}
+
+.glide-canvas-snap-guide {
+  position: absolute;
+  z-index: 2;
+  background: var(--color-accent);
+  pointer-events: none;
+}
+
+.glide-canvas-snap-guide[data-axis="x"] { inset-block: 0; width: 1px; }
+.glide-canvas-snap-guide[data-axis="y"] { inset-inline: 0; height: 1px; }

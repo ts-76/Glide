@@ -1,0 +1,81 @@
+.artboard-frame { position: relative; }
+.artboard-frame[data-rulers='true'] { margin-top: 18px; }
+.ruler-surface {
+  --ruler-size: 18px;
+  --guide-color: var(--color-icon-blue);
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  pointer-events: none;
+}
+.ruler-corner, .guide-rail {
+  position: absolute;
+  border: 1px solid var(--editor-border);
+  color: var(--editor-muted);
+  background: var(--editor-panel);
+}
+.ruler-corner {
+  inset: calc(-1 * var(--ruler-size)) auto auto calc(-1 * var(--ruler-size));
+  width: var(--ruler-size);
+  height: var(--ruler-size);
+}
+.guide-rail {
+  overflow: hidden;
+  padding: 0;
+  border-radius: 0;
+  touch-action: none;
+  pointer-events: auto;
+}
+.guide-rail[data-axis='x'] {
+  inset: calc(-1 * var(--ruler-size)) 0 auto;
+  height: var(--ruler-size);
+  cursor: ns-resize;
+}
+.guide-rail[data-axis='y'] {
+  inset: 0 auto 0 calc(-1 * var(--ruler-size));
+  width: var(--ruler-size);
+  cursor: ew-resize;
+}
+.ruler-tick {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  font: 9px/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.guide-rail[data-axis='x'] .ruler-tick { bottom: 0; height: 3px; border-left: 1px solid var(--editor-muted); }
+.guide-rail[data-axis='y'] .ruler-tick { right: 0; width: 3px; border-top: 1px solid var(--editor-muted); }
+.guide-rail[data-axis='x'] .ruler-tick[data-major='true'] { height: 6px; }
+.guide-rail[data-axis='y'] .ruler-tick[data-major='true'] { width: 6px; }
+.ruler-tick span { position: absolute; }
+.guide-rail[data-axis='x'] .ruler-tick span { bottom: 4px; left: 3px; }
+.guide-rail[data-axis='y'] .ruler-tick span { right: 4px; top: 3px; writing-mode: vertical-rl; transform: rotate(180deg); }
+.canvas-guide {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  touch-action: none;
+  pointer-events: auto;
+}
+.canvas-guide::before { content: ''; position: absolute; background: var(--guide-color); }
+.canvas-guide[data-axis='x'] { top: 0; bottom: 0; width: 7px; transform: translateX(-50%); cursor: ew-resize; }
+.canvas-guide[data-axis='y'] { left: 0; right: 0; height: 7px; transform: translateY(-50%); cursor: ns-resize; }
+.canvas-guide[data-axis='x']::before { top: 0; bottom: 0; left: 3px; width: 1px; }
+.canvas-guide[data-axis='y']::before { left: 0; right: 0; top: 3px; height: 1px; }
+.canvas-guide.guide-draft { pointer-events: none; }
+.guide-position {
+  position: absolute;
+  left: 7px;
+  top: 4px;
+  min-width: max-content;
+  padding: 2px 4px;
+  border-radius: var(--radius-inner);
+  color: var(--editor-panel);
+  background: var(--guide-color);
+  font: 10px/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}

@@ -10,7 +10,7 @@ export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' |
   | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft'
   | 'display' | 'flexDirection' | 'flexWrap' | 'justifyContent' | 'alignItems' | 'rowGap' | 'columnGap'
   | 'flexGrow' | 'flexShrink' | 'flexBasis'
-  | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
+  | 'translate' | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
 
 export interface Layer {
   id: string;

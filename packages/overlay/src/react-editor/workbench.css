@@ -232,7 +232,7 @@ body { margin: 0; }
   overflow: hidden;
   background: var(--editor-canvas);
 }
-.canvas-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.canvas-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; isolation: isolate; }
 .canvas-stage {
   display: flex;
   box-sizing: border-box;

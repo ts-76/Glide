@@ -13,7 +13,7 @@ import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import {
   Box, ChevronRight, File, Frame, GripVertical, Heading, Image, LayoutList, Link2, List, ListOrdered, Maximize,
-  Minus, Moon, MousePointer2, PanelLeft, PanelRight, Play, Plus, Redo2, Search, Sun, Type, Undo2,
+  Minus, Moon, MousePointer2, PanelLeft, PanelRight, Play, Plus, Redo2, Ruler, Search, Sun, Type, Undo2,
 } from 'lucide-react';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
@@ -23,6 +23,7 @@ import './viewport-controls.css';
 import { Inspector } from './inspector.js';
 import { layerMoveTargets, useLayerReorder } from './layer-reorder.js';
 import { CanvasEditing } from './canvas-editing.js';
+import { RulerGuides, type Guide } from './ruler-guides.js';
 import { StagedControls } from './staged-controls.js';
 import { createEditorSession, type EditorSession, type Layer } from './session.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -187,9 +188,15 @@ function Canvas({ editor, viewport, snapshot }: {
   const [widthDraft, setWidthDraft] = useState<string | null>(null);
   const [widthError, setWidthError] = useState(false);
   const [zoom, setZoom] = useState<number | null>(null);
+  const [rulers, setRulers] = useState(true);
+  const [guides, setGuides] = useState<Guide[]>([]);
+  const showRulers = rulers && !snapshot.interacting;
   const width = preset.width ?? (preset.value === 'custom' ? customWidth ?? viewport.width : viewport.width);
+  const activeGuides = useMemo(() => guides.filter(guide => guide.position <= (guide.axis === 'x' ? width : viewport.height)),
+    [guides, width, viewport.height]);
+  const verticalInsets = showRulers ? 150 : 132;
   const fitScale = sceneSize
-    ? Math.min(1, Math.max(0.1, Math.min((sceneSize.width - 48) / width, (sceneSize.height - 120) / viewport.height)))
+    ? Math.min(1, Math.max(0.1, Math.min((sceneSize.width - 48) / width, (sceneSize.height - verticalInsets) / viewport.height)))
     : 1;
   const scale = zoom ?? fitScale;
 
@@ -247,6 +254,9 @@ function Canvas({ editor, viewport, snapshot }: {
             status={widthError ? { type: 'error', message: `Enter ${minCustomWidth}–${maxCustomWidth} px.` } : undefined}
             statusVariant="tooltip" />
         )}
+        <IconButton label="Rulers and guides" tooltip="Toggle rulers and guides" size="sm" variant="ghost"
+          isDisabled={snapshot.interacting} aria-pressed={showRulers}
+          icon={<Icon icon={Ruler} size="sm" />} onClick={() => setRulers(previous => !previous)} />
       </div>
       <div className="canvas-scroll" ref={scene}>
         <div className="canvas-stage">
@@ -255,13 +265,18 @@ function Canvas({ editor, viewport, snapshot }: {
               <span>{snapshot.title}</span>
               <span className="viewport-size">{width} × {viewport.height}</span>
             </div>
-            <Card className="artboard" padding={0} elevation="med" variant="transparent"
-              height={viewport.height * scale} width="100%">
-              <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
-                style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
-              <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} />
-              {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
-            </Card>
+            <div className="artboard-frame" data-rulers={showRulers}>
+              <Card className="artboard" padding={0} elevation="med" variant="transparent"
+                height={viewport.height * scale} width="100%">
+                <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
+                  style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
+                <CanvasEditing editor={editor} snapshot={snapshot} scale={scale}
+                  guides={showRulers ? activeGuides : undefined} />
+                {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
+              </Card>
+              {showRulers && <RulerGuides width={width} height={viewport.height} scale={scale}
+                guides={guides} onChange={setGuides} />}
+            </div>
           </div>
         </div>
       </div>
