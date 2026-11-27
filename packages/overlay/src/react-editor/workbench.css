@@ -12,6 +12,8 @@ body { margin: 0; }
   --editor-selected: var(--color-accent-muted);
   --editor-active-text: var(--color-text-accent);
   --editor-artboard: #fff;
+  --canvas-selection: #3478ed;
+  --canvas-selection-label: #235cbe;
   position: relative;
   min-width: 0;
   overflow: hidden;

@@ -2,7 +2,8 @@
   position: absolute;
   z-index: 1;
   pointer-events: none;
-  outline: 1px solid var(--color-accent);
+  outline: 1px solid var(--canvas-selection);
+  outline-offset: -1px;
 }
 
 .glide-canvas-resize-handle {
@@ -25,17 +26,20 @@
   position: absolute;
   inset-block-start: 50%;
   inset-inline-start: 50%;
-  width: 7px;
-  height: 7px;
-  border: 1px solid var(--color-accent);
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--canvas-selection);
   border-radius: 1px;
   background: var(--editor-artboard);
-  transform: translate(calc(-50% - var(--handle-offset-x) * .72), calc(-50% - var(--handle-offset-y) * .72));
+  transform: translate(calc(-50% - var(--handle-offset-x)), calc(-50% - var(--handle-offset-y)));
   content: '';
   pointer-events: none;
 }
 
-.glide-canvas-resize-handle:is(:hover, :focus-visible)::after { background: var(--color-accent); }
+.glide-canvas-resize-handle:is([data-resize-side="top"], [data-resize-side="right"],
+  [data-resize-side="bottom"], [data-resize-side="left"]):not(:hover, :focus-visible, :active)::after { content: none; }
+.glide-canvas-resize-handle:is(:hover, :focus-visible, :active)::after { background: var(--canvas-selection); }
 .glide-canvas-resize-handle:disabled { pointer-events: none; }
 
 .glide-canvas-resize-handle[data-resize-side^="top"] { --handle-offset-y: -7px; inset-block-start: 0; }
@@ -47,36 +51,57 @@
 .glide-canvas-resize-handle:is([data-resize-side="top-left"], [data-resize-side="bottom-right"]) { cursor: nwse-resize; }
 .glide-canvas-resize-handle:is([data-resize-side="top-right"], [data-resize-side="bottom-left"]) { cursor: nesw-resize; }
 
-.glide-canvas-move-handle {
+.canvas-selection-size, .glide-canvas-move-handle {
   position: absolute;
-  inset-block-end: calc(100% + 14px);
   inset-inline-start: 50%;
+  transform: translateX(-50%);
+}
+
+.canvas-selection-size {
+  inset-block-start: calc(100% + 9px);
+  min-inline-size: max-content;
+  padding: 2px 6px;
+  border-radius: 3px;
+  color: white;
+  background: var(--canvas-selection-label);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.canvas-selection-size[data-placement='above'] { inset-block: auto calc(100% + 32px); }
+.canvas-selection-size[data-placement='inside'] { inset-block: auto 7px; }
+
+.glide-canvas-move-handle {
+  inset-block-end: calc(100% + 9px);
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 18px;
+  width: 27px;
+  height: 16px;
   padding: 0;
-  border: 1px solid var(--color-accent);
-  border-radius: 3px;
+  border: 1px solid var(--canvas-selection);
+  border-radius: 4px;
   background: var(--editor-artboard);
-  color: var(--color-accent);
-  transform: translateX(-50%);
+  color: var(--canvas-selection-label);
   cursor: grab;
   pointer-events: auto;
   touch-action: none;
 }
 
+.glide-canvas-move-handle:is(:hover, :active, :focus-visible) {
+  background: var(--canvas-selection-label);
+  color: white;
+}
 .glide-canvas-move-handle:active { cursor: grabbing; }
 .glide-canvas-move-handle:disabled { pointer-events: none; }
-.glide-canvas-move-handle[data-grip-below] {
-  inset-block-start: calc(100% + 14px);
-  inset-block-end: auto;
-}
+.glide-canvas-move-handle[data-grip-inside] { inset-block: 7px auto; }
 
 .glide-canvas-snap-guide {
   position: absolute;
   z-index: 2;
-  background: var(--color-accent);
+  background: var(--canvas-selection);
   pointer-events: none;
 }
 

@@ -270,7 +270,7 @@ function Canvas({ editor, viewport, snapshot }: {
                 height={viewport.height * scale} width="100%">
                 <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
                   style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
-                <CanvasEditing editor={editor} snapshot={snapshot} scale={scale}
+                <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} viewportHeight={viewport.height}
                   guides={showRulers ? activeGuides : undefined} />
                 {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
               </Card>

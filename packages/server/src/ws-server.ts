@@ -79,8 +79,10 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   var style = document.createElement('style');
   style.id = '__glide_styles__';
   style.textContent = [
-    '[${hoverAttr}]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
-    '[${selectedAttr}]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
+    'html:not([data-glide-workbench-overlay]) [${hoverAttr}]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
+    'html:not([data-glide-workbench-overlay]) [${selectedAttr}]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
+    'html[data-glide-workbench-overlay] [${hoverAttr}]:not([${selectedAttr}]){outline:1px solid #5187eb!important;outline-offset:0!important;}',
+    'html[data-glide-workbench-overlay="multiple"] [${selectedAttr}]{outline:1px solid #3478ed!important;outline-offset:0!important;}',
     'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { animation: none !important; transition: none !important; caret-color: transparent; }',
     'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }'
   ].join(' ');
@@ -432,6 +434,9 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     if (!(${trustedWindowMessage.toString()})(e, window.parent, editorUrl)) return;
     if (!e.data || !e.data.type) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
+    if (e.data.type === 'glide:workbench-overlay') {
+      document.documentElement.setAttribute('data-glide-workbench-overlay', e.data.multiple ? 'multiple' : 'single');
+    }
     if (e.data.type === 'glide:set-interaction-mode') {
       interactionMode = !!e.data.enabled;
       if (document.documentElement) {

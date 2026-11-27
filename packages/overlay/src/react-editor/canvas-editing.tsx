@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { Move } from 'lucide-react';
+import { GripHorizontal } from 'lucide-react';
 import { moveLayer, parseTranslate, type CanvasGuide, type Point } from './canvas-move.js';
 import { canEditCanvasSelection, type EditorSession, type Selection, type StyleProperty } from './session.js';
 import { sizeStyles } from './sizing.js';
@@ -56,10 +56,11 @@ const arrowOffsets = {
   ArrowDown: { x: 0, y: 1 },
 } as const;
 
-export function CanvasEditing({ editor, snapshot, scale, guides = noGuides }: {
+export function CanvasEditing({ editor, snapshot, scale, viewportHeight, guides = noGuides }: {
   editor: EditorSession;
   snapshot: ReturnType<EditorSession['getSnapshot']>;
   scale: number;
+  viewportHeight: number;
   guides?: readonly CanvasGuide[];
 }) {
   const { selection } = snapshot;
@@ -172,11 +173,15 @@ export function CanvasEditing({ editor, snapshot, scale, guides = noGuides }: {
   }
 
   const rect = selection?.rect;
-  if (!rect || rect.width <= 0 || rect.height <= 0 || !snapshot.sourceReady || snapshot.interacting
-      || snapshot.selectedIds.length !== 1 || selection.sharedInstances !== 1) return null;
+  if (!rect || rect.width <= 0 || rect.height <= 0 || snapshot.interacting || snapshot.selectedIds.length !== 1) return null;
 
+  const hasHandles = snapshot.sourceReady && selection.sharedInstances === 1;
   const translate = parseTranslate(selection.styles.translate);
-  const movement = translate && CSS.supports('translate', '1px 1px') ? { rect, translate } : null;
+  const movement = hasHandles && translate && CSS.supports('translate', '1px 1px') ? { rect, translate } : null;
+  const above = rect.y * scale;
+  const below = (viewportHeight - rect.y - rect.height) * scale;
+  const dimensionsPlacement = below >= 32 ? 'below' : above >= 52 ? 'above' : 'inside';
+  const dimensions = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
   const gestureHandlers = (gesture: Gesture) => ({
     onPointerDown: (event: PointerEvent<HTMLButtonElement>) => begin(event, gesture),
     onPointerMove: move,
@@ -192,7 +197,8 @@ export function CanvasEditing({ editor, snapshot, scale, guides = noGuides }: {
     <div className="glide-canvas-resize" style={{
       left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale,
     }}>
-      {handles.map(direction => <button
+      <span className="canvas-selection-size" data-placement={dimensionsPlacement} aria-hidden="true">{dimensions}</span>
+      {hasHandles && handles.map(direction => <button
         key={direction.side}
         className="glide-canvas-resize-handle"
         type="button"
@@ -202,9 +208,9 @@ export function CanvasEditing({ editor, snapshot, scale, guides = noGuides }: {
         {...gestureHandlers({ direction })}
       />)}
       {movement && <button type="button" className="glide-canvas-move-handle" aria-label="Move layer"
-        title="Move layer" disabled={!canEdit} data-grip-below={rect.y * scale < 32 || undefined}
+        title="Move layer" disabled={!canEdit} data-grip-inside={above < 26 || undefined}
         {...gestureHandlers(movement)}>
-        <Move size={12} aria-hidden="true" />
+        <GripHorizontal size={14} aria-hidden="true" />
       </button>}
     </div>
   </>;

@@ -119,8 +119,14 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   };
 
   function update(change: Partial<EditorSnapshot>) {
+    const wasMultiple = snapshot.selectedIds.length > 1;
     snapshot = { ...snapshot, ...change };
+    if (wasMultiple !== (snapshot.selectedIds.length > 1)) syncOverlayMode();
     listeners.forEach(listener => listener());
+  }
+
+  function syncOverlayMode() {
+    sendToPreview({ type: 'glide:workbench-overlay', multiple: snapshot.selectedIds.length > 1 });
   }
 
   const send = (message: object) => {
@@ -309,6 +315,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         title: (typeof data.title === 'string' && data.title.trim().slice(0, 120)) || 'Live preview',
       });
       sendToPreview({ type: 'glide:enable-editor-shortcuts' });
+      syncOverlayMode();
       if (snapshot.interacting) sendToPreview({ type: 'glide:set-interaction-mode', enabled: true });
     } else if (data.type === 'glide:dom-tree' && Array.isArray(data.tree)) {
       if (data.rendered) {

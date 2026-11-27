@@ -19,8 +19,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   var style = document.createElement('style');
   style.id = '__glide_styles__';
   style.textContent = [
-    '[__GLIDE_HOVER_ATTR__]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
-    '[__GLIDE_SELECTED_ATTR__]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
+    'html:not([data-glide-workbench-overlay]) [__GLIDE_HOVER_ATTR__]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
+    'html:not([data-glide-workbench-overlay]) [__GLIDE_SELECTED_ATTR__]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
+    'html[data-glide-workbench-overlay] [__GLIDE_HOVER_ATTR__]:not([__GLIDE_SELECTED_ATTR__]){outline:1px solid #5187eb!important;outline-offset:0!important;}',
+    'html[data-glide-workbench-overlay="multiple"] [__GLIDE_SELECTED_ATTR__]{outline:1px solid #3478ed!important;outline-offset:0!important;}',
     // Editing must preserve authored layout, typography and gradient paint.
     'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { animation: none !important; transition: none !important; caret-color: transparent; }',
     'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }'
@@ -1437,6 +1439,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
     if (!e.data) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
+    if (e.data.type === 'glide:workbench-overlay') {
+      document.documentElement.setAttribute('data-glide-workbench-overlay', e.data.multiple ? 'multiple' : 'single');
+    }
     if (e.data.type === 'glide:query') {
       var answer = null;
       try {
