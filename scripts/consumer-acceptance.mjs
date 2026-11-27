@@ -93,6 +93,10 @@ try {
         answer.setHeader('Content-Type', 'text/html');
         answer.end('<!doctype html><html><head></head><body><script type="module" src="/Nested.tsx"></script></body></html>');
       });
+      server.middlewares.use('/linked-preview', (_request, answer) => {
+        answer.setHeader('Content-Type', 'text/html');
+        answer.end('<!doctype html><html><head></head><body><a href="/">Return to app</a></body></html>');
+      });
     },
   };
   vite = await createServer({ root: project, configFile: false, esbuild: { jsxFactory: 'h' }, plugins: [standalonePage, glideSourceStamping()], server: { host: '127.0.0.1', port: 0, watch: { usePolling: true } } });
@@ -533,6 +537,17 @@ try {
   assert.deepEqual(outbound, []);
   assert.deepEqual(errors, []);
   console.log('PASS: packaged Astryx React editor, canvas selection, and sequential source edits after reload');
+
+  await reactButton.evaluate(() => window.location.assign('/linked-preview'));
+  const returnLink = reactFrame.getByRole('link', { name: 'Return to app' });
+  assert.equal(await returnLink.getAttribute('href'), '/');
+  await page.getByRole('button', { name: 'Return to app', exact: true }).waitFor();
+  await returnLink.evaluate(link => window.location.assign(link.href));
+  await reactLayer.waitFor();
+  await reactLayer.click();
+  await reactFrame.locator('button[data-glide-selected]').filter({ hasText: 'Consumer button' }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log('PASS: authored links keep app URLs and the editor bridge works after iframe navigation');
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

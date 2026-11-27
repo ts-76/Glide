@@ -119,6 +119,39 @@ test('standalone editor and preview serve only their own surfaces', async () => 
   expect(await opened(editorHmr)).toBe('refused 403');
 });
 
+test('standalone preview preserves SSR attributes and injects the bridge on authored HTML routes', async () => {
+  const { port } = await startPair();
+  const editorOrigin = `http://127.0.0.1:${port}`;
+  const previewOrigin = `http://localhost:${port}`;
+  const href = '<a href="/catalog.json">Catalog</a>';
+  const form = '<form action="/index.html"><button>Home</button></form>';
+  fs.writeFileSync(path.join(root!, 'index.html'), `<html><head></head><body>${href}</body></html>`);
+  fs.writeFileSync(path.join(root!, 'details.html'), `<html><head></head><body>${form}</body></html>`);
+  fs.writeFileSync(path.join(root!, 'catalog.json'), '{"items":[]}');
+
+  const initial = await fetch(previewOrigin + '/__glide_proxy__/');
+  expect(initial.status).toBe(200);
+  const initialHtml = await initial.text();
+  expect(initialHtml).toContain(href);
+  expect(initialHtml).toContain('data-glide-bridge="1"');
+
+  const details = await fetch(previewOrigin + '/details.html');
+  expect(details.status).toBe(200);
+  const detailsHtml = await details.text();
+  expect(detailsHtml).toContain(form);
+  expect(detailsHtml).toContain('data-glide-bridge="1"');
+  expect((await fetch(editorOrigin + '/details.html')).status).toBe(404);
+  expect(await (await fetch(previewOrigin + '/catalog.json')).json()).toEqual({ items: [] });
+
+  const frameHome = await fetch(previewOrigin + '/index.html', {
+    headers: { 'Sec-Fetch-Dest': 'iframe' }, redirect: 'manual',
+  });
+  expect(frameHome.status).toBe(200);
+  expect(frameHome.headers.get('vary')).toMatch(/sec-fetch-dest/i);
+  expect(await frameHome.text()).toContain(href);
+  expect((await fetch(previewOrigin + '/index.html', { redirect: 'manual' })).status).toBe(302);
+});
+
 test('stop closes open proxied sockets instead of waiting on them', async () => {
   const { port, token } = await startPair();
   const client = new WebSocket(`ws://localhost:${port}/?token=${token}`, 'vite-hmr', { origin: `http://localhost:${port}` });

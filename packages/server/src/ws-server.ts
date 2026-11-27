@@ -418,7 +418,8 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
 
   // Parent can also request a fresh tree at any time (e.g. after iframe reload)
   window.addEventListener('message', function(e) {
-    if (!(${trustedWindowMessage.toString()})(e, window.parent, document.referrer)) return;
+    var editorUrl = (window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer;
+    if (!(${trustedWindowMessage.toString()})(e, window.parent, editorUrl)) return;
     if (!e.data || !e.data.type) return;
     if (e.data.type === 'glide:set-interaction-mode') {
       interactionMode = !!e.data.enabled;
@@ -664,7 +665,11 @@ function proxyToDevServer(
   proxyPath: string,
   req: any,
   res: any,
-  bridgeScript: string,
+  { bridgeScript, isolatedPreview, variesByDestination }: {
+    bridgeScript: string;
+    isolatedPreview: boolean;
+    variesByDestination: boolean;
+  },
   useFallback = false
 ): void {
   const hostname = useFallback ? '127.0.0.1' : 'localhost';
@@ -702,6 +707,9 @@ function proxyToDevServer(
       if (lk === 'content-length' && isHTML) continue; // we'll change length
       outHeaders[k] = v;
     }
+    if (variesByDestination && outHeaders.vary !== '*') {
+      outHeaders.vary = [outHeaders.vary, 'Sec-Fetch-Dest'].filter(Boolean).join(', ');
+    }
 
     if (isHTML) {
       // Buffer HTML so we can inject
@@ -713,10 +721,13 @@ function proxyToDevServer(
         const absTargetPattern = new RegExp(`http://(?:localhost|127\\.0\\.0\\.1):${targetPort}/`, 'g');
         html = html.replace(absTargetPattern, '/__glide_proxy__/');
 
-        // Fix relative asset paths → prefix with proxy base
-        html = html
-          .replace(/(src|href|action)="(?!\/\/)\//g, '$1="/__glide_proxy__/')
-          .replace(/(src|href|action)='\/(?!\/)/g, "$1='/__glide_proxy__/");
+        // On a separate preview origin, root-relative paths already reach the
+        // dev server. Preserve the authored values for client-side hydration.
+        if (!isolatedPreview) {
+          html = html
+            .replace(/(src|href|action)="(?!\/\/)\//g, '$1="/__glide_proxy__/')
+            .replace(/(src|href|action)='\/(?!\/)/g, "$1='/__glide_proxy__/");
+        }
         // Rewrite Vite/Astro HMR WebSocket to point at actual dev server port
         html = html.replace(
           /new WebSocket\(['"]ws:\/\/(?:localhost|127\.0\.0\.1):\d+/g,
@@ -744,7 +755,7 @@ function proxyToDevServer(
   proxyReq.on('error', (err: any) => {
     if (!useFallback && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND')) {
       console.log(`[Glide Proxy] Retrying connection to dev server via 127.0.0.1:${targetPort}...`);
-      return proxyToDevServer(targetPort, proxyPath, req, res, bridgeScript, true);
+      return proxyToDevServer(targetPort, proxyPath, req, res, { bridgeScript, isolatedPreview, variesByDestination }, true);
     }
     res.writeHead(502, { 'Content-Type': 'text/plain' });
     res.end('[Glide Proxy] Could not reach dev server: ' + err.message
@@ -979,6 +990,7 @@ export class GlideServer {
     return new Promise((resolve, reject) => {
       try {
         this.history.setLimit(this.config.historyLimit);
+        const bridgeScript = this.hosted ? '' : buildGlideBridgeInlineScript(this.config);
 
         this.requestHandler = (req, res, next) => {
           const url = req.url || '/';
@@ -1014,7 +1026,12 @@ export class GlideServer {
 
           // ── Editor shell: '/' on Glide's own server, '/__glide/' when attached ──
           const shell = this.hosted ? ['/__glide', '/__glide/', '/__glide/index.html'] : ['/', '/index.html'];
-          if (shell.includes(pathname)) {
+          const isolatedPreview = !this.hosted && !editorHost;
+          const isShellPath = shell.includes(pathname);
+          // Keep direct visits to localhost redirecting to the editor while
+          // allowing links and forms in the preview to navigate to the app root.
+          const isPreviewRoot = isolatedPreview && isShellPath && req.headers['sec-fetch-dest'] === 'iframe';
+          if (isShellPath && !isPreviewRoot) {
             if (!editorHost) {
               // Asked for by name ("localhost"): send the browser to the address this connection arrived on.
               const local = (req.socket.localAddress || '127.0.0.1').replace(/^::ffff:/, '');
@@ -1040,18 +1057,15 @@ export class GlideServer {
             return;
           }
 
-          // ── Proxy route: forward to user's dev server + inject bridge for HTML ──
-          if (url.startsWith('/__glide_proxy__')) {
-            const proxyPath = url.slice('/__glide_proxy__'.length) || '/';
-            const bridgeScript = buildGlideBridgeInlineScript(this.config);
-            proxyToDevServer(this.targetPort, proxyPath, req, res, bridgeScript);
-            return;
-          }
-
-          // ── Universal pass-through for all other assets/modules/APIs ─────
-          // Any other URL requested by the browser/iframe (e.g. /_astro/..., /@id/..., /src/..., /api/...)
-          // is forwarded directly to the dev server without bridge injection.
-          proxyToDevServer(this.targetPort, url, req, res, '');
+          // The prefixed URL opens the preview. From there, authored links can
+          // visit unprefixed pages on the preview origin and still use the bridge.
+          const isPrefixed = url.startsWith('/__glide_proxy__');
+          const proxyPath = isPrefixed ? url.slice('/__glide_proxy__'.length) || '/' : url;
+          proxyToDevServer(this.targetPort, proxyPath, req, res, {
+            bridgeScript: isPrefixed || isolatedPreview ? bridgeScript : '',
+            isolatedPreview,
+            variesByDestination: isPreviewRoot,
+          });
         };
         if (!this.hosted) this.server = createServer((req, res) => this.requestHandler!(req, res));
 
