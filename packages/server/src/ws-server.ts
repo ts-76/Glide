@@ -192,7 +192,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     var styles = {
       tagName: el.tagName.toLowerCase(), display: cs.display,
       flexDirection: cs.flexDirection, justifyContent: cs.justifyContent,
-      alignItems: cs.alignItems, flexWrap: cs.flexWrap, gap: cs.gap,
+      alignItems: cs.alignItems, flexWrap: cs.flexWrap, gap: cs.gap, rowGap: cs.rowGap, columnGap: cs.columnGap,
       marginTop: cs.marginTop, marginBottom: cs.marginBottom,
       marginLeft: cs.marginLeft, marginRight: cs.marginRight,
       paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom,
@@ -359,7 +359,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
 
   // Send ready + tree once DOM is available
   function initBridge() {
-    window.parent.postMessage({ type: 'glide:ready', source: '__glide_cst_body' }, '*');
+    window.parent.postMessage({ type: 'glide:ready', source: '__glide_cst_body', title: document.title }, '*');
     sendDOMTree(true);
     // Re-send tree on dynamic mutations (throttled)
     if (window.MutationObserver) {

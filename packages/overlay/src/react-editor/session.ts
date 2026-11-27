@@ -3,7 +3,10 @@ import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 
-export type PixelProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft';
+export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft'
+  | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft'
+  | 'display' | 'flexDirection' | 'flexWrap' | 'justifyContent' | 'alignItems' | 'rowGap' | 'columnGap'
+  | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
 
 export interface Layer {
   id: string;
@@ -17,7 +20,7 @@ export interface Layer {
 export interface Selection {
   instanceId: string;
   source: string;
-  styles: Partial<Record<PixelProperty, string>>;
+  styles: Partial<Record<StyleProperty, string>>;
   tag: string;
   text?: string;
   sharedInstances: number;
@@ -29,6 +32,8 @@ interface EditorSnapshot {
   selection: Selection | null;
   hovered: string | null;
   previewReady: boolean;
+  title: string;
+  interacting: boolean;
   sourceReady: boolean;
   saving: boolean;
   error: string | null;
@@ -53,7 +58,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let pending: {
     id: string;
     target: Selection;
-    property: PixelProperty;
+    property: StyleProperty;
     value: string;
     resolve: () => void;
     reject: (error: Error) => void;
@@ -61,7 +66,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   } | null = null;
   let snapshot: EditorSnapshot = {
     connection: 'connecting', layers: [], selection: null, hovered: null,
-    previewReady: false, sourceReady: false, saving: false, error: null,
+    previewReady: false, title: 'Live preview', interacting: false,
+    sourceReady: false, saving: false, error: null,
   };
 
   function update(change: Partial<EditorSnapshot>) {
@@ -73,6 +79,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   };
   const sendToPreview = (message: object) => frame?.contentWindow?.postMessage(message, preview.origin);
+  function setInteractionMode(enabled: boolean) {
+    update({ interacting: enabled, hovered: null });
+    sendToPreview({ type: 'glide:set-interaction-mode', enabled });
+  }
   const normalize = (file: string) => file.replaceAll('\\', '/');
   const canonical = (file: string) => aliases.get(normalize(file)) || normalize(file);
 
@@ -193,7 +203,11 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       // The bridge assigns new identities on a full iframe reload. Restore the same source occurrence.
       restoreIndex = selected ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
         .findIndex(layer => layer.instanceId === selected.instanceId)) : undefined;
-      update({ previewReady: true, hovered: null, sourceReady: false });
+      update({
+        previewReady: true, hovered: null, sourceReady: false,
+        title: (typeof data.title === 'string' && data.title.trim().slice(0, 120)) || 'Live preview',
+      });
+      if (snapshot.interacting) sendToPreview({ type: 'glide:set-interaction-mode', enabled: true });
     } else if (data.type === 'glide:dom-tree' && Array.isArray(data.tree)) {
       if (data.rendered) remapsWaitingForRender = [];
       const signature = JSON.stringify(data.tree);
@@ -235,6 +249,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     previewUrl: preview.href,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getSnapshot: () => snapshot,
+    setInteractionMode,
     attachFrame(element: HTMLIFrameElement | null) { frame = element; },
     start() {
       window.addEventListener('message', receivePreview);
@@ -256,13 +271,15 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       };
     },
     select(layer: Layer) {
+      if (snapshot.interacting) setInteractionMode(false);
       sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId, scrollIntoView: true });
     },
     hover(layer?: Layer) {
+      if (snapshot.interacting) return;
       if (layer) sendToPreview({ type: 'glide:hover-element-by-id', id: layer.id, instanceId: layer.instanceId });
       else sendToPreview({ type: 'glide:hover-element-exit' });
     },
-    write(target: Selection, property: PixelProperty, value: number) {
+    write(target: Selection, property: StyleProperty, value: string) {
       return new Promise<void>((resolve, reject) => {
         const ref = snapshot.selection?.instanceId === target.instanceId && sourceRef(snapshot.selection.source);
         const digest = ref && digests.get(ref.file);
@@ -270,21 +287,21 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
           reject(new Error('The selected source is unavailable or another change is saving.'));
           return;
         }
-        if (!Number.isFinite(value) || value < 0) {
-          reject(new Error('Enter a non-negative pixel value.'));
+        const cssProperty = property.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+        if (!CSS.supports(cssProperty, value)) {
+          reject(new Error('Enter a valid CSS value.'));
           return;
         }
         const id = crypto.randomUUID();
-        const cssValue = value + 'px';
         const timer = setTimeout(() => {
           finish('Glide did not confirm the save. Reload the editor to check the current source.');
           socket?.close();
         }, 12000);
-        pending = { id, target, property, value: cssValue, resolve, reject, timer };
+        pending = { id, target, property, value, resolve, reject, timer };
         update({ saving: true });
         transport.send(JSON.stringify({
           type: 'edit', transactionId: id, ...ref, expectedDigest: digest,
-          change: { type: 'style', value: { [property]: cssValue }, authoringRepresentation: 'inline' },
+          change: { type: 'style', value: { [property]: value }, authoringRepresentation: 'inline' },
         }));
       });
     },

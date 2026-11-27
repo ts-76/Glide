@@ -1,17 +1,43 @@
-import { startTransition, useActionState, useDeferredValue, useEffect, useMemo, useOptimistic, useRef, useState, useSyncExternalStore } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button } from '@astryxdesign/core/Button';
+import { Card } from '@astryxdesign/core/Card';
+import { Icon, type IconType } from '@astryxdesign/core/Icon';
+import { IconButton } from '@astryxdesign/core/IconButton';
+import { Layout, LayoutContent, LayoutHeader, LayoutPanel } from '@astryxdesign/core/Layout';
+import { ResizeHandle, useResizable } from '@astryxdesign/core/Resizable';
 import { TextInput } from '@astryxdesign/core/TextInput';
+import { Toolbar } from '@astryxdesign/core/Toolbar';
 import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
+import {
+  File, Frame, Image, Link2, Maximize, Minus, Moon, MousePointer2,
+  PanelLeft, PanelRight, Play, Plus, Search, Sun, Type,
+} from 'lucide-react';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/theme.css';
 import './workbench.css';
-import { createEditorSession, type EditorSession, type Layer, type PixelProperty, type Selection } from './session.js';
+import { Inspector } from './inspector.js';
+import { createEditorSession, type EditorSession, type Layer } from './session.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 
 type Snapshot = ReturnType<EditorSession['getSnapshot']>;
+type Panel = 'layers' | 'properties';
+
+const compactLayout = window.matchMedia('(max-width: 840px)');
+function subscribeToLayout(onChange: () => void) {
+  compactLayout.addEventListener('change', onChange);
+  return () => compactLayout.removeEventListener('change', onChange);
+}
+const isCompactLayout = () => compactLayout.matches;
+
+function layerIcon(tag: string): IconType {
+  if (/^(h[1-6]|p|span|strong|em|label|summary)$/.test(tag)) return Type;
+  if (tag === 'a') return Link2;
+  if (/^(img|picture|svg|video)$/.test(tag)) return Image;
+  return Frame;
+}
 
 function matchesLayers(nodes: Layer[], query: string): Layer[] {
   if (!query) return nodes;
@@ -76,7 +102,7 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
                 ) : <span className="layer-spacer" />}
                 <button type="button" className="layer-select" aria-pressed={selected}
                   onClick={() => editor.select(layer)} title={layer.text || layer.name}>
-                  <span className="layer-type" aria-hidden="true">{layer.name}</span>
+                  <Icon icon={layerIcon(layer.name)} size="sm" className="layer-type" />
                   <span className="layer-label">{layer.text || layer.className?.split(' ')[0] || layer.name}</span>
                 </button>
               </div>
@@ -94,7 +120,7 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
       <div className="panel-header"><h2>Layers</h2></div>
       <div className="layer-search">
         <TextInput label="Filter layers" isLabelHidden type="search" size="sm" width="100%"
-          placeholder="Filter layers" value={search} onChange={setSearch} />
+          startIcon={Search} placeholder="Filter layers" value={search} onChange={setSearch} />
       </div>
       <div className="layer-scroll" ref={scroll} aria-label="Canvas layers">
         {results.length ? render(results) : <p className="panel-message">{snapshot.previewReady
@@ -104,98 +130,10 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
   );
 }
 
-const sizeFields = [['width', 'Width'], ['height', 'Height']] as const;
-const paddingFields = [['paddingTop', 'Top padding'], ['paddingRight', 'Right padding'],
-  ['paddingBottom', 'Bottom padding'], ['paddingLeft', 'Left padding']] as const;
-
-function PixelField({ editor, selection, field, label, disabled }: {
-  editor: EditorSession;
-  selection: Selection;
-  field: PixelProperty;
-  label: string;
-  disabled: boolean;
-}) {
-  const observed = selection.styles[field];
-  const pixels = typeof observed === 'string' && observed.endsWith('px') ? observed.slice(0, -2) : '';
-  const [draft, setDraft] = useState<string | null>(null);
-  const [optimistic, showPendingValue] = useOptimistic(pixels);
-  const [error, save, isPending] = useActionState(async (_: string | null, value: string) => {
-    try {
-      if (!value.trim()) throw new Error('Enter a pixel value.');
-      await editor.write(selection, field, Number(value));
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : 'Glide could not save this value.';
-    }
-  }, null);
-
-  function commit() {
-    if (draft === null || draft === pixels || isPending || disabled) return;
-    const value = draft;
-    startTransition(() => {
-      showPendingValue(value);
-      save(value);
-    });
-    setDraft(null);
-  }
-
-  return (
-    <div className="metric-field">
-      <TextInput label={label} size="sm" width="100%" value={draft ?? optimistic}
-        onChange={setDraft} onEnter={commit} isDisabled={disabled || isPending}
-        isLoading={isPending} onKeyDown={event => {
-          if (event.key === 'Escape') setDraft(null);
-        }} />
-      {error && <p role="alert" className="field-error">{error}</p>}
-    </div>
-  );
-}
-
-function Inspector({ editor, snapshot }: { editor: EditorSession; snapshot: Snapshot }) {
-  const { selection } = snapshot;
-  const disabled = !snapshot.sourceReady || snapshot.connection !== 'ready' || snapshot.saving;
-  return (
-    <>
-      <div className="panel-header">
-        <h2>Properties</h2>
-        {snapshot.sourceReady && <span className="save-hint"><kbd>Enter</kbd> to save</span>}
-      </div>
-      {!selection ? <p className="panel-message">Select a layer to inspect its layout.</p> : (
-        <div className="inspector-scroll" key={selection.instanceId}>
-          <section className="selection-summary" aria-label="Selected layer">
-            <strong>{selection.text || selection.tag}</strong>
-            <span className="selection-source" title={selection.source}>{selection.source.split('/').pop()?.replace(/(:\d+:\d+):[a-f0-9]+$/i, '$1')}</span>
-            {selection.sharedInstances > 1 && (
-              <p className="panel-message">{selection.sharedInstances} layers share this source. Changes apply to all of them.</p>
-            )}
-            {snapshot.error && <p role="alert" className="field-error">{snapshot.error}</p>}
-            {!snapshot.sourceReady && !snapshot.error && (
-              <p className="panel-message">{selection.source.startsWith('__glide_cst_')
-                ? 'No editable source mapping' : 'Loading source mapping…'}</p>
-            )}
-          </section>
-          <section className="inspector-section">
-            <h3>Size <span>px</span></h3>
-            <div className="metrics">{sizeFields.map(([field, label]) => (
-              <PixelField key={field} {...{ editor, selection, field, label, disabled }} />
-            ))}</div>
-          </section>
-          <section className="inspector-section">
-            <h3>Padding <span>px</span></h3>
-            <div className="metrics">{paddingFields.map(([field, label]) => (
-              <PixelField key={field} {...{ editor, selection, field, label, disabled }} />
-            ))}</div>
-          </section>
-        </div>
-      )}
-    </>
-  );
-}
-
-function Canvas({ editor, viewport, ready }: {
+function Canvas({ editor, viewport, snapshot }: {
   editor: EditorSession;
   viewport: ReactEditorConfig['viewport'];
-  ready: boolean;
+  snapshot: Snapshot;
 }) {
   const scene = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
@@ -206,61 +144,118 @@ function Canvas({ editor, viewport, ready }: {
     if (!scene.current) return;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      setFitScale(Math.min(1, Math.max(0.1, Math.min((width - 48) / viewport.width, (height - 48) / viewport.height))));
+      setFitScale(Math.min(1, Math.max(0.1, Math.min((width - 48) / viewport.width, (height - 120) / viewport.height))));
     });
     observer.observe(scene.current);
     return () => observer.disconnect();
   }, [viewport]);
 
   return (
-    <main className="canvas" aria-label="Canvas">
-      <div className="canvas-header">
-        <span className="viewport-size">{viewport.width} × {viewport.height}</span>
-        <div className="canvas-controls" aria-label="Canvas zoom">
-          <Button size="sm" label="Zoom out" variant="secondary" onClick={() => setZoom(Math.max(0.1, scale - 0.1))}>−</Button>
-          <output aria-label="Zoom">{Math.round(scale * 100)}%</output>
-          <Button size="sm" label="Zoom in" variant="secondary" onClick={() => setZoom(Math.min(2, scale + 0.1))}>+</Button>
-          <Button size="sm" label="Fit" variant="secondary" onClick={() => setZoom(null)} />
-        </div>
-      </div>
+    <LayoutContent className="canvas" padding={0} isScrollable={false} role="main" label="Canvas">
       <div className="canvas-scroll" ref={scene}>
-        <div className="artboard" style={{ width: viewport.width * scale, height: viewport.height * scale }}>
-          <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
-            style={{ width: viewport.width, height: viewport.height, transform: `scale(${scale})` }} />
-          {!ready && <p className="canvas-loading" role="status">Loading live preview…</p>}
+        <div className="canvas-stage">
+          <div className="artboard-group" style={{ width: viewport.width * scale }}>
+            <div className="artboard-label">
+              <span>{snapshot.title}</span>
+              <span className="viewport-size">{viewport.width} × {viewport.height}</span>
+            </div>
+            <Card className="artboard" padding={0} elevation="med" variant="transparent"
+              height={viewport.height * scale} width="100%">
+              <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
+                style={{ width: viewport.width, height: viewport.height, transform: `scale(${scale})` }} />
+              {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
+            </Card>
+          </div>
         </div>
       </div>
-    </main>
+      <Card className="canvas-dock" padding={1} elevation="high">
+        <Toolbar label="Canvas tools" size="sm" startContent={
+          <div className="canvas-tools">
+            <IconButton label="Select" tooltip="Select layers" variant="ghost"
+              isDisabled={!snapshot.previewReady} aria-pressed={!snapshot.interacting}
+              icon={<Icon icon={MousePointer2} size="sm" />} onClick={() => editor.setInteractionMode(false)} />
+            <IconButton label="Preview" tooltip="Interact with the live page" variant="ghost"
+              isDisabled={!snapshot.previewReady} aria-pressed={snapshot.interacting}
+              icon={<Icon icon={Play} size="sm" />} onClick={() => editor.setInteractionMode(true)} />
+            <span className="tool-divider" aria-hidden="true" />
+            <IconButton label="Zoom out" tooltip="Zoom out" variant="ghost" isDisabled={scale <= 0.1}
+              icon={<Icon icon={Minus} size="sm" />} onClick={() => setZoom(Math.max(0.1, scale - 0.1))} />
+            <output aria-label="Zoom">{Math.round(scale * 100)}%</output>
+            <IconButton label="Zoom in" tooltip="Zoom in" variant="ghost" isDisabled={scale >= 2}
+              icon={<Icon icon={Plus} size="sm" />} onClick={() => setZoom(Math.min(2, scale + 0.1))} />
+            <IconButton label="Fit" tooltip="Fit page to canvas" variant="ghost"
+              icon={<Icon icon={Maximize} size="sm" />} onClick={() => setZoom(null)} />
+          </div>
+        } />
+      </Card>
+    </LayoutContent>
   );
 }
 
 function Editor({ editor, config }: { editor: EditorSession; config: ReactEditorConfig }) {
   const snapshot = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
-  const [panel, setPanel] = useState<'layers' | 'properties' | null>(null);
+  const compact = useSyncExternalStore(subscribeToLayout, isCompactLayout);
+  const [compactPanel, setCompactPanel] = useState<Panel | null>(null);
+  const [panels, setPanels] = useState({ layers: true, properties: true });
+  const [appearance, setAppearance] = useState<'light' | 'dark'>('light');
+  const layers = useResizable({ defaultSize: 224, minSize: 176, maxSize: 320 });
+  const properties = useResizable({ defaultSize: 288, minSize: 244, maxSize: 360 });
+  const showLayers = compact ? compactPanel === 'layers' : panels.layers;
+  const showProperties = compact ? compactPanel === 'properties' : panels.properties;
   const name = snapshot.saving ? 'Saving…'
     : snapshot.connection === 'ready' ? 'Instant' : snapshot.connection === 'connecting' ? 'Connecting…' : 'Disconnected';
-  const toggle = (key: 'layers' | 'properties') => setPanel(previous => previous === key ? null : key);
+
+  function togglePanel(panel: Panel) {
+    if (compact) setCompactPanel(previous => previous === panel ? null : panel);
+    else setPanels(previous => ({ ...previous, [panel]: !previous[panel] }));
+  }
 
   return (
-    <Theme theme={neutralTheme} mode="dark">
-      <div className="workbench" data-panel={panel}>
-        <header className="workbench-header">
-          <a className="wordmark" href={location.pathname}>Glide</a>
-          <div className="compact-panels">
-            <Button size="sm" label="Layers" aria-expanded={panel === 'layers'} onClick={() => toggle('layers')} />
-            <Button size="sm" label="Properties" aria-expanded={panel === 'properties'} onClick={() => toggle('properties')} />
-          </div>
-          <span className="connection-label" data-state={snapshot.connection} role="status">{name}</span>
-          {snapshot.connection === 'disconnected'
-            ? <Button size="sm" label="Reload" onClick={() => location.reload()} />
-            : <a className="classic-link" href={location.pathname}>Classic editor</a>}
-        </header>
-        <aside className="layers-panel" aria-label="Layers panel">
-          <Layers editor={editor} snapshot={snapshot} revealed={panel === 'layers'} />
-        </aside>
-        <Canvas editor={editor} viewport={config.viewport} ready={snapshot.previewReady} />
-        <aside className="properties-panel" aria-label="Properties panel"><Inspector editor={editor} snapshot={snapshot} /></aside>
-      </div>
+    <Theme theme={neutralTheme} mode={appearance}>
+      <Layout className="workbench" data-appearance={appearance} data-compact={compact} padding={0} height="fill"
+        header={
+          <LayoutHeader role="banner" className="header" hasDivider padding={0}>
+            <div className="workbench-header">
+              <IconButton label="Layers" tooltip="Toggle layers" size="sm" variant="ghost" aria-expanded={showLayers}
+                aria-controls="layers-panel" icon={<Icon icon={PanelLeft} size="sm" />} onClick={() => togglePanel('layers')} />
+              <strong className="wordmark">Glide</strong>
+              <span className="document-tab" title={snapshot.title}>
+                <Icon icon={File} size="sm" />
+                <span>{snapshot.title}</span>
+              </span>
+              <span className="connection-label" data-state={snapshot.connection} role="status">{name}</span>
+              {snapshot.connection === 'disconnected'
+                ? <Button size="sm" label="Reload" onClick={() => location.reload()} />
+                : <a className="classic-link" href={location.pathname}>Classic editor</a>}
+              <IconButton label={appearance === 'light' ? 'Dark appearance' : 'Light appearance'}
+                tooltip="Toggle appearance" size="sm" variant="ghost"
+                icon={<Icon icon={appearance === 'light' ? Moon : Sun} size="sm" />}
+                onClick={() => setAppearance(previous => previous === 'light' ? 'dark' : 'light')} />
+              <IconButton label="Properties" tooltip="Toggle properties" size="sm" variant="ghost" aria-expanded={showProperties}
+                aria-controls="properties-panel" icon={<Icon icon={PanelRight} size="sm" />} onClick={() => togglePanel('properties')} />
+            </div>
+          </LayoutHeader>
+        }
+        start={<>
+          <LayoutPanel className="layers-panel workbench-panel" id="layers-panel" hidden={!showLayers}
+            padding={0} hasDivider isScrollable={false} role="complementary" label="Layers panel"
+            resizable={compact ? undefined : layers.props}>
+            <Layers editor={editor} snapshot={snapshot} revealed={showLayers} />
+          </LayoutPanel>
+          {showLayers && !compact && <ResizeHandle resizable={layers.props} label="Resize layers panel"
+            isAlwaysVisible={false} pillPlacement="center" />}
+        </>}
+        content={<Canvas editor={editor} viewport={config.viewport} snapshot={snapshot} />}
+        end={<>
+          {showProperties && !compact && <ResizeHandle resizable={properties.props} label="Resize properties panel"
+            isReversed isAlwaysVisible={false} pillPlacement="center" />}
+          <LayoutPanel className="properties-panel workbench-panel" id="properties-panel" hidden={!showProperties}
+            padding={0} hasDivider isScrollable={false} role="complementary" label="Properties panel"
+            resizable={compact ? undefined : properties.props}>
+            <Inspector editor={editor} snapshot={snapshot} />
+          </LayoutPanel>
+        </>}
+      />
     </Theme>
   );
 }

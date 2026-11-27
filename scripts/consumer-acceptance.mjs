@@ -538,16 +538,57 @@ try {
   assert.deepEqual(errors, []);
   console.log('PASS: packaged Astryx React editor, canvas selection, and sequential source edits after reload');
 
+  await page.getByRole('combobox', { name: 'Display', exact: true }).click();
+  await page.getByRole('option', { name: 'Flex', exact: true }).click();
+  await waitForSource(project, code => /display:\s*['"]flex['"]/.test(code));
+  await reactFrame.locator('button[style*="display: flex"]').waitFor();
+  await page.getByRole('combobox', { name: 'Direction', exact: true }).click();
+  await page.getByRole('option', { name: 'Vertical', exact: true }).click();
+  await reactFrame.locator('button[style*="flex-direction: column"]').waitFor();
+  for (const [label, value, style] of [
+    ['Row gap', '12', 'row-gap: 12px'],
+    ['Left margin', '-4', 'margin-left: -4px'],
+    ['Font size', '20', 'font-size: 20px'],
+    ['Fill', '#2255bb', 'background-color: rgb(34, 85, 187)'],
+    ['Opacity', '85', 'opacity: 0.85'],
+  ]) {
+    const field = page.getByRole('textbox', { name: label, exact: true });
+    await field.fill(value);
+    await field.press('Enter');
+    await reactFrame.locator(`button[style*="${style}"]`).waitFor();
+  }
+  await reactLayer.and(page.getByRole('button', { pressed: true })).waitFor();
+  console.log('PASS: flex direction, gap, margin, typography, fill, and opacity persist to the live preview');
+
+  const layersPanel = page.getByRole('complementary', { name: 'Layers panel' });
+  const layersToggle = page.getByRole('button', { name: 'Layers', exact: true });
+  await layersToggle.click();
+  await layersPanel.waitFor({ state: 'hidden' });
+  await layersToggle.click();
+  await reactLayer.and(page.getByRole('button', { pressed: true })).waitFor();
+
+  const tools = page.getByRole('toolbar', { name: 'Canvas tools' });
+  const zoom = tools.locator('output');
+  const initialZoom = await zoom.textContent();
+  await tools.getByRole('button', { name: 'Zoom in' }).click();
+  assert.notEqual(await zoom.textContent(), initialZoom);
+  await tools.getByRole('button', { name: 'Fit' }).click();
+  assert.equal(await zoom.textContent(), initialZoom);
+
+  await tools.getByRole('button', { name: 'Preview', exact: true }).click();
+  await reactFrame.locator('html:not([data-glide-design-mode])').waitFor();
   await reactButton.evaluate(() => window.location.assign('/linked-preview'));
   const returnLink = reactFrame.getByRole('link', { name: 'Return to app' });
   assert.equal(await returnLink.getAttribute('href'), '/');
   await page.getByRole('button', { name: 'Return to app', exact: true }).waitFor();
-  await returnLink.evaluate(link => window.location.assign(link.href));
+  await reactFrame.locator('html:not([data-glide-design-mode])').waitFor();
+  await returnLink.click();
   await reactLayer.waitFor();
   await reactLayer.click();
+  await tools.getByRole('button', { name: 'Select', exact: true, pressed: true }).waitFor();
   await reactFrame.locator('button[data-glide-selected]').filter({ hasText: 'Consumer button' }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS: authored links keep app URLs and the editor bridge works after iframe navigation');
+  console.log('PASS: collapsible layers, zoom, and interactive preview navigation with authored URLs');
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

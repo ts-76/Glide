@@ -317,7 +317,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var el = document.querySelector('[__GLIDE_SOURCE_ATTR__]') || (document.body && document.body.firstElementChild);
     if (el) {
       var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || getElId(el);
-      window.parent.postMessage({ type: 'glide:ready', source: src }, '*');
+      window.parent.postMessage({ type: 'glide:ready', source: src, title: document.title }, '*');
       sendDOMTree(true);
       readyStateSent = true;
       if (readyInterval) { clearInterval(readyInterval); readyInterval = null; }
@@ -455,6 +455,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       borderColor: cs.borderColor,
       borderWidth: cs.borderWidth,
       borderStyle: cs.borderStyle,
+      borderRadius: cs.borderRadius,
       borderTopLeftRadius: cs.borderTopLeftRadius,
       borderTopRightRadius: cs.borderTopRightRadius,
       borderBottomRightRadius: cs.borderBottomRightRadius,
