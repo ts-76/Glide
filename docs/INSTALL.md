@@ -73,7 +73,7 @@ npm run dev
 npx glide
 ```
 
-Open **http://localhost:7777** → visually edit your app and write changes directly to source code.
+Open **http://127.0.0.1:7777** → visually edit your app and write changes directly to source code.
 
 ---
 

@@ -10,11 +10,11 @@ import { editorNavigationHTML, createEditorNavigation } from './editor-navigatio
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
- * /__glide/, so the app loads from the same origin and the socket is /__glide/ws;
- * otherwise the app loads through Glide's proxy and the socket is at the root.
+ * /__glide/ and the socket is /__glide/ws. The standalone shell loads the app
+ * through Glide's proxy and uses a socket at the root.
  */
-export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken = '', options: { hosted?: boolean } = {}): string {
-  const appBase = options.hosted ? '' : '/__glide_proxy__';
+export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken = '', options: { hosted?: boolean; previewOrigin?: string } = {}): string {
+  const appBase = options.hosted ? '' : `${options.previewOrigin ?? ''}/__glide_proxy__`;
   const socketPath = options.hosted ? '/__glide/ws' : '';
   return `
     <!DOCTYPE html>

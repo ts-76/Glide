@@ -101,7 +101,7 @@ try {
     if (!['127.0.0.1', 'localhost'].includes(url.hostname)) { outbound.push(url.href); return route.abort(); }
     return route.continue();
   });
-  // Vite's HMR client connects to the editor port; the proxy must hand it to Vite.
+  // Vite's HMR client connects to the preview origin; the proxy hands it to Vite.
   const hmrConnected = new Promise(resolve => page.on('websocket', socket => {
     if (!socket.url().includes('token=')) return;
     socket.on('framereceived', ({ payload }) => { if (String(payload).includes('"type":"connected"')) resolve(true); });
@@ -112,8 +112,15 @@ try {
   await page.evaluate(() => document.fonts.ready);
   const frame = page.frameLocator('#app-iframe');
   await frame.locator('main').waitFor();
+  const previewIsolation = await frame.locator('main').evaluate(() => {
+    let canReadEditor = false;
+    try { canReadEditor = !!window.parent.document; } catch {}
+    return { origin: window.location.origin, canReadEditor };
+  });
+  assert.equal(previewIsolation.origin, origin.replace('127.0.0.1', 'localhost'));
+  assert.equal(previewIsolation.canReadEditor, false, 'The preview cannot read the editor document');
   assert.equal(await Promise.race([hmrConnected, new Promise(resolve => setTimeout(resolve, 10000, false))]), true,
-    'Preview HMR socket must reach the dev server through the editor port');
+    'Preview HMR socket must reach the dev server through the proxy');
   assert.equal(await frame.locator('main').evaluate(el => getComputedStyle(el).opacity), '1', 'Design mode must not freeze entrance animations at opacity zero');
   assert.equal(await frame.locator('main').evaluate(el => getComputedStyle(el).animationName), 'none');
   await page.locator('#btn-help-floating').click();
@@ -283,10 +290,8 @@ try {
   await shape.click();
   await page.evaluate(() => { isPendingPositionUpdate = true; });
   await shape.evaluate(el => { el.style.top = '75px'; });
-  await page.waitForFunction(() => {
-    const element = document.getElementById('app-iframe').contentDocument.querySelector('main > div');
-    return selectedRect && Math.abs(selectedRect.y - element.getBoundingClientRect().top) < 1;
-  });
+  const shapeTop = await shape.evaluate(el => el.getBoundingClientRect().top);
+  await page.waitForFunction(top => selectedRect && Math.abs(selectedRect.y - top) < 1, shapeTop);
   const outline = await page.locator('#selection-group rect').first().boundingBox();
   const actualShape = await shape.boundingBox();
   assert.ok(Math.abs(outline.y - actualShape.y) < 2, 'Selection outline must track the runtime element while a save is pending');

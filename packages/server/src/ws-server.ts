@@ -996,15 +996,12 @@ export class GlideServer {
     return (req, res, next) => this.requestHandler!(req, res, next);
   }
 
-  /** The port browsers reach Glide on: its own server's, or the dev server's when attached. */
   /**
-   * Attached to a dev server, the editor answers only on the loopback IP (127.0.0.1 or [::1])
-   * and the preview loads the app from "localhost". The two are different origins, so scripts
-   * in the app cannot read the editor page or its session token. A remoteAccess configuration
-   * names its own hosts and keeps one origin.
+   * Local editors answer on the loopback IP and render the preview from "localhost".
+   * A remoteAccess configuration uses its explicitly configured hosts and origins.
    */
   private isolated(): boolean {
-    return !!this.hosted && !this.config.remoteAccess;
+    return !this.config.remoteAccess;
   }
 
   private servedPort(): number {
@@ -1032,7 +1029,8 @@ export class GlideServer {
             res.end('Request origin or host is not allowed.');
             return;
           }
-          if (pathname.startsWith('/__glide_assets__/')) {
+          const editorHost = !this.isolated() || loopbackLiteral(req.headers.host);
+          if (pathname.startsWith('/__glide_assets__/') && (this.hosted || editorHost)) {
             try {
               const asset = getEditorAsset(pathname);
               res.writeHead(asset ? 200 : 404, {
@@ -1050,21 +1048,25 @@ export class GlideServer {
           // ── Editor shell: '/' on Glide's own server, '/__glide/' when attached ──
           const shell = this.hosted ? ['/__glide', '/__glide/', '/__glide/index.html'] : ['/', '/index.html'];
           if (shell.includes(pathname)) {
-            if (this.isolated() && !loopbackLiteral(req.headers.host)) {
+            if (!editorHost) {
               // Asked for by name ("localhost"): send the browser to the address this connection arrived on.
               const local = (req.socket.localAddress || '127.0.0.1').replace(/^::ffff:/, '');
               const address = local.includes(':') ? '[::1]' : '127.0.0.1';
               const scheme = (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
-              res.writeHead(302, { Location: `${scheme}://${address}:${port}/__glide/`, 'Cache-Control': 'no-store' });
+              const editorPath = this.hosted ? '/__glide/' : '/';
+              res.writeHead(302, { Location: `${scheme}://${address}:${port}${editorPath}`, 'Cache-Control': 'no-store' });
               res.end();
               return;
             }
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store',
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff',
+              'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store',
               'Cross-Origin-Resource-Policy': 'same-origin' });
-            res.end(getEditorHTML(this.config, this.sessionToken, { hosted: !!this.hosted }));
+            const previewOrigin = !this.hosted && this.isolated() ? `http://localhost:${port}` : undefined;
+            res.end(getEditorHTML(this.config, this.sessionToken, { hosted: !!this.hosted, previewOrigin }));
             return;
           }
-          if (this.hosted) {
+          // Keep every upstream response, including fallback asset paths, off the editor origin.
+          if (this.hosted || (this.isolated() && editorHost)) {
             res.writeHead(404, { 'Content-Type': 'text/plain' });
             res.end('Not found.');
             return;
@@ -1164,16 +1166,17 @@ export class GlideServer {
         } else {
           this.wss = new WebSocketServer({
             noServer: true, maxPayload: 256 * 1024,
-            verifyClient: (info: { req: IncomingMessage }) => trustedRequest(info.req, this.servedPort(), this.config.remoteAccess),
           });
           // ── WebSocket routing: the editor's socket, or the dev server's (HMR) ──
           this.server!.on('upgrade', (req, socket, head) => {
-            if (!isDevServerUpgrade(req)) {
-              this.wss?.handleUpgrade(req, socket, head, ws => this.wss?.emit('connection', ws, req));
+            const devServerUpgrade = isDevServerUpgrade(req);
+            const wrongHost = this.isolated() && loopbackLiteral(req.headers.host) === devServerUpgrade;
+            if (wrongHost || !trustedRequest(req, this.servedPort(), this.config.remoteAccess)) {
+              socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
               return;
             }
-            if (!trustedRequest(req, this.servedPort(), this.config.remoteAccess)) {
-              socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+            if (!devServerUpgrade) {
+              this.wss?.handleUpgrade(req, socket, head, ws => this.wss?.emit('connection', ws, req));
               return;
             }
             const url = req.url || '/';

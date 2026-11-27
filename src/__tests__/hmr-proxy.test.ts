@@ -9,7 +9,7 @@ import { GlideServer, isDevServerUpgrade } from '../../packages/server/src/ws-se
 import { connectLocal } from './ws-client.js';
 
 // Vite's HMR client connects to the page's host. Through the preview proxy that
-// is Glide's editor port, so Glide must hand those sockets to the dev server.
+// is Glide's preview origin, so Glide must hand those sockets to the dev server.
 let server: GlideServer | undefined;
 let vite: ViteDevServer | undefined;
 let root: string | undefined;
@@ -26,7 +26,7 @@ async function startPair() {
   vite = await createServer({ root, configFile: false, logLevel: 'silent', server: { host: '127.0.0.1', port: 0 } });
   await vite.listen();
   const targetPort = (vite.httpServer!.address() as { port: number }).port;
-  server = new GlideServer(0, targetPort);
+  server = new GlideServer(0, targetPort, undefined, root);
   await server.start();
   const port = ((server as any).server.address() as { port: number }).port;
   return { port, token: vite.config.webSocketToken };
@@ -50,9 +50,9 @@ test('routes Vite subprotocols and other paths to the dev server, and the editor
   expect(isDevServerUpgrade(upgrade('/_next/webpack-hmr'))).toBe(true);
 });
 
-test('an HMR socket on the editor port reaches Vite in both directions', async () => {
+test('an HMR socket on the preview origin reaches Vite in both directions', async () => {
   const { port, token } = await startPair();
-  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, 'vite-hmr', { origin: `http://127.0.0.1:${port}` });
+  const client = new WebSocket(`ws://localhost:${port}/?token=${token}`, 'vite-hmr', { origin: `http://localhost:${port}` });
   const first = new Promise<any>(resolve => client.once('message', data => resolve(JSON.parse(String(data)))));
   expect(await opened(client)).toBe('open');
   expect(client.protocol).toBe('vite-hmr');
@@ -70,7 +70,7 @@ test('an HMR socket on the editor port reaches Vite in both directions', async (
 
 test("Vite's restart ping reaches Vite", async () => {
   const { port } = await startPair();
-  const ping = new WebSocket(`ws://127.0.0.1:${port}/`, 'vite-ping', { origin: `http://127.0.0.1:${port}` });
+  const ping = new WebSocket(`ws://localhost:${port}/`, 'vite-ping', { origin: `http://localhost:${port}` });
   expect(await opened(ping)).toBe('open');
   // Vite closes a ping socket as soon as it opens.
   expect(await new Promise<number>(resolve => ping.once('close', resolve))).toBe(1000);
@@ -78,7 +78,7 @@ test("Vite's restart ping reaches Vite", async () => {
 
 test("relays Vite's refusal of a bad token", async () => {
   const { port } = await startPair();
-  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=wrong`, 'vite-hmr', { origin: `http://127.0.0.1:${port}` });
+  const client = new WebSocket(`ws://localhost:${port}/?token=wrong`, 'vite-hmr', { origin: `http://localhost:${port}` });
   expect(await opened(client)).toBe('refused 400');
 });
 
@@ -86,7 +86,7 @@ test('refuses an HMR socket from an untrusted origin before it reaches the dev s
   const { port, token } = await startPair();
   let reached = false;
   vite!.ws.on('connection', () => { reached = true; });
-  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, 'vite-hmr', { origin: 'https://untrusted.example' });
+  const client = new WebSocket(`ws://localhost:${port}/?token=${token}`, 'vite-hmr', { origin: 'https://untrusted.example' });
   expect(await opened(client)).toBe('refused 403');
   expect(reached).toBe(false);
 });
@@ -100,9 +100,28 @@ test('the editor socket still authenticates with Glide while HMR is proxied', as
   editor.close();
 });
 
+test('standalone editor and preview serve only their own surfaces', async () => {
+  const { port } = await startPair();
+  const editorOrigin = `http://127.0.0.1:${port}`;
+  const previewOrigin = `http://localhost:${port}`;
+  const redirect = await fetch(previewOrigin, { redirect: 'manual' });
+  expect(redirect.status).toBe(302);
+  expect(redirect.headers.get('location')).toBe(`${editorOrigin}/`);
+  expect(await (await fetch(editorOrigin)).text()).toContain(`${previewOrigin}/__glide_proxy__`);
+
+  for (const path of ['/__glide_proxy__/', '/@vite/client']) {
+    expect((await fetch(editorOrigin + path)).status).toBe(404);
+    expect((await fetch(previewOrigin + path)).status).toBe(200);
+  }
+  const previewSocket = new WebSocket(`ws://localhost:${port}`, { origin: previewOrigin });
+  expect(await opened(previewSocket)).toBe('refused 403');
+  const editorHmr = new WebSocket(`ws://127.0.0.1:${port}`, 'vite-hmr', { origin: editorOrigin });
+  expect(await opened(editorHmr)).toBe('refused 403');
+});
+
 test('stop closes open proxied sockets instead of waiting on them', async () => {
   const { port, token } = await startPair();
-  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, 'vite-hmr', { origin: `http://127.0.0.1:${port}` });
+  const client = new WebSocket(`ws://localhost:${port}/?token=${token}`, 'vite-hmr', { origin: `http://localhost:${port}` });
   expect(await opened(client)).toBe('open');
   const closed = new Promise<void>(resolve => client.once('close', () => resolve()));
   await server!.stop();

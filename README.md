@@ -139,7 +139,7 @@ Vite serves the editor itself, so the preview loads your app directly and hot mo
 
 <br>
 
-Start your app, then start Glide in a second terminal and open `http://localhost:7777`. With no port, Glide looks for your dev server.
+Start your app, then start Glide in a second terminal and open `http://127.0.0.1:7777`. With no port, Glide looks for your dev server.
 
 ```bash
 npx @srivarsank/glide          # or: npx @srivarsank/glide 5173
