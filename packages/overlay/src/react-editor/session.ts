@@ -52,6 +52,13 @@ interface EditorSnapshot {
 type HistoryAction = 'undo' | 'redo';
 type ChangedFile = { path: string; newDigest: string };
 type Applied = (remaps: SelectionRemap[], files: ChangedFile[]) => void;
+export type LayerDropPosition = 'before' | 'after';
+export interface LayerMove {
+  id: string;
+  source: string;
+  layers: Layer[];
+  revision: Promise<string | undefined>;
+}
 
 function layerPath(layers: Layer[], id: string): Layer[] | null {
   for (const layer of layers) {
@@ -71,6 +78,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   const digests = new Map<string, string>();
   const aliases = new Map<string, string>();
   const requested = new Set<string>();
+  const sourceReads = new Map<string, (digest?: string) => void>();
   const restoredFiles = new Set<string>();
   const listeners = new Set<() => void>();
   let frame: HTMLIFrameElement | null = null;
@@ -139,6 +147,25 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     send({ type: 'get-tree', file });
   }
 
+  function layerRevision(file: string) {
+    const cached = digests.get(file);
+    if (cached) return Promise.resolve(cached);
+    sourceReads.get(file)?.();
+    return new Promise<string | undefined>(resolve => {
+      const complete = (digest?: string) => {
+        clearTimeout(timer);
+        sourceReads.delete(file);
+        resolve(digest);
+      };
+      const timer = setTimeout(() => {
+        requested.delete(file);
+        complete();
+      }, 3000);
+      sourceReads.set(file, complete);
+      requestSource(file);
+    });
+  }
+
   function refreshMapping() {
     const source = snapshot.selection && sourceRef(snapshot.selection.source);
     const digest = source && !restoredFiles.has(source.file) && digests.get(source.file);
@@ -186,13 +213,19 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     } else if (message.type === 'HISTORY_UPDATE' && Number.isInteger(message.currentIndex) && Array.isArray(message.stack)) {
       update({ canUndo: message.currentIndex >= 0, canRedo: message.currentIndex < message.stack.length - 1 });
     } else if (message.type === 'tree') {
-      if (typeof message.requestedFile === 'string') requested.delete(message.requestedFile);
+      const requestedFile = message.requestedFile ?? (message.error ? message.file : undefined);
+      const complete = requestedFile && sourceReads.get(requestedFile);
+      if (requestedFile) requested.delete(requestedFile);
       if (typeof message.file === 'string' && typeof message.digest === 'string') {
-        if (message.requestedFile) aliases.set(normalize(message.requestedFile), normalize(message.file));
+        if (requestedFile) aliases.set(normalize(requestedFile), normalize(message.file));
         digests.set(canonical(message.file), message.digest);
+        if (complete) complete(message.digest);
         refreshMapping();
-      } else if (snapshot.selection && sourceRef(snapshot.selection.source)?.file === message.requestedFile) {
-        update({ sourceReady: false, error: message.error });
+      } else {
+        if (complete) complete();
+        if (snapshot.selection && sourceRef(snapshot.selection.source)?.file === requestedFile) {
+          update({ sourceReady: false, error: message.error });
+        }
       }
     } else if (message.type === 'status' && pending && message.transactionId === pending.id) {
       if (message.success) {
@@ -207,12 +240,9 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       }
       transport.accept(message);
       finish(message.success ? undefined : message.error || 'Glide could not save the change.');
-    } else if (message.type === 'scene_update') {
-      const source = snapshot.selection && sourceRef(snapshot.selection.source);
-      if (source && !pending && typeof message.file === 'string' && canonical(message.file) === source.file) {
-        digests.delete(source.file);
-        refreshMapping();
-      }
+    } else if (message.type === 'scene_update' && !pending && typeof message.file === 'string') {
+      digests.delete(canonical(message.file));
+      refreshMapping();
     }
   }
 
@@ -414,6 +444,52 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     }
   }
 
+  function prepareLayerMove(id: string): LayerMove | null {
+    if (snapshot.connection !== 'ready' || snapshot.saving || snapshot.interacting) return null;
+    const layer = layerPath(snapshot.layers, id)?.at(-1);
+    if (!layer) return null;
+    const source = liveSource(layer.id);
+    const ref = sourceRef(source);
+    if (!ref || restoredFiles.has(ref.file)) return null;
+    return { id, source, layers: snapshot.layers, revision: layerRevision(ref.file) };
+  }
+
+  async function reorderLayer(move: LayerMove, siblingId: string, position: LayerDropPosition) {
+    if (move.id === siblingId) return;
+    update({ actionError: null });
+    try {
+      const expectedDigest = await move.revision;
+      const ref = sourceRef(move.source);
+      if (!ref || !expectedDigest || expectedDigest !== digests.get(ref.file)
+          || snapshot.layers !== move.layers || restoredFiles.has(ref.file) || snapshot.interacting) {
+        throw new Error('The preview or source changed. Try dragging the layer again.');
+      }
+      const from = layerPath(move.layers, move.id);
+      const to = layerPath(move.layers, siblingId);
+      const sibling = to?.at(-1);
+      if (!from || !sibling || from.at(-2) !== to?.at(-2)) {
+        throw new Error('Drag layers under the same parent.');
+      }
+      const siblingSource = liveSource(sibling.id);
+      if (sourceRef(siblingSource)?.file !== ref.file || [move.source, siblingSource].some(source =>
+        findLayers(move.layers, source, true).length !== 1)) {
+        throw new Error('These layers need distinct source elements in the same file.');
+      }
+      const peers = from.at(-2)?.children ?? move.layers;
+      const originalIndex = peers.findIndex(layer => layer.instanceId === move.id);
+      const destinationIndex = peers.indexOf(sibling);
+      if (destinationIndex - originalIndex === (position === 'before' ? 1 : -1)) return;
+      await submit({ type: 'edit', ...ref, expectedDigest, change: {
+        type: 'reorder-sibling', siblingId: siblingSource, position,
+      } }, remaps => {
+        restoreIndex = undefined;
+        selectAfterRender = { source: mapping.remap(move.source, remaps), parent: false };
+      });
+    } catch (error) {
+      update({ actionError: (error instanceof Error ? error.message : 'Glide could not move the layer.').replace(/^[A-Z_]+: /, '') });
+    }
+  }
+
   function canRunShortcut(action: EditorShortcut) {
     if (snapshot.connection !== 'ready' || snapshot.interacting || snapshot.saving) return false;
     return action === 'auto-layout' ? snapshot.sourceReady : action === 'undo' ? snapshot.canUndo : snapshot.canRedo;
@@ -439,6 +515,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     addAutoLayout,
     removeAutoLayout,
     changeHistory,
+    prepareLayerMove,
+    reorderLayer,
     attachFrame(element: HTMLIFrameElement | null) { frame = element; },
     start() {
       window.addEventListener('message', receivePreview);
@@ -448,6 +526,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       socket.onmessage = receiveServer;
       socket.onclose = () => {
         transport.disconnected();
+        sourceReads.forEach(complete => complete());
         update({ connection: 'disconnected' });
         finish('Glide disconnected before confirming the save. Reload the editor to check the current source.');
       };
@@ -458,6 +537,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
           socket.onclose = null;
           socket.close();
         }
+        sourceReads.forEach(complete => complete());
         finish('The editor closed before the save was confirmed.');
       };
     },

@@ -21,7 +21,7 @@ function fixture(code = source) {
   return { root, file, history, service, ref, op, read: () => fs.readFileSync(file, 'utf8') };
 }
 
-test.each(['delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup', 'reorder', 'reparent', 'arrange'])('%s persists valid source and has retry-safe undo/redo', async kind => {
+test.each(['delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup', 'reorder', 'reorder-sibling', 'reparent', 'arrange'])('%s persists valid source and has retry-safe undo/redo', async kind => {
   const baseline = kind === 'ungroup' ? source.replaceAll('section', 'div') : source;
   const f = fixture(baseline);
   const target = ['paste', 'insert'].includes(kind) ? '<aside' : kind === 'ungroup' ? '<div' : '<span>A';
@@ -30,6 +30,7 @@ test.each(['delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup', 'reorde
     insert: { type: kind, elementType: 'rectangle', width: 120, height: 80 },
     group: { type: kind, sources: [f.ref('<span>A'), f.ref('<span>B')] }, ungroup: { type: kind },
     reorder: { type: kind, parentId: f.ref('<section'), siblingId: f.ref('<span>B'), position: 'after' },
+    'reorder-sibling': { type: kind, siblingId: f.ref('<span>B'), position: 'after' },
     reparent: { type: kind, parentId: f.ref('<aside') }, arrange: { type: kind, action: 'front' },
   };
   const result = await f.service.execute('change', [f.op(target, changes[kind])]);
@@ -40,7 +41,7 @@ test.each(['delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup', 'reorde
   expect(updated).not.toBe(baseline);
   if (kind === 'delete') { expect(updated).not.toContain('>A</span>'); expect(result.deletedSourceIds).toContain(f.ref('<span>A')); }
   if (['duplicate', 'paste'].includes(kind)) expect(updated.match(/>A<\/span>/g)).toHaveLength(2);
-  if (['reorder', 'arrange'].includes(kind)) expect(updated.indexOf('>B</span>')).toBeLessThan(updated.indexOf('>A</span>'));
+  if (['reorder', 'reorder-sibling', 'arrange'].includes(kind)) expect(updated.indexOf('>B</span>')).toBeLessThan(updated.indexOf('>A</span>'));
   if (kind === 'insert') expect(updated).toContain('120px');
   const undo = await f.service.restoreHistory('undo', f.history, 'undo');
   expect(undo.success, undo.error).toBe(true);
@@ -62,6 +63,21 @@ test.each([
   const result = await f.service.execute('bad', [f.op(tag as string, change)]);
   expect(result.success).toBe(false);
   expect(f.read()).toBe(source);
+  expect(f.history.getState().stack).toHaveLength(0);
+});
+
+test.each([
+  ['a different parent', '<section><span>A</span></section><aside><span>B</span></aside>'],
+  ['an interleaved expression', '<section><span>A</span>{item}<span>B</span></section>'],
+  ['interleaved text', '<section><span>A</span>plain text<span>B</span></section>'],
+])('rejects dragging across %s without saving', async (_name, children) => {
+  const code = `const App = () => <main>${children}</main>;`;
+  const f = fixture(code);
+  const result = await f.service.execute('blocked', [f.op('<span>A', {
+    type: 'reorder-sibling', siblingId: f.ref('<span>B'), position: 'after',
+  })]);
+  expect(result.success).toBe(false);
+  expect(f.read()).toBe(code);
   expect(f.history.getState().stack).toHaveLength(0);
 });
 

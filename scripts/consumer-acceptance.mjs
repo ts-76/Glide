@@ -703,6 +703,52 @@ document.body.append(<section className="legacy-layout-fixture">
   await page.getByRole('combobox', { name: 'Height mode', exact: true }).getByText('Fill', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS: Hug, Fill on both axes, and Fixed sizing persist and reflect the authored styles');
+
+  fs.appendFileSync(appFile, `\ndocument.body.append(<section className="reorder-fixture">
+  <div className="moving-layer"><strong>Nested child</strong></div>
+  <p>First anchor</p>
+  <p>Second anchor</p>
+</section>);\n`);
+  const reorderFixture = reactFrame.locator('.reorder-fixture');
+  await reorderFixture.waitFor();
+  await page.reload();
+  const movingLayer = layersPanel.getByRole('button', { name: 'moving-layer', exact: true });
+  const movingRow = movingLayer.locator('..');
+  const secondRow = layersPanel.getByRole('button', { name: 'Second anchor', exact: true }).locator('..');
+  await movingRow.scrollIntoViewIfNeeded();
+  await secondRow.scrollIntoViewIfNeeded();
+  const grip = await movingRow.locator('.layer-grip').boundingBox();
+  const target = await secondRow.boundingBox();
+  assert.ok(grip && target);
+  const beforeDrag = fs.readFileSync(appFile, 'utf8');
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height - 4, { steps: 5 });
+  await secondRow.and(layersPanel.locator('[data-drop="after"]')).waitFor();
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeDrag);
+  await secondRow.and(layersPanel.locator('[data-drop="after"]')).waitFor({ state: 'hidden' });
+
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height - 4, { steps: 5 });
+  await secondRow.and(layersPanel.locator('[data-drop="after"]')).waitFor();
+  await page.mouse.up();
+  await reorderFixture.locator(':scope > .moving-layer:last-child > strong').waitFor();
+  await movingLayer.and(page.getByRole('button', { pressed: true })).waitFor();
+  const afterDrag = fs.readFileSync(appFile, 'utf8');
+  assert.ok(afterDrag.indexOf('Second anchor') < afterDrag.indexOf('className="moving-layer"'));
+  await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await reorderFixture.locator(':scope > .moving-layer:first-child').waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeDrag);
+  await tools.getByRole('button', { name: 'Redo', exact: true }).click();
+  await reorderFixture.locator(':scope > .moving-layer:last-child').waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), afterDrag);
+  await movingLayer.press('Alt+ArrowUp');
+  await reorderFixture.locator(':scope > .moving-layer:nth-child(2)').waitFor();
+  assert.deepEqual(errors, []);
+  console.log('PASS: layer drag indicator, Escape, sibling order, keyboard movement, and Undo/Redo');
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

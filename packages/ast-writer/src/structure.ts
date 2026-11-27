@@ -20,7 +20,7 @@ export interface StructuralChange {
   direction?: 'row' | 'column';
 }
 
-export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'auto-layout', 'ungroup', 'remove-auto-layout', 'reorder', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position']);
+export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'auto-layout', 'ungroup', 'remove-auto-layout', 'reorder', 'reorder-sibling', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position']);
 
 const flowContainers = new Set(['article', 'aside', 'body', 'dd', 'div', 'fieldset', 'figcaption', 'figure',
   'footer', 'form', 'header', 'li', 'main', 'nav', 'section', 'td', 'th']);
@@ -291,6 +291,27 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     const anchor = siblings[next];
     parent.children.splice(index, 1);
     parent.children.splice(parent.children.indexOf(anchor) + (next > at ? 1 : 0), 0, target);
+    return;
+  }
+  if (change.type === 'reorder-sibling') {
+    if (!change.siblingId || (change.position !== 'before' && change.position !== 'after')) {
+      throw new Error('INVALID_OPERATION: Choose a position before or after a sibling.');
+    }
+    const sibling = resolve(change.siblingId);
+    const siblingIndex = parent.children.indexOf(sibling);
+    if (siblingIndex < 0 || sibling === target) {
+      throw new Error('INVALID_TARGET: Drag layers that share the same authored parent.');
+    }
+    const first = Math.min(index, siblingIndex);
+    const last = Math.max(index, siblingIndex);
+    const slots = parent.children.slice(first, last + 1);
+    if (slots.some(node => !t.isJSXElement(node) && !(t.isJSXText(node) && !node.value.trim()))) {
+      throw new Error('UNSUPPORTED_OPERATION: Interleaved text or expressions must be rearranged in source.');
+    }
+    const ordered = slots.filter(t.isJSXElement).filter(node => node !== target);
+    ordered.splice(ordered.indexOf(sibling) + (change.position === 'after' ? 1 : 0), 0, target);
+    let next = 0;
+    parent.children.splice(first, slots.length, ...slots.map(node => t.isJSXElement(node) ? ordered[next++] : node));
     return;
   }
   if (change.type === 'reorder' || change.type === 'reparent') {

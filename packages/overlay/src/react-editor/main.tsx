@@ -11,7 +11,7 @@ import { Toolbar } from '@astryxdesign/core/Toolbar';
 import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import {
-  Box, ChevronRight, File, Frame, Heading, Image, LayoutList, Link2, List, ListOrdered, Maximize,
+  Box, ChevronRight, File, Frame, GripVertical, Heading, Image, LayoutList, Link2, List, ListOrdered, Maximize,
   Minus, Moon, MousePointer2, PanelLeft, PanelRight, Play, Plus, Redo2, Search, Sun, Type, Undo2,
 } from 'lucide-react';
 import '@astryxdesign/core/reset.css';
@@ -19,6 +19,7 @@ import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/theme.css';
 import './workbench.css';
 import { Inspector } from './inspector.js';
+import { sortableSiblings, useLayerReorder } from './layer-reorder.js';
 import { createEditorSession, type EditorSession, type Layer } from './session.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 
@@ -70,6 +71,10 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
   const query = useDeferredValue(search.trim().toLowerCase());
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const scroll = useRef<HTMLDivElement>(null);
+  const groups = useMemo(() => sortableSiblings(snapshot.layers), [snapshot.layers]);
+  const canReorder = !search.trim() && !query && revealed &&
+    snapshot.connection === 'ready' && !snapshot.interacting && !snapshot.saving;
+  const reorder = useLayerReorder(editor, scroll, canReorder);
   const selectedId = snapshot.selection?.instanceId;
   const [lastSelected, setLastSelected] = useState(selectedId);
   if (selectedId !== lastSelected) {
@@ -100,12 +105,17 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
           const open = query || !closed.has(layer.instanceId);
           const selected = snapshot.selectedIds.includes(layer.instanceId);
           const hovered = snapshot.hovered === layer.instanceId;
+          const peers = canReorder ? groups.get(layer.instanceId) : undefined;
           const label = layer.autoLayout ? 'Auto layout' : layer.text || layer.className?.split(' ')[0] || layer.name;
           return (
             <li key={layer.instanceId}>
               <div className="layer-row" data-selected={selected} data-hovered={hovered}
+                data-layer-id={layer.instanceId}
+                data-dragged={reorder.dragged === layer.instanceId}
+                data-drop={reorder.drop?.id === layer.instanceId ? reorder.drop.position : undefined}
                 data-section={depth < 3 && sectionTag.test(layer.name)} data-graphic={graphicTag.test(layer.name)}
-                onPointerEnter={() => editor.hover(layer)} onPointerLeave={() => editor.hover()}>
+                onPointerEnter={() => { if (!reorder.dragged) editor.hover(layer); }}
+                onPointerLeave={() => { if (!reorder.dragged) editor.hover(); }}>
                 {layer.children.length ? (
                   <button type="button" className="layer-disclosure" aria-expanded={!!open}
                     aria-label={(open ? 'Collapse ' : 'Expand ') + label} disabled={!!query}
@@ -114,10 +124,18 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
                   </button>
                 ) : <span className="layer-spacer" aria-hidden="true" />}
                 <button type="button" className="layer-select" aria-pressed={selected} data-primary={selectedId === layer.instanceId}
+                  aria-keyshortcuts={peers ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                  onKeyDown={peers ? event => reorder.keyboard(event, layer.instanceId, peers) : undefined}
                   onClick={event => editor.select(layer, event.shiftKey)} title={label}>
                   <Icon icon={layer.autoLayout ? LayoutList : layerIcon(layer.name)} size="sm" className="layer-type" aria-hidden="true" />
                   <span className="layer-label">{label}</span>
                 </button>
+                {peers && <span className="layer-grip" aria-hidden="true" title="Drag to reorder"
+                  onPointerDown={event => reorder.start(event, layer.instanceId, peers)}
+                  onPointerMove={reorder.move} onPointerUp={reorder.end}
+                  onPointerCancel={reorder.cancel} onLostPointerCapture={reorder.cancel}>
+                  <Icon icon={GripVertical} size="xsm" />
+                </span>}
               </div>
               {open && layer.children.length > 0 && render(layer.children, depth + 1)}
             </li>
