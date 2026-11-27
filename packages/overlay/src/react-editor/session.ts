@@ -127,6 +127,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let treeSignature = '';
   let restoreIndex: number | undefined;
   let selectAfterRender: { source: string; parent: boolean } | undefined;
+  let layerSelection: { source: string; instanceId: string; expires: number } | undefined;
   let pending: {
     id: string;
     applied: Applied;
@@ -407,6 +408,19 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
           sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId });
         }
       }
+      if (data.rendered && layerSelection && Date.now() <= layerSelection.expires) {
+        // A click can arrive as Vite replaces the frame, before the new instance list is available.
+        // Retry a distinct authored target once per rendered instance. Shift-click is never replayed.
+        const source = layerSelection.source;
+        const matches = findLayers(data.tree, source).filter(layer => liveSource(layer.id) === source);
+        if (matches.length === 1 && matches[0].instanceId !== layerSelection.instanceId) {
+          const [layer] = matches;
+          layerSelection.instanceId = layer.instanceId;
+          restoreIndex = undefined;
+          sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId, scrollIntoView: true });
+          return;
+        }
+      }
       if (restoreIndex !== undefined && snapshot.selection && data.tree.length) {
         const layer = findLayers(data.tree, snapshot.selection.source)[restoreIndex];
         if (layer) {
@@ -425,6 +439,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const source = liveSource(data.source);
       const file = sourceRef(source)?.file;
       if (file && restoredFiles.has(file)) return;
+      if (!data.refresh) layerSelection = undefined;
       const selectedIds = data.isShift || data.refresh
         ? [...new Set([...snapshot.selectedIds, data.instanceId])] : [data.instanceId];
       const rect = data.rect;
@@ -717,6 +732,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
 
   async function changeHistory(action: HistoryAction) {
     if (!canRunShortcut(action)) return;
+    layerSelection = undefined;
     update({ actionError: null });
     try {
       await submit({ type: action }, (_remaps, files) => {
@@ -900,6 +916,9 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     },
     select(layer: Layer, isShift = false) {
       if (snapshot.interacting) setInteractionMode(false);
+      const source = liveSource(layer.id);
+      layerSelection = !isShift && sourceRef(source) && findLayers(snapshot.layers, source, true).length === 1
+        ? { source, instanceId: layer.instanceId, expires: Date.now() + 2000 } : undefined;
       sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId, isShift, scrollIntoView: true });
     },
     hover(layer?: Layer) {
