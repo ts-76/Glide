@@ -3,7 +3,7 @@ import { createServer, Server, request as httpRequest, type ClientRequest, type 
 import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
-import { getEditorHTML } from '@srivarsank/overlay';
+import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
 import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
@@ -982,7 +982,8 @@ export class GlideServer {
 
         this.requestHandler = (req, res, next) => {
           const url = req.url || '/';
-          const pathname = new URL(url, 'http://localhost').pathname;
+          const requestUrl = new URL(url, 'http://localhost');
+          const pathname = requestUrl.pathname;
           // Attached, Glide answers only its own paths; the dev server handles the rest.
           if (this.hosted && next && !pathname.startsWith('/__glide/') && pathname !== '/__glide'
             && !pathname.startsWith('/__glide_assets__/')) {
@@ -1020,7 +1021,7 @@ export class GlideServer {
               const address = local.includes(':') ? '[::1]' : '127.0.0.1';
               const scheme = (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
               const editorPath = this.hosted ? '/__glide/' : '/';
-              res.writeHead(302, { Location: `${scheme}://${address}:${port}${editorPath}`, 'Cache-Control': 'no-store' });
+              res.writeHead(302, { Location: `${scheme}://${address}:${port}${editorPath}${requestUrl.search}`, 'Cache-Control': 'no-store' });
               res.end();
               return;
             }
@@ -1028,7 +1029,8 @@ export class GlideServer {
               'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store',
               'Cross-Origin-Resource-Policy': 'same-origin' });
             const previewOrigin = !this.hosted && this.isolated() ? `http://localhost:${port}` : undefined;
-            res.end(getEditorHTML(this.config, this.sessionToken, { hosted: !!this.hosted, previewOrigin }));
+            const render = requestUrl.searchParams.get('editor') === 'react' ? getReactEditorHTML : getEditorHTML;
+            res.end(render(this.config, this.sessionToken, { hosted: !!this.hosted, previewOrigin }));
             return;
           }
           // Keep every upstream response, including fallback asset paths, off the editor origin.

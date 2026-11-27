@@ -500,6 +500,35 @@ try {
   assert.deepEqual(outbound, []);
   assert.deepEqual(errors, []);
   console.log('PASS: pointer drag/resize, unmapped panel feedback, and production layout without Glide');
+
+  await page.goto(origin + '/?editor=react');
+  await page.getByText('Instant', { exact: true }).waitFor();
+  const reactFrame = page.frameLocator('iframe[title="App preview"]');
+  const reactButton = reactFrame.getByRole('button', { name: 'Consumer button' });
+  const reactLayer = page.getByRole('button', { name: 'Consumer button', exact: true });
+  await reactButton.hover();
+  await reactLayer.locator('..').and(page.locator('[data-hovered="true"]')).waitFor();
+  await reactButton.click();
+  await page.getByRole('button', { name: 'Consumer button', exact: true, pressed: true }).waitFor();
+  const reactWidth = page.getByRole('textbox', { name: 'Width', exact: true });
+  const padding = page.getByRole('textbox', { name: 'Top padding', exact: true });
+  const originalWidth = await reactWidth.inputValue();
+  await reactWidth.fill('-3');
+  await reactWidth.press('Enter');
+  await page.getByRole('alert').filter({ hasText: 'Enter a non-negative pixel value.' }).waitFor();
+  assert.equal(await reactWidth.inputValue(), originalWidth, 'An invalid edit returns to the live value');
+  await reactWidth.fill('320');
+  await reactWidth.press('Enter');
+  await waitForSource(project, code => /width:\s*['"]320px['"]/.test(code));
+  await reactFrame.locator('button[style*="width: 320px"]').waitFor();
+  await padding.fill('18');
+  await padding.press('Enter');
+  await waitForSource(project, code => /paddingTop:\s*['"]18px['"]/.test(code));
+  await reactFrame.locator('button[style*="padding-top: 18px"]').waitFor();
+  await page.getByRole('button', { name: 'Consumer button', exact: true, pressed: true }).waitFor();
+  assert.deepEqual(outbound, []);
+  assert.deepEqual(errors, []);
+  console.log('PASS: packaged Astryx React editor, canvas selection, and sequential source edits after reload');
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

@@ -134,6 +134,29 @@ async function runBuild() {
 
   console.log('Bundling ESM Javascript files with esbuild...');
 
+  const metaLicense = fs.readFileSync(path.join(projectRoot, 'scripts/licenses/react-editor-meta.txt'), 'utf8');
+  const editorLicenses = [
+    'react/LICENSE', 'react-dom/LICENSE', 'scheduler/LICENSE', 'styleq/LICENSE', 'lucide-react/LICENSE',
+    'intl-messageformat/LICENSE.md', '@formatjs/fast-memoize/LICENSE.md',
+    '@formatjs/icu-messageformat-parser/LICENSE.md', '@formatjs/icu-skeleton-parser/LICENSE.md',
+  ].map(file => fs.readFileSync(path.join(projectRoot, 'node_modules', file), 'utf8').trim());
+  const licenseBanner = licenses => '/*!\n' + [...new Set(licenses)].join('\n\n').replaceAll('*/', '* /') + '\n*/';
+
+  await build({
+    entryPoints: [path.join(projectRoot, 'packages/overlay/src/react-editor/main.tsx')],
+    outfile: path.join(distDir, 'react-editor.js'),
+    bundle: true,
+    minify: true,
+    platform: 'browser',
+    target: 'es2022',
+    jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    banner: { js: licenseBanner([metaLicense, ...editorLicenses]), css: licenseBanner([metaLicense]) },
+    // The editor uses only the browser-safe window message helper from core.
+    alias: { ...workspaceAlias, '@srivarsank/core': path.join(projectRoot, 'packages/core/dist/window-messages.js') },
+    plugins: [workspaceGuardPlugin],
+  });
+
   // 1. Library entry point
   await build({
     entryPoints: [path.join(projectRoot, 'src/index.ts')],

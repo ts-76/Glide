@@ -153,6 +153,24 @@ try {
   }, port);
   assert.deepEqual(attack, { parentDocument: false, ownOrigin: null, editorOrigin: null, socketEditorHost: 'refused', socketAppHost: 'refused' });
   console.log('PASS: app scripts cannot read the editor page, fetch the token, or open the editor socket');
+
+  await page.goto(`http://localhost:${port}/__glide/?editor=react`);
+  await page.getByText('Instant', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).origin, `http://127.0.0.1:${port}`);
+  const reactPreview = page.locator('iframe[title="App preview"]');
+  assert.equal(new URL(await reactPreview.getAttribute('src')).origin, `http://localhost:${port}`);
+  const reactItems = page.frameLocator('iframe[title="App preview"]').locator('ol > li');
+  const second = page.getByRole('button', { name: 'Second hosted item', exact: true });
+  const third = page.getByRole('button', { name: 'Third hosted item', exact: true });
+  await reactItems.nth(1).hover();
+  await second.locator('..').and(page.locator('[data-hovered="true"]')).waitFor();
+  await reactItems.nth(1).click();
+  await page.getByRole('button', { name: 'Second hosted item', exact: true, pressed: true }).waitFor();
+  await page.getByText('3 layers share this source.', { exact: false }).waitFor();
+  await third.click();
+  await reactItems.nth(2).and(page.locator('[data-glide-selected]')).waitFor();
+  assert.equal(await reactItems.nth(1).getAttribute('data-glide-selected'), null);
+  console.log('PASS: React editor hosted redirect, separate preview origin, and independent repeated layers');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {
