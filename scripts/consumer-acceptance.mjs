@@ -640,6 +640,7 @@ document.body.append(<section className="legacy-layout-fixture">
   await alpha.click();
   await gamma.click({ modifiers: ['Shift'] });
   await page.getByText('2 layers selected', { exact: true }).waitFor();
+  await reactFrame.locator('html[data-glide-workbench-overlay="multiple"]').waitFor();
   const beforeWrap = fs.readFileSync(appFile, 'utf8');
   await page.keyboard.press('Shift+A');
   await page.getByRole('alert').filter({ hasText: 'Group only adjacent siblings' }).waitFor();
@@ -898,6 +899,25 @@ document.body.append(<section className="legacy-layout-fixture">
   const leftRuler = page.getByRole('button', { name: 'Draw vertical guide', exact: true });
   const moveGrip = page.getByRole('button', { name: 'Move layer', exact: true });
   await moveGrip.waitFor();
+  await reactFrame.locator('html[data-glide-workbench-overlay="single"]').waitFor();
+  assert.equal(await page.locator('.canvas-selection-size').textContent(), '160 × 60');
+  assert.equal(await page.locator('.ruler-selection').count(), 2);
+
+  // With the canvas magnified, panning moves the origin ticks while the rails stay at the viewport edges.
+  const scene = page.locator('.canvas-scroll');
+  const topZero = page.locator('.guide-rail[data-axis="x"] .ruler-tick[data-zero]');
+  for (let step = 0; step < 5; step++) await tools.getByRole('button', { name: 'Zoom in' }).click();
+  const zeroBeforePan = await topZero.boundingBox();
+  const rulerBeforePan = await leftRuler.boundingBox();
+  assert.ok(zeroBeforePan && rulerBeforePan);
+  await scene.evaluate(element => { element.scrollLeft = 16; });
+  await page.waitForFunction(x => {
+    const tick = document.querySelector('.guide-rail[data-axis="x"] .ruler-tick[data-zero]');
+    return tick && Math.abs(tick.getBoundingClientRect().x - x) <= 1;
+  }, zeroBeforePan.x - 16);
+  assert.deepEqual(await leftRuler.boundingBox(), rulerBeforePan);
+  await tools.getByRole('button', { name: 'Fit' }).click();
+
   const rulerBox = await leftRuler.boundingBox();
   const iframeBox = await page.locator('iframe[title="App preview"]').boundingBox();
   const movingBox = await direct.boundingBox();

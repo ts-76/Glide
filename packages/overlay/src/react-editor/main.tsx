@@ -182,6 +182,7 @@ function Canvas({ editor, viewport, snapshot }: {
   snapshot: Snapshot;
 }) {
   const scene = useRef<HTMLDivElement>(null);
+  const artboard = useRef<HTMLDivElement>(null);
   const [sceneSize, setSceneSize] = useState<{ width: number; height: number } | null>(null);
   const [preset, setPreset] = useState(viewportPresets[0]);
   const [customWidth, setCustomWidth] = useState<number | null>(null);
@@ -194,9 +195,8 @@ function Canvas({ editor, viewport, snapshot }: {
   const width = preset.width ?? (preset.value === 'custom' ? customWidth ?? viewport.width : viewport.width);
   const activeGuides = useMemo(() => guides.filter(guide => guide.position <= (guide.axis === 'x' ? width : viewport.height)),
     [guides, width, viewport.height]);
-  const verticalInsets = showRulers ? 150 : 132;
   const fitScale = sceneSize
-    ? Math.min(1, Math.max(0.1, Math.min((sceneSize.width - 48) / width, (sceneSize.height - verticalInsets) / viewport.height)))
+    ? Math.min(1, Math.max(0.1, Math.min((sceneSize.width - 48) / width, (sceneSize.height - 132) / viewport.height)))
     : 1;
   const scale = zoom ?? fitScale;
 
@@ -258,27 +258,30 @@ function Canvas({ editor, viewport, snapshot }: {
           isDisabled={snapshot.interacting} aria-pressed={showRulers}
           icon={<Icon icon={Ruler} size="sm" />} onClick={() => setRulers(previous => !previous)} />
       </div>
-      <div className="canvas-scroll" ref={scene}>
-        <div className="canvas-stage">
-          <div className="artboard-group" style={{ width: width * scale }}>
-            <div className="artboard-label">
-              <span>{snapshot.title}</span>
-              <span className="viewport-size">{width} × {viewport.height}</span>
-            </div>
-            <div className="artboard-frame" data-rulers={showRulers}>
-              <Card className="artboard" padding={0} elevation="med" variant="transparent"
-                height={viewport.height * scale} width="100%">
-                <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
-                  style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
-                <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} viewportHeight={viewport.height}
-                  guides={showRulers ? activeGuides : undefined} />
-                {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
-              </Card>
-              {showRulers && <RulerGuides width={width} height={viewport.height} scale={scale}
-                guides={guides} onChange={setGuides} />}
+      <div className="canvas-view" data-rulers={showRulers}>
+        <div className="canvas-scroll" ref={scene}>
+          <div className="canvas-stage">
+            <div className="artboard-group" style={{ width: width * scale }}>
+              <div className="artboard-label">
+                <span>{snapshot.title}</span>
+                <span className="viewport-size">{width} × {viewport.height}</span>
+              </div>
+              <div className="artboard-frame" ref={artboard}>
+                <Card className="artboard" padding={0} elevation="med" variant="transparent"
+                  height={viewport.height * scale} width="100%">
+                  <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
+                    style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
+                  <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} viewportHeight={viewport.height}
+                    guides={showRulers ? activeGuides : undefined} />
+                  {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
+                </Card>
+              </div>
             </div>
           </div>
         </div>
+        {showRulers && <RulerGuides scene={scene} artboard={artboard} width={width} height={viewport.height}
+          scale={scale} selection={snapshot.selectedIds.length === 1 ? snapshot.selection?.rect : null}
+          guides={guides} onChange={setGuides} />}
       </div>
       {snapshot.actionError && <p className="canvas-error" role="alert">{snapshot.actionError}</p>}
       <Card className="canvas-dock" padding={1} elevation="high">
