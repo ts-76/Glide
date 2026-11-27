@@ -589,6 +589,42 @@ try {
   await reactFrame.locator('button[data-glide-selected]').filter({ hasText: 'Consumer button' }).waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS: collapsible layers, zoom, and interactive preview navigation with authored URLs');
+
+  const appFile = path.join(project, 'App.tsx');
+  fs.appendFileSync(appFile, `\ndocument.body.append(<section className="auto-layout-fixture" style={{ width: '300px', height: '220px' }}>
+  <p>Alpha layer</p><p>Beta layer</p><p>Gamma layer</p>
+</section>);\n`);
+  const layoutFixture = reactFrame.locator('.auto-layout-fixture');
+  const alpha = layersPanel.getByRole('button', { name: 'Alpha layer', exact: true });
+  const beta = layersPanel.getByRole('button', { name: 'Beta layer', exact: true });
+  const gamma = layersPanel.getByRole('button', { name: 'Gamma layer', exact: true });
+  await alpha.click();
+  await gamma.click({ modifiers: ['Shift'] });
+  await page.getByText('2 layers selected', { exact: true }).waitFor();
+  const beforeWrap = fs.readFileSync(appFile, 'utf8');
+  await page.keyboard.press('Shift+A');
+  await page.getByRole('alert').filter({ hasText: 'Group only adjacent siblings' }).waitFor();
+  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeWrap);
+  await gamma.click({ modifiers: ['Shift'] });
+  await beta.click({ modifiers: ['Shift'] });
+  await page.getByText('2 layers selected', { exact: true }).waitFor();
+  await page.keyboard.press('Shift+A');
+  const wrapper = layoutFixture.locator('div[style*="display: flex"]');
+  await wrapper.locator(':scope > p').nth(1).waitFor();
+  assert.deepEqual(await wrapper.locator(':scope > p').allTextContents(), ['Alpha layer', 'Beta layer']);
+  await wrapper.and(layoutFixture.locator('[data-glide-selected]')).waitFor();
+  await waitForSource(project, code => /<div\s+style=\{\{[^}]*display:\s*['"]flex['"][\s\S]*<p>Alpha layer<\/p><p>Beta layer<\/p>/.test(code));
+
+  const fixtureLayer = layersPanel.getByRole('button', { name: 'auto-layout-fixture', exact: true });
+  await fixtureLayer.click();
+  await reactFrame.locator('.auto-layout-fixture[data-glide-selected]').waitFor();
+  await fixtureLayer.and(page.getByRole('button', { pressed: true })).waitFor();
+  const fixtureHeading = layoutFixture.locator(':scope > p');
+  await fixtureHeading.evaluate(el => { el.tabIndex = -1; el.focus(); });
+  await page.keyboard.press('Shift+A');
+  await layoutFixture.and(reactFrame.locator('section[style*="display: flex"]')).waitFor();
+  assert.deepEqual(errors, []);
+  console.log('PASS: Shift+A wraps adjacent siblings, selects the wrapper, and works inside the preview');
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }

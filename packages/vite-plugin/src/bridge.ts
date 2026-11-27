@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, isAutoLayoutShortcut) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -26,6 +26,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
+  var autoLayoutShortcut = false;
   if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
 
   var hovered = null;
@@ -1405,6 +1406,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }, true);
 
   window.addEventListener('keydown', function(e) {
+    if (autoLayoutShortcut && !interactionMode && isAutoLayoutShortcut(e)) {
+      e.preventDefault();
+      window.parent.postMessage({ type: 'glide:auto-layout-shortcut' }, '*');
+    }
     if (e.key === 'Alt') {
       window.parent.postMessage({ type: 'glide:alt-state', pressed: true }, '*');
     }
@@ -1421,6 +1426,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var editorUrl = (window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer;
     if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
     if (!e.data) return;
+    if (e.data.type === 'glide:enable-auto-layout-shortcut') autoLayoutShortcut = true;
     if (e.data.type === 'glide:query') {
       var answer = null;
       try {

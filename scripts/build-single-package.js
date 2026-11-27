@@ -152,7 +152,7 @@ async function runBuild() {
     jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
     banner: { js: licenseBanner([metaLicense, ...editorLicenses]), css: licenseBanner([metaLicense]) },
-    // The editor uses only the browser-safe window message helper from core.
+    // The editor uses only the browser-safe window helpers from core.
     alias: { ...workspaceAlias, '@srivarsank/core': path.join(projectRoot, 'packages/core/dist/window-messages.js') },
     plugins: [workspaceGuardPlugin],
   });

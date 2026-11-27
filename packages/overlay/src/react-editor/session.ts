@@ -1,4 +1,4 @@
-import { trustedWindowMessage } from '@srivarsank/core';
+import { isAutoLayoutShortcut, trustedWindowMessage } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -30,6 +30,7 @@ interface EditorSnapshot {
   connection: 'connecting' | 'ready' | 'disconnected';
   layers: Layer[];
   selection: Selection | null;
+  selectedIds: string[];
   hovered: string | null;
   previewReady: boolean;
   title: string;
@@ -37,6 +38,16 @@ interface EditorSnapshot {
   sourceReady: boolean;
   saving: boolean;
   error: string | null;
+  layoutError: string | null;
+}
+
+function layerPath(layers: Layer[], id: string): Layer[] | null {
+  for (const layer of layers) {
+    if (layer.instanceId === id) return [layer];
+    const branch = layerPath(layer.children, id);
+    if (branch) return [layer, ...branch];
+  }
+  return null;
 }
 
 export function createEditorSession(config: ReactEditorConfig, location: Location) {
@@ -55,19 +66,18 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let held: MessageEvent[] = [];
   let treeSignature = '';
   let restoreIndex: number | undefined;
+  let wrapperAnchor: string | undefined;
   let pending: {
     id: string;
-    target: Selection;
-    property: StyleProperty;
-    value: string;
+    applied: (selectionRemaps: SelectionRemap[]) => void;
     resolve: () => void;
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   let snapshot: EditorSnapshot = {
-    connection: 'connecting', layers: [], selection: null, hovered: null,
+    connection: 'connecting', layers: [], selection: null, selectedIds: [], hovered: null,
     previewReady: false, title: 'Live preview', interacting: false,
-    sourceReady: false, saving: false, error: null,
+    sourceReady: false, saving: false, error: null, layoutError: null,
   };
 
   function update(change: Partial<EditorSnapshot>) {
@@ -168,16 +178,9 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         const remaps = message.selectionRemaps || [];
         if (remaps.length) remapsWaitingForRender.push(remaps);
         const selection = snapshot.selection;
-        if (selection) {
-          // Keep the controls on the saved revision until the preview reports its next computed styles.
-          update({ selection: {
-            ...selection,
-            source: mapping.remap(selection.source, remaps),
-            styles: selection.instanceId === pending.target.instanceId
-              ? { ...selection.styles, [pending.property]: pending.value } : selection.styles,
-          } });
-          refreshMapping();
-        }
+        if (selection) update({ selection: { ...selection, source: mapping.remap(selection.source, remaps) } });
+        pending.applied(remaps);
+        refreshMapping();
       }
       transport.accept(message);
       finish(message.success ? undefined : message.error || 'Glide could not save the change.');
@@ -201,12 +204,13 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     if (data.type === 'glide:ready') {
       const selected = snapshot.selection;
       // The bridge assigns new identities on a full iframe reload. Restore the same source occurrence.
-      restoreIndex = selected ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
+      restoreIndex = selected && !wrapperAnchor ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
         .findIndex(layer => layer.instanceId === selected.instanceId)) : undefined;
       update({
-        previewReady: true, hovered: null, sourceReady: false,
+        previewReady: true, hovered: null, sourceReady: false, selectedIds: [],
         title: (typeof data.title === 'string' && data.title.trim().slice(0, 120)) || 'Live preview',
       });
+      sendToPreview({ type: 'glide:enable-auto-layout-shortcut' });
       if (snapshot.interacting) sendToPreview({ type: 'glide:set-interaction-mode', enabled: true });
     } else if (data.type === 'glide:dom-tree' && Array.isArray(data.tree)) {
       if (data.rendered) remapsWaitingForRender = [];
@@ -214,6 +218,14 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       if (signature !== treeSignature) {
         treeSignature = signature;
         update({ layers: data.tree });
+      }
+      if (data.rendered && wrapperAnchor) {
+        const anchor = findLayers(data.tree, wrapperAnchor)[0];
+        const wrapper = anchor && layerPath(data.tree, anchor.instanceId)?.at(-2);
+        if (wrapper) {
+          wrapperAnchor = undefined;
+          sendToPreview({ type: 'glide:select-element-by-id', id: wrapper.id, instanceId: wrapper.instanceId });
+        }
       }
       if (restoreIndex !== undefined && snapshot.selection && data.tree.length) {
         const layer = findLayers(data.tree, snapshot.selection.source)[restoreIndex];
@@ -228,21 +240,99 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         return;
       }
       if (typeof data.source !== 'string' || !data.computedStyles) return;
+      if (wrapperAnchor && data.refresh) return;
       restoreIndex = undefined;
       const source = liveSource(data.source);
+      const selectedIds = data.isShift || data.refresh
+        ? [...new Set([...snapshot.selectedIds, data.instanceId])] : [data.instanceId];
       update({ selection: {
         instanceId: data.instanceId, source, styles: data.computedStyles,
         tag: typeof data.computedStyles.tagName === 'string' ? data.computedStyles.tagName : 'Element',
         text: typeof data.textContent === 'string' ? data.textContent : undefined,
         sharedInstances: findLayers(snapshot.layers, source, true).length,
-      }, error: null });
+      }, selectedIds, error: null, ...(data.refresh ? {} : { layoutError: null }) });
       refreshMapping();
-    } else if (data.type === 'glide:clear-selection' || data.type === 'glide:element-deselected') {
-      if (data.type === 'glide:clear-selection' || snapshot.selection?.instanceId === data.instanceId) {
-        restoreIndex = undefined;
-        update({ selection: null, sourceReady: false });
-      }
+    } else if (data.type === 'glide:clear-selection') {
+      restoreIndex = undefined;
+      update({ selection: null, selectedIds: [], sourceReady: false, layoutError: null });
+    } else if (data.type === 'glide:element-deselected') {
+      const selectedIds = snapshot.selectedIds.filter(id => id !== data.instanceId);
+      const wasPrimary = snapshot.selection?.instanceId === data.instanceId;
+      update({ selectedIds, layoutError: null, ...(wasPrimary ? { selection: null, sourceReady: false } : {}) });
+    } else if (data.type === 'glide:auto-layout-shortcut') {
+      void addAutoLayout();
     } else if (data.type === 'glide:element-hover-exit') update({ hovered: null });
+  }
+
+  function mutate(target: Selection, change: object, applied: (remaps: SelectionRemap[]) => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const ref = snapshot.selection?.instanceId === target.instanceId && sourceRef(snapshot.selection.source);
+      const digest = ref && digests.get(ref.file);
+      if (!ref || !digest || !snapshot.sourceReady || snapshot.connection !== 'ready' || pending) {
+        reject(new Error('The selected source is unavailable or another change is saving.'));
+        return;
+      }
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => {
+        finish('Glide did not confirm the save. Reload the editor to check the current source.');
+        socket?.close();
+      }, 12000);
+      pending = { id, applied, resolve, reject, timer };
+      update({ saving: true });
+      transport.send(JSON.stringify({ type: 'edit', transactionId: id, ...ref, expectedDigest: digest, change }));
+    });
+  }
+
+  function writeStyles(target: Selection, styles: Partial<Record<StyleProperty, string>>) {
+    for (const [property, value] of Object.entries(styles)) {
+      const cssProperty = property.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+      if (!CSS.supports(cssProperty, value)) return Promise.reject(new Error('Enter a valid CSS value.'));
+    }
+    return mutate(target, { type: 'style', value: styles, authoringRepresentation: 'inline' }, () => {
+      const selection = snapshot.selection;
+      if (selection?.instanceId === target.instanceId) {
+        update({ selection: { ...selection, styles: { ...selection.styles, ...styles } } });
+      }
+    });
+  }
+
+  async function addAutoLayout() {
+    const { selection, layers, selectedIds } = snapshot;
+    if (!selection || !snapshot.sourceReady || snapshot.saving || snapshot.interacting) return;
+    update({ layoutError: null });
+    try {
+      const paths = selectedIds.map(id => layerPath(layers, id)).filter(path => path !== null);
+      const layer = paths[0]?.at(-1);
+      if (!layer || paths.length !== selectedIds.length) throw new Error('Select an authored layer.');
+      if (selectedIds.length === 1 && layer.children.length && !/^(svg|table|select)$/.test(selection.tag)) {
+        if (!selection.styles.display?.includes('flex')) await writeStyles(selection, { display: 'flex', flexDirection: 'column' });
+        return;
+      }
+      const parent = paths[0]?.at(-2);
+      if (!parent || paths.some(path => path?.at(-2) !== parent)) {
+        throw new Error('Select adjacent layers under the same parent to add auto layout.');
+      }
+      const sources = paths.map(path => liveSource(path[path.length - 1].id));
+      const file = sourceRef(selection.source)?.file;
+      if (sources.some(source => !file || sourceRef(source)?.file !== file)) {
+        throw new Error('Select layers with editable source in the same file.');
+      }
+      if (sources.some(source => findLayers(layers, source, true).length !== 1)) {
+        throw new Error('Repeated layers share source code. Select their container to add auto layout.');
+      }
+      const anchor = selection.source;
+      await mutate(selection, { type: 'auto-layout', sources, direction: 'column' }, remaps => {
+        wrapperAnchor = mapping.remap(anchor, remaps);
+      });
+    } catch (error) {
+      update({ layoutError: (error instanceof Error ? error.message : 'Glide could not add auto layout.').replace(/^[A-Z_]+: /, '') });
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (!isAutoLayoutShortcut(event) || !snapshot.selection || snapshot.interacting) return;
+    event.preventDefault();
+    void addAutoLayout();
   }
 
   return {
@@ -250,9 +340,11 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getSnapshot: () => snapshot,
     setInteractionMode,
+    addAutoLayout,
     attachFrame(element: HTMLIFrameElement | null) { frame = element; },
     start() {
       window.addEventListener('message', receivePreview);
+      window.addEventListener('keydown', onKeyDown);
       socket = new WebSocket(socketUrl);
       socket.onopen = () => send({ type: 'hello', token: config.token });
       socket.onmessage = receiveServer;
@@ -263,6 +355,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       };
       return () => {
         window.removeEventListener('message', receivePreview);
+        window.removeEventListener('keydown', onKeyDown);
         if (socket) {
           socket.onclose = null;
           socket.close();
@@ -270,9 +363,9 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         finish('The editor closed before the save was confirmed.');
       };
     },
-    select(layer: Layer) {
+    select(layer: Layer, isShift = false) {
       if (snapshot.interacting) setInteractionMode(false);
-      sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId, scrollIntoView: true });
+      sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId, isShift, scrollIntoView: true });
     },
     hover(layer?: Layer) {
       if (snapshot.interacting) return;
@@ -280,30 +373,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       else sendToPreview({ type: 'glide:hover-element-exit' });
     },
     write(target: Selection, property: StyleProperty, value: string) {
-      return new Promise<void>((resolve, reject) => {
-        const ref = snapshot.selection?.instanceId === target.instanceId && sourceRef(snapshot.selection.source);
-        const digest = ref && digests.get(ref.file);
-        if (!ref || !digest || !snapshot.sourceReady || snapshot.connection !== 'ready' || pending) {
-          reject(new Error('The selected source is unavailable or another change is saving.'));
-          return;
-        }
-        const cssProperty = property.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
-        if (!CSS.supports(cssProperty, value)) {
-          reject(new Error('Enter a valid CSS value.'));
-          return;
-        }
-        const id = crypto.randomUUID();
-        const timer = setTimeout(() => {
-          finish('Glide did not confirm the save. Reload the editor to check the current source.');
-          socket?.close();
-        }, 12000);
-        pending = { id, target, property, value, resolve, reject, timer };
-        update({ saving: true });
-        transport.send(JSON.stringify({
-          type: 'edit', transactionId: id, ...ref, expectedDigest: digest,
-          change: { type: 'style', value: { [property]: value }, authoringRepresentation: 'inline' },
-        }));
-      });
+      return writeStyles(target, { [property]: value });
     },
   };
 }

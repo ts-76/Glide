@@ -171,7 +171,12 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
         <h2>Properties</h2>
         {snapshot.sourceReady && <span className="save-hint"><kbd>Enter</kbd> to save</span>}
       </div>
-      {!selection || !context ? (
+      {snapshot.selectedIds.length > 1 ? (
+        <div className="inspector-empty">
+          <Icon icon={Frame} size="md" />
+          <p>{snapshot.selectedIds.length} layers selected</p>
+        </div>
+      ) : !selection || !context ? (
         <div className="inspector-empty">
           <Icon icon={MousePointer2} size="md" />
           <p>Select a layer to inspect its layout.</p>

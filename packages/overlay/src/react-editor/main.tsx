@@ -11,7 +11,7 @@ import { Toolbar } from '@astryxdesign/core/Toolbar';
 import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import {
-  Box, ChevronRight, File, Frame, Heading, Image, Link2, List, ListOrdered, Maximize,
+  Box, ChevronRight, File, Frame, Heading, Image, LayoutList, Link2, List, ListOrdered, Maximize,
   Minus, Moon, MousePointer2, PanelLeft, PanelRight, Play, Plus, Search, Sun, Type,
 } from 'lucide-react';
 import '@astryxdesign/core/reset.css';
@@ -80,7 +80,7 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
     }
   }
   useEffect(() => {
-    scroll.current?.querySelector('.layer-select[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
+    scroll.current?.querySelector('.layer-select[data-primary="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [selectedId, query, revealed]);
 
   function toggle(id: string) {
@@ -98,7 +98,7 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
         style={{ '--layer-depth': Math.min(depth, 7) } as CSSProperties}>
         {nodes.map(layer => {
           const open = query || !closed.has(layer.instanceId);
-          const selected = selectedId === layer.instanceId;
+          const selected = snapshot.selectedIds.includes(layer.instanceId);
           const hovered = snapshot.hovered === layer.instanceId;
           const label = layer.text || layer.className?.split(' ')[0] || layer.name;
           return (
@@ -113,8 +113,8 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
                     <Icon icon={ChevronRight} size="xsm" aria-hidden="true" />
                   </button>
                 ) : <span className="layer-spacer" aria-hidden="true" />}
-                <button type="button" className="layer-select" aria-pressed={selected}
-                  onClick={() => editor.select(layer)} title={label}>
+                <button type="button" className="layer-select" aria-pressed={selected} data-primary={selectedId === layer.instanceId}
+                  onClick={event => editor.select(layer, event.shiftKey)} title={label}>
                   <Icon icon={layerIcon(layer.name)} size="sm" className="layer-type" aria-hidden="true" />
                   <span className="layer-label">{label}</span>
                 </button>
@@ -181,6 +181,7 @@ function Canvas({ editor, viewport, snapshot }: {
           </div>
         </div>
       </div>
+      {snapshot.layoutError && <p className="canvas-error" role="alert">{snapshot.layoutError}</p>}
       <Card className="canvas-dock" padding={1} elevation="high">
         <Toolbar label="Canvas tools" size="sm" startContent={
           <div className="canvas-tools">
@@ -190,6 +191,10 @@ function Canvas({ editor, viewport, snapshot }: {
             <IconButton label="Preview" tooltip="Interact with the live page" variant="ghost"
               isDisabled={!snapshot.previewReady} aria-pressed={snapshot.interacting}
               icon={<Icon icon={Play} size="sm" />} onClick={() => editor.setInteractionMode(true)} />
+            <IconButton label="Add auto layout" tooltip="Add auto layout (Shift+A)" variant="ghost"
+              aria-keyshortcuts="Shift+A"
+              isDisabled={!snapshot.sourceReady || snapshot.saving || snapshot.interacting}
+              icon={<Icon icon={LayoutList} size="sm" />} onClick={() => void editor.addAutoLayout()} />
             <span className="tool-divider" aria-hidden="true" />
             <IconButton label="Zoom out" tooltip="Zoom out" variant="ghost" isDisabled={scale <= 0.1}
               icon={<Icon icon={Minus} size="sm" />} onClick={() => setZoom(Math.max(0.1, scale - 0.1))} />
