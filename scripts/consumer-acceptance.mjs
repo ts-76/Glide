@@ -413,7 +413,7 @@ try {
   await expectTag('<span>');
   await titleLayer.and(page.locator('.layer-item.active')).waitFor();
   await nestedTitle.dblclick();
-  await frame.locator('h2 > span[contenteditable="true"]').waitFor();
+  await frame.locator('h2 > span[contenteditable="plaintext-only"]').waitFor();
   await nestedTitle.press('Escape');
   const paragraphSource = await nestedParagraph.getAttribute('data-gl-source');
   const paragraphLayer = page.locator('.layer-item[data-source="' + paragraphSource + '"]');

@@ -29,6 +29,7 @@ export interface Selection {
   styles: Partial<Record<StyleProperty, string>>;
   sizing: PreviewSizing;
   size: Record<SizeAxis, number>;
+  rect: { x: number; y: number; width: number; height: number } | null;
   tag: string;
   text?: string;
   sharedInstances: number;
@@ -63,6 +64,13 @@ export interface LayerMove {
   source: string;
   layers: Layer[];
   revision: Promise<string | undefined>;
+}
+
+export function canEditCanvasSelection(snapshot: EditorSnapshot, target: Selection | null): target is Selection {
+  return !!target && snapshot.previewReady && snapshot.connection === 'ready'
+    && snapshot.sourceReady && !snapshot.saving && !snapshot.interacting
+    && snapshot.selectedIds.length === 1 && snapshot.selection?.sharedInstances === 1
+    && snapshot.selection.instanceId === target.instanceId && snapshot.selection.source === target.source;
 }
 
 function layerPath(layers: Layer[], id: string): Layer[] | null {
@@ -310,7 +318,13 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const signature = JSON.stringify(data.tree);
       if (signature !== treeSignature) {
         treeSignature = signature;
-        update({ layers: data.tree });
+        const selection = snapshot.selection;
+        const sharedInstances = selection ? findLayers(data.tree, selection.source, true).length : 0;
+        update({
+          layers: data.tree,
+          ...(selection && sharedInstances !== selection.sharedInstances ? { selection: { ...selection, sharedInstances } } : {}),
+        });
+        refreshMapping();
       }
       if (replayStaged && data.rendered && data.tree.length) {
         replayStaged = false;
@@ -347,10 +361,12 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       if (file && restoredFiles.has(file)) return;
       const selectedIds = data.isShift || data.refresh
         ? [...new Set([...snapshot.selectedIds, data.instanceId])] : [data.instanceId];
+      const rect = data.rect;
       update({ selection: {
         instanceId: data.instanceId, source, previewSource: data.source, styles: data.computedStyles,
         sizing: data.sizing ?? { mainAxis: null, width: '', height: '', flexGrow: '', flexBasis: '' },
-        size: { width: data.rect?.width ?? 0, height: data.rect?.height ?? 0 },
+        size: { width: rect?.width ?? 0, height: rect?.height ?? 0 },
+        rect: rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) ? rect : null,
         tag: typeof data.computedStyles.tagName === 'string' ? data.computedStyles.tagName : 'Element',
         text: typeof data.textContent === 'string' ? data.textContent : undefined,
         sharedInstances: findLayers(snapshot.layers, source, true).length,
@@ -364,6 +380,11 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const wasPrimary = snapshot.selection?.instanceId === data.instanceId;
       update({ selectedIds, actionError: null, ...(wasPrimary ? { selection: null, sourceReady: false } : {}) });
       refreshMapping();
+    } else if (data.type === 'glide:inline-text-edit') {
+      if (typeof data.source === 'string' && typeof data.value === 'string'
+          && typeof data.instanceId === 'string' && typeof data.previousValue === 'string') {
+        void saveCanvasText(data);
+      }
     } else if (data.type === 'glide:editor-shortcut') {
       if (data.action === 'auto-layout' || data.action === 'undo' || data.action === 'redo') runShortcut(data.action);
     } else if (data.type === 'glide:element-hover-exit') update({ hovered: null });
@@ -397,11 +418,11 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     return submit({ type: 'edit', ...selectedEdit(target), change }, applied);
   }
 
-  async function editProperties(target: Selection, change: StagedEdit['change'], applied: Applied) {
+  async function editProperties(target: Selection, change: StagedEdit['change'], applied: Applied, originalText?: string) {
     if (snapshot.stagedMode) {
       if (target.sharedInstances !== 1) throw new Error('Select a layer with its own source to stage edits.');
       const edit = { ...selectedEdit(target), change };
-      await staged.stage(edit, { source: target.previewSource, instanceId: target.instanceId });
+      await staged.stage(edit, { source: target.previewSource, instanceId: target.instanceId, originalText });
       return;
     }
     await mutate(target, change, applied);
@@ -422,6 +443,44 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         update({ selection: { ...selection, sizing, styles: { ...selection.styles, ...styles } } });
       }
     });
+  }
+
+  function reportActionError(actionError: string | null) {
+    update({ actionError });
+  }
+
+  function setCanvasStylePreview(target: Selection, styles?: Partial<Record<StyleProperty, string>>) {
+    const identity = { sourceId: target.previewSource, instanceId: target.instanceId, channel: 'canvas' };
+    if (!styles) sendToPreview({ type: 'glide:clear-preview', ...identity });
+    else if (canEditCanvasSelection(snapshot, target)) {
+      sendToPreview({ type: 'glide:preview-style', ...identity, styles });
+    }
+  }
+
+  function writeText(target: Selection, value: string, originalText?: string) {
+    return editProperties(target, { type: 'text', value }, () => {
+      const selection = snapshot.selection;
+      if (selection?.instanceId === target.instanceId) update({ selection: { ...selection, text: value } });
+    }, originalText);
+  }
+
+  async function saveCanvasText(edit: { source: string; instanceId: string; value: string; previousValue: string }) {
+    const { selection } = snapshot;
+    try {
+      if (!canEditCanvasSelection(snapshot, selection) || selection.instanceId !== edit.instanceId
+          || selection.source !== liveSource(edit.source)
+          || findLayers(snapshot.layers, selection.source, true).length !== 1) {
+        throw new Error('Select a text layer with its own editable source.');
+      }
+      reportActionError(null);
+      if (!snapshot.stagedMode) {
+        sendToPreview({ type: 'glide:optimistic-text', source: edit.source, instanceId: edit.instanceId, value: edit.value });
+      }
+      await writeText(selection, edit.value, edit.previousValue);
+    } catch (error) {
+      sendToPreview({ type: 'glide:optimistic-text', source: edit.source, instanceId: edit.instanceId, value: edit.previousValue });
+      reportActionError((error instanceof Error ? error.message : 'Glide could not save the text.').replace(/^[A-Z_]+: /, ''));
+    }
   }
 
   async function addAutoLayout() {
@@ -588,6 +647,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     addAutoLayout,
     removeAutoLayout,
     changeHistory,
+    reportActionError,
+    setCanvasStylePreview,
+    writeStyles,
+    writeText,
     prepareLayerMove,
     reorderLayer,
     attachFrame(element: HTMLIFrameElement | null) { frame = element; },

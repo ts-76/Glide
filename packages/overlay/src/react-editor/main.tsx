@@ -22,6 +22,7 @@ import './workbench.css';
 import './viewport-controls.css';
 import { Inspector } from './inspector.js';
 import { layerMoveTargets, useLayerReorder } from './layer-reorder.js';
+import { CanvasEditing } from './canvas-editing.js';
 import { StagedControls } from './staged-controls.js';
 import { createEditorSession, type EditorSession, type Layer } from './session.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
@@ -258,6 +259,7 @@ function Canvas({ editor, viewport, snapshot }: {
               height={viewport.height * scale} width="100%">
               <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
                 style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
+              <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} />
               {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
             </Card>
           </div>

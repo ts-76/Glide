@@ -1,0 +1,48 @@
+.glide-canvas-resize {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  outline: 1px solid var(--color-accent);
+}
+
+.glide-canvas-resize-handle {
+  --handle-offset-x: 0px;
+  --handle-offset-y: 0px;
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform: translate(calc(-50% + var(--handle-offset-x)), calc(-50% + var(--handle-offset-y)));
+  touch-action: none;
+  pointer-events: auto;
+}
+
+.glide-canvas-resize-handle::after {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--color-accent);
+  border-radius: 1px;
+  background: var(--editor-artboard);
+  transform: translate(calc(-50% - var(--handle-offset-x) * .72), calc(-50% - var(--handle-offset-y) * .72));
+  content: '';
+  pointer-events: none;
+}
+
+.glide-canvas-resize-handle:is(:hover, :focus-visible)::after { background: var(--color-accent); }
+.glide-canvas-resize-handle:disabled { pointer-events: none; }
+
+.glide-canvas-resize-handle[data-resize-side^="top"] { --handle-offset-y: -7px; inset-block-start: 0; }
+.glide-canvas-resize-handle[data-resize-side^="bottom"] { --handle-offset-y: 7px; inset-block-start: 100%; }
+.glide-canvas-resize-handle[data-resize-side$="left"] { --handle-offset-x: -7px; inset-inline-start: 0; }
+.glide-canvas-resize-handle[data-resize-side$="right"] { --handle-offset-x: 7px; inset-inline-start: 100%; }
+.glide-canvas-resize-handle:is([data-resize-side="top"], [data-resize-side="bottom"]) { cursor: ns-resize; }
+.glide-canvas-resize-handle:is([data-resize-side="left"], [data-resize-side="right"]) { cursor: ew-resize; }
+.glide-canvas-resize-handle:is([data-resize-side="top-left"], [data-resize-side="bottom-right"]) { cursor: nwse-resize; }
+.glide-canvas-resize-handle:is([data-resize-side="top-right"], [data-resize-side="bottom-left"]) { cursor: nesw-resize; }
