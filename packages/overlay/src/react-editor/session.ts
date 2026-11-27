@@ -1,8 +1,9 @@
-import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing } from '@srivarsank/core';
+import { editorShortcut, trustedWindowMessage, type EditorShortcut, type PreviewSizing, type SourcePreviewResult } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
+import { createStagedChanges, type StagedEdit } from './staged.js';
 import { sizeStyles, type SizeAxis, type SizeMode } from './sizing.js';
 
 export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft'
@@ -24,6 +25,7 @@ export interface Layer {
 export interface Selection {
   instanceId: string;
   source: string;
+  previewSource: string;
   styles: Partial<Record<StyleProperty, string>>;
   sizing: PreviewSizing;
   size: Record<SizeAxis, number>;
@@ -46,6 +48,8 @@ interface EditorSnapshot {
   canUndo: boolean;
   canRedo: boolean;
   saving: boolean;
+  stagedMode: boolean;
+  hasDraft: boolean;
   error: string | null;
   actionError: string | null;
 }
@@ -86,6 +90,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let socket: WebSocket | null = null;
   let remapsWaitingForRender: SelectionRemap[][] = [];
   let held: MessageEvent[] = [];
+  let replayStaged = false;
+  const sourcePreviews = new Map<string, { finish(result?: SourcePreviewResult): void }>();
   let treeSignature = '';
   let restoreIndex: number | undefined;
   let selectAfterRender: { source: string; parent: boolean } | undefined;
@@ -101,7 +107,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     connection: 'connecting', layers: [], selection: null, selectedIds: [], hovered: null,
     previewReady: false, title: 'Live preview', interacting: false,
     sourceReady: false, removableAutoLayout: false, canUndo: false, canRedo: false,
-    saving: false, error: null, actionError: null,
+    saving: false, stagedMode: false, hasDraft: false, error: null, actionError: null,
   };
 
   function update(change: Partial<EditorSnapshot>) {
@@ -113,6 +119,33 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   };
   const sendToPreview = (message: object) => frame?.contentWindow?.postMessage(message, preview.origin);
+
+  function previewBatch(edits: StagedEdit[]): Promise<SourcePreviewResult> {
+    return new Promise((resolve, reject) => {
+      if (snapshot.connection !== 'ready') {
+        reject(new Error('Reconnect to Glide to review changes.'));
+        return;
+      }
+      const requestId = crypto.randomUUID();
+      const timer = setTimeout(() => finish(), 12000);
+      function finish(result?: SourcePreviewResult) {
+        clearTimeout(timer);
+        sourcePreviews.delete(requestId);
+        if (result) resolve(result);
+        else reject(new Error('Glide did not return the source preview. Try reviewing the changes again.'));
+      }
+      sourcePreviews.set(requestId, { finish });
+      send({ type: 'preview-batch', requestId, edits });
+    });
+  }
+
+  const staged = createStagedChanges({
+    postToPreview: sendToPreview,
+    requestPreview: previewBatch,
+    apply: edits => submit({ type: 'batch-edit', edits }, () => {}),
+    onChange: state => update({ stagedMode: state.mode === 'staged', hasDraft: state.count > 0 }),
+  });
+
   function setInteractionMode(enabled: boolean) {
     update({ interacting: enabled, hovered: null });
     sendToPreview({ type: 'glide:set-interaction-mode', enabled });
@@ -228,6 +261,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
           update({ sourceReady: false, error: message.error });
         }
       }
+    } else if (message.type === 'source-preview' && typeof message.requestId === 'string') {
+      sourcePreviews.get(message.requestId)?.finish(message);
     } else if (message.type === 'status' && pending && message.transactionId === pending.id) {
       if (message.success) {
         const files: ChangedFile[] = message.changedFiles || [];
@@ -256,6 +291,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       return;
     }
     if (data.type === 'glide:ready') {
+      replayStaged = true;
       const selected = snapshot.selection;
       // The bridge assigns new identities on a full iframe reload. Restore the same source occurrence.
       restoreIndex = selected && !selectAfterRender ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
@@ -275,6 +311,13 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       if (signature !== treeSignature) {
         treeSignature = signature;
         update({ layers: data.tree });
+      }
+      if (replayStaged && data.rendered && data.tree.length) {
+        replayStaged = false;
+        if (!staged.getSnapshot().applying) staged.replay((source, knownInstance) => {
+          const matches = findLayers(data.tree, source);
+          return matches.length === 1 ? matches[0].instanceId : matches.find(layer => layer.instanceId === knownInstance)?.instanceId;
+        });
       }
       if (data.rendered && selectAfterRender) {
         const anchor = findLayers(data.tree, selectAfterRender.source)[0];
@@ -305,7 +348,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const selectedIds = data.isShift || data.refresh
         ? [...new Set([...snapshot.selectedIds, data.instanceId])] : [data.instanceId];
       update({ selection: {
-        instanceId: data.instanceId, source, styles: data.computedStyles,
+        instanceId: data.instanceId, source, previewSource: data.source, styles: data.computedStyles,
         sizing: data.sizing ?? { mainAxis: null, width: '', height: '', flexGrow: '', flexBasis: '' },
         size: { width: data.rect?.width ?? 0, height: data.rect?.height ?? 0 },
         tag: typeof data.computedStyles.tagName === 'string' ? data.computedStyles.tagName : 'Element',
@@ -343,13 +386,25 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     });
   }
 
-  function mutate(target: Selection, change: object, applied: Applied): Promise<void> {
+  function selectedEdit(target: Selection) {
     const ref = snapshot.selection?.instanceId === target.instanceId && sourceRef(snapshot.selection.source);
     const digest = ref && digests.get(ref.file);
-    if (!ref || !digest || !snapshot.sourceReady) {
-      return Promise.reject(new Error('The selected source is unavailable.'));
+    if (!ref || !digest || !snapshot.sourceReady) throw new Error('The selected source is unavailable.');
+    return { ...ref, expectedDigest: digest };
+  }
+
+  async function mutate(target: Selection, change: object, applied: Applied) {
+    return submit({ type: 'edit', ...selectedEdit(target), change }, applied);
+  }
+
+  async function editProperties(target: Selection, change: StagedEdit['change'], applied: Applied) {
+    if (snapshot.stagedMode) {
+      if (target.sharedInstances !== 1) throw new Error('Select a layer with its own source to stage edits.');
+      const edit = { ...selectedEdit(target), change };
+      await staged.stage(edit, { source: target.previewSource, instanceId: target.instanceId });
+      return;
     }
-    return submit({ type: 'edit', ...ref, expectedDigest: digest, change }, applied);
+    await mutate(target, change, applied);
   }
 
   function writeStyles(target: Selection, styles: Partial<Record<StyleProperty, string>>) {
@@ -357,7 +412,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const cssProperty = property.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
       if (!CSS.supports(cssProperty, value)) return Promise.reject(new Error('Enter a valid CSS value.'));
     }
-    return mutate(target, { type: 'style', value: styles, authoringRepresentation: 'inline' }, () => {
+    return editProperties(target, { type: 'style', value: styles, authoringRepresentation: 'inline' }, () => {
       const selection = snapshot.selection;
       if (selection?.instanceId === target.instanceId) {
         const sizing = { ...selection.sizing };
@@ -371,7 +426,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
 
   async function addAutoLayout() {
     const { selection, layers, selectedIds } = snapshot;
-    if (!selection || !snapshot.sourceReady || snapshot.saving || snapshot.interacting) return;
+    if (!selection || !snapshot.sourceReady || snapshot.saving || snapshot.interacting || snapshot.hasDraft) return;
     update({ actionError: null });
     try {
       const paths = selectedIds.map(id => layerPath(layers, id)).filter(path => path !== null);
@@ -404,7 +459,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
 
   async function removeAutoLayout() {
     const { selection, layers, removableAutoLayout } = snapshot;
-    if (!selection || !removableAutoLayout || !snapshot.sourceReady || snapshot.saving || snapshot.interacting) return;
+    if (!selection || !removableAutoLayout || !snapshot.sourceReady || snapshot.saving || snapshot.interacting || snapshot.hasDraft) return;
     const path = layerPath(layers, selection.instanceId);
     const file = sourceRef(selection.source)?.file;
     const candidates = [...(path?.at(-1)?.children ?? []), path?.at(-2)];
@@ -446,7 +501,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   }
 
   function prepareLayerMove(id: string): LayerMove | null {
-    if (snapshot.connection !== 'ready' || snapshot.saving || snapshot.interacting) return null;
+    if (snapshot.connection !== 'ready' || snapshot.saving || snapshot.interacting || snapshot.hasDraft) return null;
     const layer = layerPath(snapshot.layers, id)?.at(-1);
     if (!layer) return null;
     const source = liveSource(layer.id);
@@ -462,7 +517,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       const expectedDigest = await move.revision;
       const ref = sourceRef(move.source);
       if (!ref || !expectedDigest || expectedDigest !== digests.get(ref.file)
-          || snapshot.layers !== move.layers || restoredFiles.has(ref.file) || snapshot.interacting) {
+          || snapshot.layers !== move.layers || restoredFiles.has(ref.file) || snapshot.interacting || snapshot.hasDraft) {
         throw new Error('The preview or source changed. Try dragging the layer again.');
       }
       const from = layerPath(move.layers, move.id);
@@ -508,7 +563,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   }
 
   function canRunShortcut(action: EditorShortcut) {
-    if (snapshot.connection !== 'ready' || snapshot.interacting || snapshot.saving) return false;
+    if (snapshot.connection !== 'ready' || snapshot.interacting || snapshot.saving || snapshot.hasDraft) return false;
     return action === 'auto-layout' ? snapshot.sourceReady : action === 'undo' ? snapshot.canUndo : snapshot.canRedo;
   }
 
@@ -526,6 +581,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
 
   return {
     previewUrl: preview.href,
+    staged,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getSnapshot: () => snapshot,
     setInteractionMode,
@@ -544,6 +600,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       socket.onclose = () => {
         transport.disconnected();
         sourceReads.forEach(complete => complete());
+        sourcePreviews.forEach(request => request.finish());
         update({ connection: 'disconnected' });
         finish('Glide disconnected before confirming the save. Reload the editor to check the current source.');
       };
@@ -555,6 +612,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
           socket.close();
         }
         sourceReads.forEach(complete => complete());
+        sourcePreviews.forEach(request => request.finish());
         finish('The editor closed before the save was confirmed.');
       };
     },

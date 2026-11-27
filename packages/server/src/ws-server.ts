@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -73,6 +73,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   if (window.__glide_initialized__) return;
   window.__glide_initialized__ = true;
   var elementInstances = (${createElementInstances.toString()})();
+  var previewOverrides = (${createPreviewOverrides.toString()})();
 
   // Inject highlight styles
   var style = document.createElement('style');
@@ -81,7 +82,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     '[${hoverAttr}]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
     '[${selectedAttr}]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
     'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { animation: none !important; transition: none !important; caret-color: transparent; }',
-    'html[data-glide-design-mode] [contenteditable="true"] { caret-color: auto; }'
+    'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }'
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
@@ -484,60 +485,26 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       if (hovered) sendMsgForAny('glide:element-hovered', hovered);
     }
     if (e.data.type === 'glide:optimistic-text') {
-      var target = resolveElementById(e.data.source || e.data.id, e.data.instanceId);
-      if (target) {
-        if (target.tagName.toLowerCase() === 'input' || target.tagName.toLowerCase() === 'textarea') {
-          target.value = e.data.value;
-        } else if (!target.children || target.children.length === 0) {
-          target.textContent = e.data.value;
-        }
+      var textTarget = resolveElementById(e.data.source || e.data.id, e.data.instanceId);
+      if (textTarget && typeof e.data.value === 'string') {
+        if (e.data.channel === 'staged') previewOverrides.previewText(textTarget, e.data.value, e.data.previousValue);
+        else previewOverrides.writeText(textTarget, e.data.value);
       }
     }
-    if (e.data.type === 'glide:preview-style') {
-      var id = e.data.sourceId || e.data.id;
-      var styles = e.data.styles;
-      var target = null;
-      var cstPrefix = '__glide_cst_';
-      if (id && id.startsWith(cstPrefix)) {
-        try { target = document.querySelector(id.slice(cstPrefix.length)); } catch(e2) {}
-      } else if (id) {
-        try { target = document.querySelector('[${sourceAttr}="' + id.replace(/"/g,'\\"') + '"]'); } catch(e2) {}
-      }
-      if (target && styles) {
-        if (!target.__glide_original_styles__) target.__glide_original_styles__ = {};
-        for (var prop in styles) {
-          if (!(prop in target.__glide_original_styles__)) {
-            target.__glide_original_styles__[prop] = target.style[prop] || '';
-          }
-          target.style[prop] = styles[prop];
-        }
-      }
-    }
-    if (e.data.type === 'glide:clear-preview') {
-      var clearId = e.data.sourceId || e.data.id;
-      var targets = [];
-      if (clearId) {
-        var cstP = '__glide_cst_';
-        var tEl = null;
-        if (clearId.startsWith(cstP)) {
-          try { tEl = document.querySelector(clearId.slice(cstP.length)); } catch(e3) {}
-        } else {
-          try { tEl = document.querySelector('[${sourceAttr}="' + clearId.replace(/"/g,'\\"') + '"]'); } catch(e3) {}
-        }
-        if (tEl) targets.push(tEl);
-      } else {
-        document.querySelectorAll('*').forEach(function(el) {
-          if (el.__glide_original_styles__) targets.push(el);
+    if (e.data.type === 'glide:clear-text-preview') previewOverrides.clearText(e.data.keep);
+    if (e.data.type === 'glide:preview-style' || e.data.type === 'glide:clear-preview') {
+      var previewSource = e.data.sourceId || e.data.id;
+      var previewTarget = resolveElementById(previewSource, e.data.instanceId);
+      if (e.data.type === 'glide:preview-style') {
+        if (previewTarget && e.data.styles) previewOverrides.applyStyle(previewTarget, e.data.styles, e.data.channel);
+      } else if (previewTarget) {
+        previewOverrides.clearStyle(previewTarget, e.data.channel, e.data.keep);
+      } else if (!previewSource && !e.data.instanceId) {
+        document.querySelectorAll('[style]').forEach(function(el) {
+          previewOverrides.clearStyle(el, e.data.channel, e.data.keep);
         });
       }
-      targets.forEach(function(t) {
-        if (t.__glide_original_styles__) {
-          for (var p in t.__glide_original_styles__) {
-            t.style[p] = t.__glide_original_styles__[p];
-          }
-          delete t.__glide_original_styles__;
-        }
-      });
+      return;
     }
   });
 
@@ -580,11 +547,12 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   document.addEventListener('dblclick', function(e) {
     if (interactionMode || e.target.isContentEditable) return;
     var leaf = resolveElementAtPoint(e.clientX, e.clientY);
-    if (!leaf || leaf.children.length > 0) return;
+    if (!(leaf instanceof HTMLElement) || leaf.children.length > 0) return;
     var originalText = leaf.textContent || '';
+    if (!originalText.trim()) return;
     var originalContentEditable = leaf.getAttribute('contenteditable');
     // Edit only leaf text without flattening nested authored markup.
-    leaf.contentEditable = 'true';
+    leaf.contentEditable = 'plaintext-only';
     leaf.focus();
     try {
       var range = document.createRange();
@@ -603,7 +571,9 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
         var before = leaf.previousSibling, after = leaf.nextSibling;
         if (text && originalText.charAt(0) === ' ' && before && before.nodeType === 3 && (before.nodeValue || '').slice(-1).trim()) text = ' ' + text;
         if (text && originalText.slice(-1) === ' ' && after && after.nodeType === 3 && (after.nodeValue || '').charAt(0).trim()) text += ' ';
-        window.parent.postMessage({ type: 'glide:inline-text-edit', source: src, value: text }, '*');
+        window.parent.postMessage({ type: 'glide:inline-text-edit', source: src, instanceId: elementInstances.identify(leaf), value: text, previousValue: originalText }, '*');
+      } else if (text !== originalText) {
+        leaf.textContent = originalText;
       }
       leaf.removeEventListener('blur', onBlur);
       leaf.removeEventListener('keydown', onKeyDown);
@@ -1210,6 +1180,16 @@ export class GlideServer {
                 return;
               }
 
+              if (message.type === 'preview-batch') {
+                const { requestId, edits } = message;
+                if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) return;
+                const result = Array.isArray(edits) && edits.length > 0 && edits.length <= MAX_STAGED_OPERATIONS
+                  ? await this.mutations.preview(this.sourceOperations(edits, requestId))
+                  : { success: false, error: `PREVIEW_LIMIT: Review 1–${MAX_STAGED_OPERATIONS} edits at a time.` };
+                ws.send(JSON.stringify({ type: 'source-preview', requestId, ...result }));
+                return;
+              }
+
               if (message.type === 'get-tree') {
                 const requestedFile = message.file;
                 let file: string | null = null;
@@ -1654,15 +1634,7 @@ export class GlideServer {
       edits = [{ ...message, line: match ? Number(match[1]) : 0, column: match ? Number(match[2]) + (local ? 1 : 0) : 0,
         hash: match ? match[3] : undefined, change: { ...message, source: target, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
     }
-    const operations: MutationOperation[] = edits.map((item, index) => ({
-      operationId: item?.operationId || `${transactionId}:${index}`, filePath: item?.file,
-      expectedDigest: item?.expectedDigest, line: item?.line, column: item?.column,
-      hash: item?.hash, breakpoint: item?.breakpoint, pseudoState: item?.pseudoState,
-      authoringRepresentation: item?.authoringRepresentation,
-      change: { ...item?.change, breakpoint: item?.breakpoint ?? item?.change?.breakpoint,
-        pseudoState: item?.pseudoState ?? item?.change?.pseudoState,
-        authoringRepresentation: item?.authoringRepresentation ?? item?.change?.authoringRepresentation },
-    }));
+    const operations = this.sourceOperations(edits, transactionId);
     const result = await this.mutations.execute(transactionId, operations);
     if (result.success && !this.notifiedTransactions.has(transactionId)) {
       this.notifiedTransactions.add(transactionId);
@@ -1676,6 +1648,18 @@ export class GlideServer {
     ws.send(JSON.stringify({ type: 'status', action: message.type, ...result,
       count: result.success ? result.operationResults.length : 0 }));
     if (result.success) ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
+  }
+
+  private sourceOperations(edits: any[], transactionId: string): MutationOperation[] {
+    return edits.map((item, index) => ({
+      operationId: item?.operationId || `${transactionId}:${index}`, filePath: item?.file,
+      expectedDigest: item?.expectedDigest, line: item?.line, column: item?.column,
+      hash: item?.hash, breakpoint: item?.breakpoint, pseudoState: item?.pseudoState,
+      authoringRepresentation: item?.authoringRepresentation,
+      change: { ...item?.change, breakpoint: item?.breakpoint ?? item?.change?.breakpoint,
+        pseudoState: item?.pseudoState ?? item?.change?.pseudoState,
+        authoringRepresentation: item?.authoringRepresentation ?? item?.change?.authoringRepresentation },
+    }));
   }
 
   /** Observe persisted edits. Callbacks must not perform source writes. */

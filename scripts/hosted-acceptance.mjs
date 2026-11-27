@@ -155,7 +155,7 @@ try {
   console.log('PASS: app scripts cannot read the editor page, fetch the token, or open the editor socket');
 
   await page.goto(`http://localhost:${port}/__glide/?editor=react`);
-  await page.getByText('Instant', { exact: true }).waitFor();
+  await page.locator('.connection-label[data-state="ready"]').waitFor();
   assert.equal(new URL(page.url()).origin, `http://127.0.0.1:${port}`);
   const reactPreview = page.locator('iframe[title="App preview"]');
   assert.equal(new URL(await reactPreview.getAttribute('src')).origin, `http://localhost:${port}`);

@@ -2,10 +2,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
-import { loadTailwindTheme, type TailwindTheme } from '@srivarsank/core';
+import { loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type SourcePreviewResult, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
+import { sourcePreview } from './source-preview.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
 
 export function contentDigest(content: string): string {
@@ -48,6 +49,8 @@ export interface MutationResult {
   deletedSourceIds?: string[];
 }
 
+const PREVIEW_SOURCE_BYTES = 512 * 1024;
+
 interface BufferState {
   file: string;
   before: string;
@@ -75,6 +78,27 @@ export class MutationService {
 
   execute(transactionId: string, operations: MutationOperation[]): Promise<MutationResult> {
     const run = this.queue.then(() => this.apply(transactionId, operations));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  preview(operations: MutationOperation[]): Promise<SourcePreviewResult> {
+    const run = this.queue.then((): SourcePreviewResult => {
+      try {
+        if (!operations.length || operations.length > MAX_STAGED_OPERATIONS) {
+          throw new Error(`PREVIEW_LIMIT: Review 1–${MAX_STAGED_OPERATIONS} edits at a time.`);
+        }
+        if (operations.some(op => !['style', 'text'].includes(op.change?.type))) {
+          throw new Error('UNSUPPORTED_OPERATION: Review supports style and text edits.');
+        }
+        const { buffers } = this.prepare(operations, undefined, true);
+        return { success: true, files: sourcePreview([...buffers.values()].map(buffer => ({
+          ...buffer, file: path.relative(this.projectRoot, buffer.file).replace(/\\/g, '/'),
+        }))) };
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -111,6 +135,80 @@ export class MutationService {
     return resolved;
   }
 
+  private prepare(operations: MutationOperation[], restorationContents?: string[], preview = false) {
+    const buffers = new Map<string, BufferState>();
+    let sourceBytes = 0;
+    const ids = new Set<string>();
+    const targets = operations.map(op => {
+      if (!op.operationId || ids.has(op.operationId)) throw new Error('INVALID_OPERATION: Operation IDs must be unique.');
+      ids.add(op.operationId);
+      if (!Number.isInteger(op.line) || op.line < 1 || !Number.isInteger(op.column) || op.column < 1) {
+        throw new Error('INVALID_TARGET: Source coordinates are missing.');
+      }
+      const file = this.resolveFile(op.filePath);
+      let buffer = buffers.get(file);
+      if (!buffer) {
+        const stat = fs.statSync(file);
+        if (preview && (buffers.size >= MAX_STAGED_FILES || sourceBytes + stat.size > PREVIEW_SOURCE_BYTES)) {
+          throw new Error('PREVIEW_LIMIT: Review fewer or smaller source files at a time.');
+        }
+        const before = fs.readFileSync(file, 'utf8');
+        if (preview) sourceBytes += Buffer.byteLength(before);
+        if (preview && sourceBytes > PREVIEW_SOURCE_BYTES) {
+          throw new Error('PREVIEW_LIMIT: Review fewer or smaller source files at a time.');
+        }
+        buffer = { file, before, after: before, mode: stat.mode };
+        buffers.set(file, buffer);
+      }
+      if (contentDigest(buffer.before) !== op.expectedDigest) {
+        throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
+      }
+      return buffer;
+    });
+    const selectionRemaps: MutationResult['selectionRemaps'] = [];
+    const deletedSourceIds: string[] = [];
+    for (const buffer of buffers.values()) {
+      if (restorationContents) {
+        buffer.after = restorationContents[targets.indexOf(buffer)];
+        if (!isTemplateFile(buffer.file)) parse(buffer.after, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+        continue;
+      }
+      const edits = operations.filter((_, index) => targets[index] === buffer);
+      for (const edit of edits) {
+        const change = edit.change;
+        if (!change || typeof change.type !== 'string') throw new Error('INVALID_OPERATION: A change kind is required.');
+        const refs = [change.source, change.parentId, change.siblingId, ...(change.sources || [])].filter(Boolean);
+        for (const ref of refs) {
+          if (typeof ref !== 'string') throw new Error('INVALID_TARGET: Invalid source reference.');
+          if (/^line:[1-9]\d*:col:\d+(?::[a-fA-F0-9]+)?$/.test(ref)) continue;
+          const match = ref.match(/^(.*?):\d+:\d+(?::[a-fA-F0-9]+)?$/);
+          if (!match) throw new Error('INVALID_TARGET: Select an authored source element. A canvas selector is not a source reference.');
+          // Windows paths may differ only in drive-letter/case spelling. Compare
+          // resolved filesystem identities rather than their displayed strings.
+          if (path.relative(this.resolveFile(match[1]), buffer.file) !== '') throw new Error('INVALID_TARGET: Structural references must belong to the same file.');
+        }
+      }
+      const theme = this.options.theme?.() ?? loadTailwindTheme(this.projectRoot);
+      const transformed = isTemplateFile(buffer.file)
+        ? transformTemplateBatch(buffer.file, buffer.before, edits, theme)
+        : transformJSXBatch(buffer.before, edits, { theme });
+      buffer.after = transformed.code;
+      if (preview) continue;
+      const newDigest = contentDigest(buffer.after);
+      const aliases = new Set([buffer.file, ...edits.map(edit => edit.filePath)].map(file => file.replace(/\\/g, '/')));
+      for (const file of aliases) {
+        deletedSourceIds.push(...transformed.removed.map(node => `${file}:${node.line}:${node.column}`));
+        selectionRemaps.push(...transformed.remaps.map(remap => ({
+          oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
+          oldHash: remap.oldHash, newHash: remap.newHash,
+          newDigest,
+          newCoordinates: remap.newCoordinates,
+        })));
+      }
+    }
+    return { buffers, selectionRemaps, deletedSourceIds };
+  }
+
   private apply(transactionId: string, operations: MutationOperation[], restoration?: {
     contents: string[]; confirm: () => void; signature: string;
   }): MutationResult {
@@ -118,7 +216,7 @@ export class MutationService {
       transactionId, success: false, error, changedFiles: [], selectionRemaps: [],
       operationResults: operations.map(op => ({ operationId: op.operationId, ok: false, error })),
     });
-    const buffers = new Map<string, BufferState>();
+    let buffers = new Map<string, BufferState>();
     const written: BufferState[] = [];
     const rename = retryBusy(this.options.rename ?? fs.renameSync);
     try {
@@ -129,65 +227,9 @@ export class MutationService {
         if (previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
         return previous.result;
       }
-      const ids = new Set<string>();
-      const targets = operations.map(op => {
-        if (!op.operationId || ids.has(op.operationId)) throw new Error('INVALID_OPERATION: Operation IDs must be unique.');
-        ids.add(op.operationId);
-        if (!Number.isInteger(op.line) || op.line < 1 || !Number.isInteger(op.column) || op.column < 1) {
-          throw new Error('INVALID_TARGET: Source coordinates are missing.');
-        }
-        const file = this.resolveFile(op.filePath);
-        let buffer = buffers.get(file);
-        if (!buffer) {
-          const before = fs.readFileSync(file, 'utf8');
-          buffer = { file, before, after: before, mode: fs.statSync(file).mode };
-          buffers.set(file, buffer);
-        }
-        if (contentDigest(buffer.before) !== op.expectedDigest) {
-          throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
-        }
-        return buffer;
-      });
-      const selectionRemaps: MutationResult['selectionRemaps'] = [];
-      const deletedSourceIds: string[] = [];
-      for (const buffer of buffers.values()) {
-        if (restoration) {
-          buffer.after = restoration.contents[targets.indexOf(buffer)];
-          if (!isTemplateFile(buffer.file)) parse(buffer.after, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
-          continue;
-        }
-        const edits = operations.filter((_, index) => targets[index] === buffer);
-        for (const edit of edits) {
-          const change = edit.change;
-          if (!change || typeof change.type !== 'string') throw new Error('INVALID_OPERATION: A change kind is required.');
-          const refs = [change.source, change.parentId, change.siblingId, ...(change.sources || [])].filter(Boolean);
-          for (const ref of refs) {
-            if (typeof ref !== 'string') throw new Error('INVALID_TARGET: Invalid source reference.');
-            if (/^line:[1-9]\d*:col:\d+(?::[a-fA-F0-9]+)?$/.test(ref)) continue;
-            const match = ref.match(/^(.*?):\d+:\d+(?::[a-fA-F0-9]+)?$/);
-            if (!match) throw new Error('INVALID_TARGET: Select an authored source element. A canvas selector is not a source reference.');
-            // Windows paths may differ only in drive-letter/case spelling. Compare
-            // resolved filesystem identities rather than their displayed strings.
-            if (path.relative(this.resolveFile(match[1]), buffer.file) !== '') throw new Error('INVALID_TARGET: Structural references must belong to the same file.');
-          }
-        }
-        const theme = this.options.theme?.() ?? loadTailwindTheme(this.projectRoot);
-        const transformed = isTemplateFile(buffer.file)
-          ? transformTemplateBatch(buffer.file, buffer.before, edits, theme)
-          : transformJSXBatch(buffer.before, edits, { theme });
-        buffer.after = transformed.code;
-        const newDigest = contentDigest(buffer.after);
-        const aliases = new Set([buffer.file, ...edits.map(edit => edit.filePath)].map(file => file.replace(/\\/g, '/')));
-        for (const file of aliases) {
-          deletedSourceIds.push(...transformed.removed.map(node => `${file}:${node.line}:${node.column}`));
-          selectionRemaps.push(...transformed.remaps.map(remap => ({
-            oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
-            oldHash: remap.oldHash, newHash: remap.newHash,
-            newDigest,
-            newCoordinates: remap.newCoordinates,
-          })));
-        }
-      }
+      const prepared = this.prepare(operations, restoration?.contents);
+      const { selectionRemaps, deletedSourceIds } = prepared;
+      buffers = prepared.buffers;
       for (const buffer of buffers.values()) {
         if (buffer.after !== buffer.before) {
           buffer.temporary = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);

@@ -22,6 +22,7 @@ import './workbench.css';
 import './viewport-controls.css';
 import { Inspector } from './inspector.js';
 import { layerMoveTargets, useLayerReorder } from './layer-reorder.js';
+import { StagedControls } from './staged-controls.js';
 import { createEditorSession, type EditorSession, type Layer } from './session.js';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 
@@ -75,7 +76,7 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
   const scroll = useRef<HTMLDivElement>(null);
   const targets = useMemo(() => layerMoveTargets(snapshot.layers), [snapshot.layers]);
   const canReorder = !search.trim() && !query && revealed &&
-    snapshot.connection === 'ready' && !snapshot.interacting && !snapshot.saving;
+    snapshot.connection === 'ready' && !snapshot.interacting && !snapshot.saving && !snapshot.hasDraft;
   const reorder = useLayerReorder(editor, scroll, canReorder, targets);
   const selectedId = snapshot.selection?.instanceId;
   const [lastSelected, setLastSelected] = useState(selectedId);
@@ -268,11 +269,11 @@ function Canvas({ editor, viewport, snapshot }: {
           <div className="canvas-tools">
             <IconButton label="Undo" tooltip="Undo last source change" variant="ghost"
               aria-keyshortcuts="Meta+Z Control+Z"
-              isDisabled={!snapshot.canUndo || snapshot.saving || snapshot.interacting || snapshot.connection !== 'ready'}
+              isDisabled={!snapshot.canUndo || snapshot.saving || snapshot.interacting || snapshot.hasDraft || snapshot.connection !== 'ready'}
               icon={<Icon icon={Undo2} size="sm" />} onClick={() => void editor.changeHistory('undo')} />
             <IconButton label="Redo" tooltip="Redo last source change" variant="ghost"
               aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z Control+Y"
-              isDisabled={!snapshot.canRedo || snapshot.saving || snapshot.interacting || snapshot.connection !== 'ready'}
+              isDisabled={!snapshot.canRedo || snapshot.saving || snapshot.interacting || snapshot.hasDraft || snapshot.connection !== 'ready'}
               icon={<Icon icon={Redo2} size="sm" />} onClick={() => void editor.changeHistory('redo')} />
             <span className="tool-divider" aria-hidden="true" />
             <IconButton label="Select" tooltip="Select layers" variant="ghost"
@@ -283,7 +284,7 @@ function Canvas({ editor, viewport, snapshot }: {
               icon={<Icon icon={Play} size="sm" />} onClick={() => editor.setInteractionMode(true)} />
             <IconButton label="Add auto layout" tooltip="Add auto layout (Shift+A)" variant="ghost"
               aria-keyshortcuts="Shift+A"
-              isDisabled={!snapshot.sourceReady || snapshot.saving || snapshot.interacting}
+              isDisabled={!snapshot.sourceReady || snapshot.saving || snapshot.interacting || snapshot.hasDraft}
               icon={<Icon icon={LayoutList} size="sm" />} onClick={() => void editor.addAutoLayout()} />
             <span className="tool-divider" aria-hidden="true" />
             <IconButton label="Zoom out" tooltip="Zoom out" variant="ghost" isDisabled={scale <= 0.1}
@@ -311,7 +312,7 @@ function Editor({ editor, config }: { editor: EditorSession; config: ReactEditor
   const showLayers = compact ? compactPanel === 'layers' : panels.layers;
   const showProperties = compact ? compactPanel === 'properties' : panels.properties;
   const name = snapshot.saving ? 'Saving…'
-    : snapshot.connection === 'ready' ? 'Instant' : snapshot.connection === 'connecting' ? 'Connecting…' : 'Disconnected';
+    : snapshot.connection === 'ready' ? 'Ready' : snapshot.connection === 'connecting' ? 'Connecting…' : 'Disconnected';
 
   function togglePanel(panel: Panel) {
     if (compact) setCompactPanel(previous => previous === panel ? null : panel);
@@ -332,6 +333,7 @@ function Editor({ editor, config }: { editor: EditorSession; config: ReactEditor
                 <span>{snapshot.title}</span>
               </span>
               <span className="connection-label" data-state={snapshot.connection} role="status">{name}</span>
+              <StagedControls controller={editor.staged} disabled={snapshot.connection !== 'ready' || snapshot.saving} />
               {snapshot.connection === 'disconnected'
                 ? <Button size="sm" label="Reload" onClick={() => location.reload()} />
                 : <a className="classic-link" href={location.pathname}>Classic editor</a>}

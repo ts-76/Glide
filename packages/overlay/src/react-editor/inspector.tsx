@@ -199,7 +199,8 @@ function SizeRow({ axis, label, editor, selection, disabled }: FieldContext & { 
 
 export function Inspector({ editor, snapshot }: { editor: EditorSession; snapshot: Snapshot }) {
   const { selection } = snapshot;
-  const disabled = !snapshot.sourceReady || snapshot.connection !== 'ready' || snapshot.saving;
+  const disabled = !snapshot.sourceReady || snapshot.connection !== 'ready' || snapshot.saving
+    || (snapshot.stagedMode && selection?.sharedInstances !== 1);
   const context = selection && { editor, selection, disabled };
   const isFlex = !!selection?.styles.display?.includes('flex');
   const isGrid = !!selection?.styles.display?.includes('grid');
@@ -207,7 +208,7 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
     <>
       <div className="panel-header">
         <h2>Properties</h2>
-        {snapshot.sourceReady && <span className="save-hint"><kbd>Enter</kbd> to save</span>}
+        {snapshot.sourceReady && <span className="save-hint"><kbd>Enter</kbd> to {snapshot.stagedMode ? 'stage' : 'save'}</span>}
       </div>
       {snapshot.selectedIds.length > 1 ? (
         <div className="inspector-empty">
@@ -228,7 +229,7 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
             </div>
             <span className="selection-source" title={selection.source}>{selection.source.split('/').pop()?.replace(/(:\d+:\d+):[a-f0-9]+$/i, '$1')}</span>
             {selection.sharedInstances > 1 && (
-              <p className="panel-message">{selection.sharedInstances} layers share this source. Changes apply to all of them.</p>
+              <p className="panel-message">{selection.sharedInstances} layers share this source. {snapshot.stagedMode ? 'Use Instant to edit them together.' : 'Changes apply to all of them.'}</p>
             )}
             {snapshot.error && <p role="alert" className="field-error">{snapshot.error}</p>}
             {!snapshot.sourceReady && !snapshot.error && (
@@ -240,7 +241,7 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
             <div className="inspector-section-heading">
               <h3>Layout</h3>
               {snapshot.removableAutoLayout && <Button label="Remove auto layout" size="sm" variant="ghost"
-                isDisabled={disabled || snapshot.interacting} onClick={() => void editor.removeAutoLayout()} />}
+                isDisabled={disabled || snapshot.interacting || snapshot.hasDraft} onClick={() => void editor.removeAutoLayout()} />}
             </div>
             <StyleSelect {...context} property="display" label="Display" options={displayOptions} />
             {isFlex && <>

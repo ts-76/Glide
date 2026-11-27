@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { MutationService, contentDigest, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { sourcePreview } from '../../packages/server/src/source-preview.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -123,5 +124,55 @@ describe('Mutation transactions', () => {
     expect(f.read('A.tsx')).toBe(f.source);
     expect(f.read('B.tsx')).toBe('// External edit.\n' + f.source);
     expect(f.history).toHaveLength(0);
+  });
+
+  test('reviews the exact text and styles that one multi-file transaction will save', async () => {
+    const f = fixture();
+    const edits = [
+      { ...f.operation('A.tsx', 'style'), change: { type: 'style', value: { color: 'red' } } },
+      { ...f.operation('A.tsx', 'text-a'), change: { type: 'text', value: 'Review & apply' } },
+      { ...f.operation('B.tsx', 'text-b'), change: { type: 'text', value: 'Second file' } },
+    ];
+    const preview = await f.service.preview(edits);
+    expect(preview.success).toBe(true);
+    expect(f.history).toHaveLength(0);
+    expect(f.read('A.tsx')).toBe(f.source);
+    expect(f.read('B.tsx')).toBe(f.source);
+    expect(fs.readdirSync(f.root).sort()).toEqual(['A.tsx', 'B.tsx']);
+    const saved = await f.service.execute('save-review', edits);
+    expect(saved.success).toBe(true);
+    expect(f.history).toHaveLength(1);
+    expect(preview).toEqual({ success: true, files: ['A.tsx', 'B.tsx'].map(file => ({
+      file, hunks: [{ beforeStart: 1, afterStart: 1, lines: [
+        { kind: 'remove', text: f.source }, { kind: 'add', text: f.read(file) },
+      ] }],
+    })) });
+  });
+
+  test('guards a review and apply against changes to the captured source', async () => {
+    const f = fixture();
+    const edits = [{ ...f.operation('A.tsx', 'text'), change: { type: 'text', value: 'Reviewed' } }];
+    expect((await f.service.preview(edits)).success).toBe(true);
+    const changed = '// Outside the editor.\n' + f.source;
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), changed);
+    expect(await f.service.preview(edits)).toMatchObject({ success: false, error: expect.stringMatching(/^STALE_DIGEST/) });
+    expect(await f.service.execute('save-stale-review', edits)).toMatchObject({ success: false, error: expect.stringMatching(/^STALE_DIGEST/) });
+    expect(f.read('A.tsx')).toBe(changed);
+    expect(f.history).toHaveLength(0);
+  });
+
+  test('keeps source review compact while preserving exact line positions across edits', () => {
+    const before = [
+      'remove', 'keep 1', 'keep 2', 'keep 3', 'omitted unchanged', 'keep 5', 'keep 6', 'replace', 'keep 8',
+    ];
+    const after = [...before.slice(1, -2), 'new line A', 'new line B', before.at(-1)];
+    const report = sourcePreview([{ file: 'A.tsx', before: before.join('\n'), after: after.join('\n') }]);
+    expect(report[0].hunks.map(hunk => [hunk.beforeStart, hunk.afterStart])).toEqual([[1, 1], [6, 5]]);
+    expect(report[0].hunks.flatMap(hunk => hunk.lines.filter(line => line.kind !== 'context'))).toEqual([
+      { kind: 'remove', text: 'remove' }, { kind: 'remove', text: 'replace' },
+      { kind: 'add', text: 'new line A' }, { kind: 'add', text: 'new line B' },
+    ]);
+    expect(JSON.stringify(report)).not.toContain('omitted unchanged');
+    expect(() => sourcePreview([{ file: 'A.tsx', before: 'a', after: 'x\n'.repeat(300) }])).toThrow(/^PREVIEW_LIMIT/);
   });
 });

@@ -383,3 +383,8 @@ body { margin: 0; }
 .workbench[data-compact='true'] .layers-panel { inset-inline-start: 0; }
 .workbench[data-compact='true'] .properties-panel { inset-inline-end: 0; }
 .workbench[data-compact='true'] .classic-link { display: none; }
+
+@media (max-width: 450px) {
+  .workbench-header:has(.staged-count) .document-tab,
+  .workbench-header:has(.staged-count) .wordmark { display: none; }
+}

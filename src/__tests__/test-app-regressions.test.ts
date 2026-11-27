@@ -232,13 +232,14 @@ describe('served scripts', () => {
     const messages: any[] = [], listeners: Record<string, Function[]> = {}, observers: Function[] = [], frames: Function[] = [];
     const on = (type: string, fn: Function) => { (listeners[type] ||= []).push(fn); };
     const attributes = new Map([['data-gl-source', 'src/App.tsx:10:5']]);
-    const el: any = {
+    class HTMLElement {}
+    const el: any = Object.assign(new HTMLElement(), {
       nodeType: 1, tagName: 'DIV', className: 'box', childNodes: [{ nodeType: 3, textContent: text }], children: [], parentNode: null,
       getAttribute: (name: string) => attributes.get(name) ?? null, hasAttribute: (name: string) => attributes.has(name),
       setAttribute: (name: string, value: string) => attributes.set(name, value), removeAttribute: (name: string) => attributes.delete(name),
       closest: (selector: string) => (/contenteditable|data-glide-bridge/.test(selector) ? null : el),
       getBoundingClientRect: () => ({ left: 10, top: 10, right: 110, bottom: 50, width: 100, height: 40 }),
-    };
+    });
     const window: any = {
       __glide_initialized__: false, get top() { return {}; }, parent: { postMessage: (data: any) => messages.push(data) },
       addEventListener: on, removeEventListener: () => {}, getComputedStyle: () => ({}), getSelection: () => null,
@@ -255,7 +256,7 @@ describe('served scripts', () => {
     const requestAnimationFrame = (fn: Function) => frames.push(fn);
     const MutationObserver = class { constructor(fn: Function) { observers.push(fn); } observe() {} disconnect() {} };
     // Runs at once and returns null, so a throttle that clears its timer inside the callback sees it cleared.
-    const context = vm.createContext({ window, document, setTimeout: (fn: any) => { fn(); return null; }, clearTimeout: () => {},
+    const context = vm.createContext({ window, document, HTMLElement, setTimeout: (fn: any) => { fn(); return null; }, clearTimeout: () => {},
       setInterval: () => 1, clearInterval: () => {}, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver, Math, String, console });
     Object.assign(window, { window, document, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver });
     vm.runInContext(code, context);
@@ -332,7 +333,9 @@ describe('served scripts', () => {
       for (const listener of listeners.dblclick || []) listener({ target: el, clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
       el.textContent = typed;
       handlers.blur?.();
-      return messages.find(m => m.type === 'glide:inline-text-edit')?.value;
+      const edit = messages.find(m => m.type === 'glide:inline-text-edit');
+      expect(edit).toMatchObject({ previousValue: text, instanceId: expect.any(String) });
+      return edit.value;
     };
     expect(edit('Hello ', 'Welcome', 'world')).toBe('Welcome ');
     expect(edit('Hello ', 'Welcome', ' world')).toBe('Welcome');

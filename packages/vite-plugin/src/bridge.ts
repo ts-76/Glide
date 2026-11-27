@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -13,6 +13,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   if (window.__glide_initialized__) return;
   window.__glide_initialized__ = true;
   var elementInstances = createElementInstances();
+  var previewOverrides = createPreviewOverrides();
 
   // Inject highlight styles
   var style = document.createElement('style');
@@ -22,7 +23,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     '[__GLIDE_SELECTED_ATTR__]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
     // Editing must preserve authored layout, typography and gradient paint.
     'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { animation: none !important; transition: none !important; caret-color: transparent; }',
-    'html[data-glide-design-mode] [contenteditable="true"] { caret-color: auto; }'
+    'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }'
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
@@ -999,7 +1000,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   document.addEventListener('pointerdown', function(e) {
     if (interactionMode) return;
-    if (e.target.contentEditable === 'true' || e.target.closest('[contenteditable="true"]')) {
+    if (e.target.isContentEditable) {
       return;
     }
     var selectTarget = resolveElementAtPoint(e.clientX, e.clientY);
@@ -1333,10 +1334,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var textVal = getElementTextContent(el);
       // Rich text/container edits need a source-aware operation; contentEditable
       // would flatten their nested markup before a source write can validate it.
-      if (typeof textVal === 'string' && (!el.children || el.children.length === 0)) {
+      if (el instanceof HTMLElement && typeof textVal === 'string' && textVal.trim() && el.children.length === 0) {
         var originalText = el.textContent;
         var originalContentEditable = el.getAttribute('contenteditable');
-        el.contentEditable = "true";
+        el.contentEditable = 'plaintext-only';
         el.focus();
 
         // Select all text content
@@ -1376,6 +1377,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
             window.parent.postMessage({
               type: 'glide:inline-text-edit',
               source: src,
+              instanceId: elementInstances.identify(el),
+              previousValue: originalText || '',
               value: value
             }, '*');
             window.parent.postMessage({
@@ -1383,6 +1386,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
               source: src,
               value: newText
             }, '*');
+          } else if (el.textContent !== originalText) {
+            el.textContent = originalText;
           }
         }
 
@@ -1464,15 +1469,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       });
     }
     if (e.data.type === 'glide:optimistic-text') {
-      var el = e.data.instanceId ? elementInstances.find(e.data.instanceId) : resolveElementById(e.data.source || e.data.id);
-      if (el) {
-        if (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') {
-          el.value = e.data.value;
-        } else if (!el.children || el.children.length === 0) {
-          el.textContent = e.data.value;
-        }
+      var textTarget = e.data.instanceId ? elementInstances.find(e.data.instanceId) : resolveElementById(e.data.source || e.data.id);
+      if (textTarget && typeof e.data.value === 'string') {
+        if (e.data.channel === 'staged') previewOverrides.previewText(textTarget, e.data.value, e.data.previousValue);
+        else previewOverrides.writeText(textTarget, e.data.value);
       }
     }
+    if (e.data.type === 'glide:clear-text-preview') previewOverrides.clearText(e.data.keep);
     if (e.data.type === 'glide:optimistic-style') {
       var el = resolveElementById(e.data.id);
       if (el) {
@@ -1484,51 +1487,19 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         }
       }
     }
-    if (e.data.type === 'glide:preview-style') {
-      var pid = e.data.sourceId || e.data.id;
-      var pstyles = e.data.styles;
-      var pel = null;
-      var pcst = '__glide_cst_';
-      if (pid && pid.indexOf(pcst) === 0) {
-        try { pel = document.querySelector(pid.slice(pcst.length)); } catch(e2) {}
-      } else if (pid) {
-        try { pel = document.querySelector('[__GLIDE_SOURCE_ATTR__="' + pid.replace(/"/g, '\\"') + '"]'); } catch(e2) {}
-      }
-      if (pel && pstyles) {
-        if (!pel.__glide_original_styles__) pel.__glide_original_styles__ = {};
-        for (var pprop in pstyles) {
-          if (!(pprop in pel.__glide_original_styles__)) {
-            pel.__glide_original_styles__[pprop] = pel.style[pprop] || '';
-          }
-          pel.style[pprop] = pstyles[pprop];
-        }
-      }
-    }
-    if (e.data.type === 'glide:clear-preview') {
-      var cid = e.data.sourceId || e.data.id;
-      var ctargets = [];
-      if (cid) {
-        var ccst = '__glide_cst_';
-        var cel = null;
-        if (cid.indexOf(ccst) === 0) {
-          try { cel = document.querySelector(cid.slice(ccst.length)); } catch(e3) {}
-        } else {
-          try { cel = document.querySelector('[__GLIDE_SOURCE_ATTR__="' + cid.replace(/"/g, '\\"') + '"]'); } catch(e3) {}
-        }
-        if (cel) ctargets.push(cel);
-      } else {
-        document.querySelectorAll('*').forEach(function(node) {
-          if (node.__glide_original_styles__) ctargets.push(node);
+    if (e.data.type === 'glide:preview-style' || e.data.type === 'glide:clear-preview') {
+      var previewSource = e.data.sourceId || e.data.id;
+      var previewTarget = e.data.instanceId ? elementInstances.find(e.data.instanceId) : resolveElementById(previewSource);
+      if (e.data.type === 'glide:preview-style') {
+        if (previewTarget && e.data.styles) previewOverrides.applyStyle(previewTarget, e.data.styles, e.data.channel);
+      } else if (previewTarget) {
+        previewOverrides.clearStyle(previewTarget, e.data.channel, e.data.keep);
+      } else if (!previewSource && !e.data.instanceId) {
+        document.querySelectorAll('[style]').forEach(function(el) {
+          previewOverrides.clearStyle(el, e.data.channel, e.data.keep);
         });
       }
-      ctargets.forEach(function(targetEl) {
-        if (targetEl.__glide_original_styles__) {
-          for (var p in targetEl.__glide_original_styles__) {
-            targetEl.style[p] = targetEl.__glide_original_styles__[p];
-          }
-          delete targetEl.__glide_original_styles__;
-        }
-      });
+      return;
     }
     if (e.data.type === 'glide:resize-start') {
       var el = resolveElementById(e.data.source);

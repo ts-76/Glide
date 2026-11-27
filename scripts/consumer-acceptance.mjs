@@ -514,7 +514,7 @@ try {
   console.log('PASS: pointer drag/resize, unmapped panel feedback, and production layout without Glide');
 
   await page.goto(origin + '/?editor=react');
-  await page.getByText('Instant', { exact: true }).waitFor();
+  await page.locator('.connection-label[data-state="ready"]').waitFor();
   const reactFrame = page.frameLocator('iframe[title="App preview"]');
   const reactButton = reactFrame.getByRole('button', { name: 'Consumer button' });
   const reactLayer = page.getByRole('button', { name: 'Consumer button', exact: true });
