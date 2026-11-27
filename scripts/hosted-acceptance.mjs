@@ -76,6 +76,11 @@ try {
   await itemRows.nth(2).click();
   await frame.locator('ol > li[data-glide-selected]').filter({ hasText: 'Third hosted item' }).waitFor();
   assert.equal(await hostedItems.first().getAttribute('data-glide-selected'), null);
+  await hostedItems.nth(1).hover();
+  await itemRows.nth(1).and(page.locator('.layer-item.hovered')).waitFor();
+  await hostedItems.nth(1).click();
+  await itemRows.nth(1).and(page.locator('.layer-item.active')).waitFor();
+  await frame.locator('ol > li[data-glide-selected]').filter({ hasText: 'Second hosted item' }).waitFor();
   console.log('PASS: repeated DOM layers select individual instances in the hosted preview');
 
   // Selection and an edit still work across the two origins.

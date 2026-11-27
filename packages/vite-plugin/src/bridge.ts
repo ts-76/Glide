@@ -29,6 +29,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
 
   var hovered = null;
+  var hoveredFromLayer = false;
   var selected = null;
   // Where the selection sits among the stamped elements: a remount after a save can move every stamp.
   var selectedSlot = null;
@@ -544,7 +545,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   var wasMarqueeing = false;
   var marqueeStartX = 0;
   var marqueeStartY = 0;
-  var componentRoots = new Set();
 
   // ── Snap state ─────────────────────────────────────────────────────────
   // OUR threshold — not Figma's. Figma does not publish its capture radius.
@@ -960,30 +960,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return rects;
   }
 
-  function resolveSelectTarget(el, isCmdClick) {
-    if (isCmdClick) return el;
-    var ancestors = [];
-    var curr = el;
-    while (curr) {
-      if (curr.hasAttribute && curr.hasAttribute('__GLIDE_SOURCE_ATTR__')) {
-        ancestors.push(curr);
-      }
-      curr = curr.parentNode;
-    }
-    var compAncestors = ancestors.filter(function(node) {
-      var src = node.getAttribute('__GLIDE_SOURCE_ATTR__');
-      return componentRoots.has(src);
-    });
-    if (compAncestors.length === 0) return el;
-    for (var i = compAncestors.length - 1; i >= 0; i--) {
-      if (compAncestors[i].hasAttribute('__GLIDE_SELECTED_ATTR__')) {
-        if (i > 0) return compAncestors[i - 1];
-        return el;
-      }
-    }
-    return compAncestors[compAncestors.length - 1];
-  }
-
   function rafDragLoop() {
     if (!isDragging || !dragEl) { rafId = null; return; }
     // Compute snap every frame using FRESH rect from dragStartRect (captured on pointerdown).
@@ -1021,19 +997,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (e.target.contentEditable === 'true' || e.target.closest('[contenteditable="true"]')) {
       return;
     }
-    var target = e.target;
-    if (target.nodeType === 3) target = target.parentNode;
-    // ── CST DETECTION: prefer sourceAttr ancestor, fall back to point-at ──
-    var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
-    if (!el) {
-      // No stamp → resolve via elementFromPoint (CST mode)
-      el = resolveElementAtPoint(e.clientX, e.clientY, false);
-      if (el && (el === document.body || el === document.documentElement)) el = null;
-    }
+    var selectTarget = resolveElementAtPoint(e.clientX, e.clientY);
     var isShift = !!e.shiftKey;
-    var isCmdClick = !!(e.metaKey || e.ctrlKey);
 
-    if (el) {
+    if (selectTarget) {
       // Clear hover when starting a drag
       if (hovered) {
         hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
@@ -1041,8 +1008,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
       }
 
-      // Use resolveSelectTarget only for source-attributed elements
-      var selectTarget = el.hasAttribute('__GLIDE_SOURCE_ATTR__') ? resolveSelectTarget(el, isCmdClick) : el;
       dragCandidate = selectTarget;
       dragEl = null;
       isDragging = false;
@@ -1169,24 +1134,19 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       e.preventDefault();
       e.stopPropagation();
     } else {
-      var target = e.target;
-      if (target.nodeType === 3) target = target.parentNode;
-      // ── CST HOVER DETECTION ───────────────────────────────────────────
-      var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
-      if (!el) {
-        el = resolveElementAtPoint(e.clientX, e.clientY, false);
-        if (el && (el === document.body || el === document.documentElement)) el = null;
-      }
+      var el = resolveElementAtPoint(e.clientX, e.clientY);
       if (el) {
-        if (hovered !== el) {
+        if (hovered !== el || hoveredFromLayer) {
           if (hovered) hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
           hovered = el;
+          hoveredFromLayer = false;
           el.setAttribute('__GLIDE_HOVER_ATTR__', '');
           sendMsgForAny('glide:element-hovered', el);
         }
       } else if (hovered) {
         hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
         hovered = null;
+        hoveredFromLayer = false;
         window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
       }
     }
@@ -1353,10 +1313,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   document.addEventListener('dblclick', function(e) {
     if (interactionMode || e.target.isContentEditable) return;
-    var target = e.target;
-    if (target.nodeType === 3) target = target.parentNode;
-    var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
-    if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, false);
+    var el = resolveElementAtPoint(e.clientX, e.clientY);
     if (el) {
       e.preventDefault();
       e.stopPropagation();
@@ -1583,9 +1540,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         });
       }
     }
-    if (e.data.type === 'glide:update-component-roots') {
-      componentRoots = new Set(e.data.roots || []);
-    }
     if (e.data.type === 'glide:update-user-guides') {
       userGuides = e.data.guides || [];
     }
@@ -1727,11 +1681,15 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
         }
         hovered = el;
+        hoveredFromLayer = true;
         el.setAttribute('__GLIDE_HOVER_ATTR__', '');
         sendMsg('glide:element-hovered', el, false);
       }
     }
     if (e.data.type === 'glide:hover-element-exit') {
+      // Leaving a layer row can be delivered after the canvas has reported a new hover.
+      if (!hoveredFromLayer) return;
+      hoveredFromLayer = false;
       if (hovered) {
         hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
         hovered = null;

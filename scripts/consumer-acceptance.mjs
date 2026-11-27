@@ -321,8 +321,25 @@ try {
   await textInput.press('Tab');
   await waitForSource(project, code => /Canvas note/.test(code));
   await outside.filter({ hasText: 'Canvas note' }).waitFor();
+  const destination = frame.locator('main');
+  let lastPreviewNavigation = Date.now();
+  const recordPreviewNavigation = previewFrame => { if (previewFrame.parentFrame()) lastPreviewNavigation = Date.now(); };
+  page.on('framenavigated', recordPreviewNavigation);
+  let destinationBounds = null;
+  try {
+    const deadline = Date.now() + 5000;
+    while (!destinationBounds && Date.now() < deadline) {
+      await page.waitForTimeout(100);
+      const navigation = lastPreviewNavigation;
+      if (Date.now() - navigation < 350) continue;
+      const bounds = await destination.boundingBox({ timeout: 1000 });
+      if (navigation === lastPreviewNavigation) destinationBounds = bounds;
+    }
+  } finally {
+    page.off('framenavigated', recordPreviewNavigation);
+  }
   const outsideBounds = await outside.boundingBox();
-  const destinationBounds = await frame.locator('main').boundingBox();
+  assert.ok(outsideBounds && destinationBounds, 'Canvas note and drag destination must be visible after the preview reload');
   await page.mouse.move(outsideBounds.x + 5, outsideBounds.y + 5);
   await page.mouse.down();
   await page.mouse.move(destinationBounds.x + 180, destinationBounds.y + 90, { steps: 10 });
@@ -372,12 +389,20 @@ try {
   const nestedParagraph = frame.getByText('Nested paragraph', { exact: true });
   const expectTag = tag => page.waitForFunction(tagName => document.getElementById('selected-tag').textContent === tagName, tag);
   await nestedTitle.click();
-  await expectTag('<section>');
-  await nestedTitle.dblclick();
-  await expectTag('<h2>');
-  await nestedTitle.dblclick();
   await expectTag('<span>');
   const nestedSource = await nestedTitle.getAttribute('data-gl-source');
+  const titleLayer = page.locator('.layer-item[data-source="' + nestedSource + '"]');
+  const sectionSource = await frame.locator('section').getAttribute('data-gl-source');
+  await page.locator('.layer-item[data-source="' + sectionSource + '"]').click();
+  await expectTag('<section>');
+  await nestedTitle.hover();
+  await titleLayer.and(page.locator('.layer-item.hovered')).waitFor();
+  await nestedTitle.click();
+  await expectTag('<span>');
+  await titleLayer.and(page.locator('.layer-item.active')).waitFor();
+  await nestedTitle.dblclick();
+  await frame.locator('h2 > span[contenteditable="true"]').waitFor();
+  await nestedTitle.press('Escape');
   const paragraphSource = await nestedParagraph.getAttribute('data-gl-source');
   const paragraphLayer = page.locator('.layer-item[data-source="' + paragraphSource + '"]');
   await paragraphLayer.click({ modifiers: ['Shift'] });
@@ -397,7 +422,6 @@ try {
 
   const heading = frame.locator('h2');
   const headingSource = await heading.getAttribute('data-gl-source');
-  const titleLayer = page.locator('.layer-item[data-source="' + nestedSource + '"]');
   await page.locator('.layer-item[data-source="' + headingSource + '"] .layer-caret').click();
   assert.equal(await titleLayer.count(), 0);
   await heading.evaluate(el => {
@@ -407,7 +431,7 @@ try {
   const newTop = await nestedTitle.evaluate(el => el.getBoundingClientRect().top);
   await page.waitForFunction(top => Math.abs(selectedRect?.y - top) < 1, newTop);
   assert.equal(await titleLayer.count(), 0, 'A layout refresh leaves a manually collapsed ancestor closed');
-  await nestedTitle.click({ modifiers: ['Meta'] });
+  await nestedTitle.click();
   await titleLayer.and(page.locator('.layer-item.active')).waitFor();
 
   const distant = frame.getByText('Distant descendant', { exact: true });
@@ -421,7 +445,9 @@ try {
   }), 'Selecting a deep layer brings it into view in the preview');
 
   const secondInstance = frame.getByText('Second nested instance', { exact: true });
-  await secondInstance.click({ modifiers: ['Meta'] });
+  await secondInstance.hover();
+  await page.locator('.layer-item.hovered .layer-name-text').filter({ hasText: 'Second nested instance' }).waitFor();
+  await secondInstance.click();
   await expectTag('<h3>');
   const instanceSource = await secondInstance.getAttribute('data-gl-source');
   const instanceRows = page.locator('.layer-item[data-source="' + instanceSource + '"]');
@@ -451,7 +477,7 @@ try {
   await page.locator('#canvas-container').evaluate(canvas => canvas.click());
   await expectTag('');
   await frame.locator('[data-glide-selected]').waitFor({ state: 'detached' });
-  console.log('PASS: nested selection, DOM instances, layer reveal and scrolling, and properties after selection changes');
+  console.log('PASS: hover-to-click selection, DOM instances, layer reveal and scrolling, and properties after selection changes');
 
   await page.reload();
   await frame.locator('main').waitFor();

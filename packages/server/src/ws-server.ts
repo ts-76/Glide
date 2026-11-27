@@ -145,18 +145,6 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     return direct;
   }
 
-  function findTopStampedContainer(leaf) {
-    var top = leaf;
-    var curr = leaf.parentElement;
-    while (curr && curr !== document.body && curr !== document.documentElement) {
-      if (curr.hasAttribute && curr.hasAttribute('${sourceAttr}')) {
-        top = curr;
-      }
-      curr = curr.parentElement;
-    }
-    return top;
-  }
-
   function getElementTextContent(el) {
     if (!el || el.nodeType !== 1) return undefined;
     var tag = el.tagName.toLowerCase();
@@ -232,6 +220,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   }
 
   var hovered = null, selected = null;
+  var hoveredFromLayer = false;
 
   function clearSelectionMarkers() {
     var marked = document.querySelectorAll('[${selectedAttr}]');
@@ -467,11 +456,15 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       if (htarget) {
         if (hovered && hovered !== htarget) hovered.removeAttribute('${hoverAttr}');
         hovered = htarget;
+        hoveredFromLayer = true;
         htarget.setAttribute('${hoverAttr}', '');
         sendMsgForAny('glide:element-hovered', htarget);
       }
     }
     if (e.data.type === 'glide:hover-element-exit') {
+      // Leaving a layer row can be delivered after the canvas has reported a new hover.
+      if (!hoveredFromLayer) return;
+      hoveredFromLayer = false;
       if (hovered) { hovered.removeAttribute('${hoverAttr}'); hovered = null; }
       window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
     }
@@ -547,17 +540,18 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   document.addEventListener('pointermove', function(e) {
     if (interactionMode) return;
     var el = resolveElementAtPoint(e.clientX, e.clientY);
-    if (el && (el === document.body || el === document.documentElement)) el = null;
     if (el) {
-      if (hovered !== el) {
+      if (hovered !== el || hoveredFromLayer) {
         if (hovered) hovered.removeAttribute('${hoverAttr}');
         hovered = el;
+        hoveredFromLayer = false;
         el.setAttribute('${hoverAttr}', '');
         sendMsgForAny('glide:element-hovered', el);
       }
     } else if (hovered) {
       hovered.removeAttribute('${hoverAttr}');
       hovered = null;
+      hoveredFromLayer = false;
       window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
     }
   }, true);
@@ -565,19 +559,9 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   document.addEventListener('pointerdown', function(e) {
     if (interactionMode) return;
     if (e.target.isContentEditable || (e.target.closest && e.target.closest('[contenteditable="true"]'))) return;
-    var leaf = resolveElementAtPoint(e.clientX, e.clientY);
-    if (leaf && (leaf === document.body || leaf === document.documentElement)) leaf = null;
-    if (!leaf) return;
-
-    var isDeep = !!(e.metaKey || e.ctrlKey);
-    var isShift = !!e.shiftKey;
-    var targetEl = (isDeep || !leaf.hasAttribute('${sourceAttr}')) ? leaf : findTopStampedContainer(leaf);
-
-    if (!isDeep && !isShift && selected && selected.contains(leaf)) {
-      // Preserve the current depth until the double-click drills into its child.
-      targetEl = selected;
-    }
-    selectElement(targetEl, isShift);
+    var target = resolveElementAtPoint(e.clientX, e.clientY);
+    if (!target) return;
+    selectElement(target, !!e.shiftKey);
     e.preventDefault();
     e.stopPropagation();
   }, true);
@@ -585,25 +569,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   document.addEventListener('dblclick', function(e) {
     if (interactionMode || e.target.isContentEditable) return;
     var leaf = resolveElementAtPoint(e.clientX, e.clientY);
-    if (!leaf || leaf === document.body || leaf === document.documentElement) return;
-
-    // Rule 1: Double-click drill down if an ancestor container is already selected
-    if (selected && selected !== leaf && selected.contains(leaf)) {
-      var stampedUnder = leaf;
-      var curr = leaf;
-      while (curr && curr !== selected) {
-        if (curr.hasAttribute && curr.hasAttribute('${sourceAttr}')) {
-          stampedUnder = curr;
-        }
-        curr = curr.parentElement;
-      }
-      selectElement(stampedUnder, false);
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-
-    if (leaf.children && leaf.children.length > 0) return;
+    if (!leaf || leaf.children.length > 0) return;
     var originalText = leaf.textContent || '';
     var originalContentEditable = leaf.getAttribute('contenteditable');
     // Edit only leaf text without flattening nested authored markup.

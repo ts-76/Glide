@@ -2270,7 +2270,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
           let selectedRect = null;
           let selectedComputedStyles = null;
-          const componentRootSources = new Set();
           let currentGeneration = 0;
           const expandedNodeIds = new Set();
 
@@ -5399,8 +5398,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const list = document.getElementById('layers-list');
             list.innerHTML = '';
 
-            componentRootSources.clear();
-
             const filterInput = document.getElementById('layer-search-input');
             const filterVal = (filterInput ? filterInput.value : '').trim().toLowerCase();
 
@@ -5449,7 +5446,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const isComponent = node.name.length > 0 && node.name[0].toUpperCase() === node.name[0] && node.name[0] !== node.name[0].toLowerCase();
               if (isComponent) {
                 item.classList.add('component-root');
-                componentRootSources.add(nodeSource);
               }
 
               // Group container highlight
@@ -5792,14 +5788,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               list.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:12px;">No elements found</div>';
             }
 
-            // Sync component roots list to iframe
-            const iframe = document.getElementById('app-iframe');
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
-                type: 'glide:update-component-roots',
-                roots: Array.from(componentRootSources)
-              }, '*');
-            }
             if (window.lucide) {
               window.lucide.createIcons();
             }
@@ -5871,10 +5859,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (iframe.contentWindow) {
                 // Request fresh DOM tree — fixes layer panel after page refresh
                 iframe.contentWindow.postMessage({ type: 'glide:request-dom-tree' }, '*');
-                iframe.contentWindow.postMessage({
-                  type: 'glide:update-component-roots',
-                  roots: Array.from(componentRootSources)
-                }, '*');
                 iframe.contentWindow.postMessage({ type: 'glide:set-snap-object', enabled: snapObjectEnabled }, '*');
                 iframe.contentWindow.postMessage({ type: 'glide:set-snap-pixel', enabled: snapPixelEnabled }, '*');
               }
