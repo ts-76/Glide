@@ -45,7 +45,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   style.id = '__glide_styles__';
   style.textContent = [
     'html[data-glide-workbench-overlay]:not([data-glide-workbench-dragging]) [__GLIDE_HOVER_ATTR__]:not([__GLIDE_SELECTED_ATTR__]){outline:1px solid #5187eb!important;outline-offset:0!important;}',
-    'html[data-glide-workbench-overlay="multiple"] [__GLIDE_SELECTED_ATTR__]{outline:1px solid #3478ed!important;outline-offset:0!important;}',
+    'html[data-glide-workbench-overlay="multiple"] [__GLIDE_SELECTED_ATTR__], html[data-glide-scrolling] [__GLIDE_SELECTED_ATTR__]{outline:1px solid #3478ed!important;outline-offset:0!important;}',
     // Editing must preserve authored layout, typography and gradient paint.
     'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { animation: none !important; transition: none !important; caret-color: transparent; }',
     'html[data-glide-design-mode] [contenteditable]:not([contenteditable="false"]) { caret-color: auto; }',
@@ -836,14 +836,25 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
-  // Sync selection/hover outline on iframe scroll events
+  // The page scrolls on the compositor, ahead of any message to the editor, so chrome drawn by the
+  // editor trails the content. While the page scrolls it outlines the selection itself and the editor
+  // hides its chrome; the chrome returns at the settled position.
+  var scrollIdle = null;
   window.addEventListener('scroll', function() {
-    if (selected) {
-      sendMsg('glide:element-selected', selected, false, true);
+    if (interactionMode) return;
+    if (scrollIdle === null) {
+      document.documentElement.setAttribute('data-glide-scrolling', '');
+      window.parent.postMessage({ type: 'glide:preview-scrolling', active: true }, '*');
+    } else {
+      clearTimeout(scrollIdle);
     }
-    if (hovered) {
-      sendMsg('glide:element-hovered', hovered);
-    }
+    scrollIdle = setTimeout(function() {
+      scrollIdle = null;
+      document.documentElement.removeAttribute('data-glide-scrolling');
+      if (selected) sendMsg('glide:element-selected', selected, false, true);
+      window.parent.postMessage({ type: 'glide:preview-scrolling', active: false }, '*');
+    }, 120);
+    if (hovered) sendMsg('glide:element-hovered', hovered);
   }, true);
 
   // Sync selection/hover outline on window resize events
@@ -859,7 +870,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // Real-time selection outline alignment loop
   var lastSentRect = null;
   function updateSelectionLoop() {
-    if (selected && selected.isConnected !== false && !interactionMode) {
+    if (selected && selected.isConnected !== false && !interactionMode && scrollIdle === null) {
       var r = selected.getBoundingClientRect();
       if (!lastSentRect ||
           lastSentRect.left !== r.left ||
@@ -895,7 +906,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var observer = new MutationObserver(function(records) {
       var relevant = false;
       records.forEach(function(record) {
-        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode')) return;
+        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-scrolling')) return;
         var target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (target && ((target.id || '').indexOf('__glide_') === 0 || (target.closest && target.closest('[data-glide-bridge]')))) return;
         relevant = true;

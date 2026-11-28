@@ -381,7 +381,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     {landing?.insertion && <div className="canvas-drop-line" data-axis={landing.insertion.axis} style={layerBox(landing.insertion.line)} aria-hidden="true" />}
     {!landing?.insertion && alignment.x !== undefined && <div className="glide-canvas-snap-guide" data-axis="x" style={{ left: alignment.x * scale }} />}
     {!landing?.insertion && alignment.y !== undefined && <div className="glide-canvas-snap-guide" data-axis="y" style={{ top: alignment.y * scale }} />}
-    <div className="glide-canvas-resize" onContextMenu={event => {
+    <div className="glide-canvas-resize" data-scrolling={snapshot.previewScrolling} onContextMenu={event => {
       event.preventDefault();
       const screen = { x: event.clientX, y: event.clientY };
       // Handles and the move border reach past the layer, over its neighbours.

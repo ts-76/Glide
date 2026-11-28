@@ -5,6 +5,8 @@
   outline: 1px solid var(--canvas-selection);
   outline-offset: -1px;
 }
+/* The page outlines the selection while it scrolls; this chrome would trail the content. */
+.glide-canvas-resize[data-scrolling='true'] { visibility: hidden; }
 
 .glide-canvas-resize-handle {
   --handle-offset-x: 0px;

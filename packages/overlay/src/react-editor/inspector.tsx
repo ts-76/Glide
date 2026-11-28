@@ -290,7 +290,7 @@ type InspectorProps = { editor: EditorSession; snapshot: Snapshot; hasHeader?: b
 
 // Hover and preview scrolling change the snapshot many times a second, but the
 // inspector never reads them. Skip those renders of the whole property form.
-const ignoredSnapshotKeys = new Set<keyof Snapshot>(['hovered', 'previewScroll']);
+const ignoredSnapshotKeys = new Set<keyof Snapshot>(['hovered', 'previewScroll', 'previewScrolling']);
 function sameInspectorProps(previous: InspectorProps, next: InspectorProps) {
   if (previous.editor !== next.editor || previous.hasHeader !== next.hasHeader) return false;
   return (Object.keys(next.snapshot) as (keyof Snapshot)[])

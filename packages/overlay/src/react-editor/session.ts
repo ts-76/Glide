@@ -66,7 +66,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
   } | null = null;
   let snapshot: EditorSnapshot = {
     insertTool: null, contextMenu: null, connection: 'connecting', layers: [], selection: null, selectedIds: [], selectedStyles: {}, hovered: null,
-    previewReady: false, previewPath: '/', previewScroll: { x: 0, y: 0 }, title: 'Live preview', interacting: false,
+    previewReady: false, previewPath: '/', previewScroll: { x: 0, y: 0 }, previewScrolling: false, title: 'Live preview', interacting: false,
     sourceReady: false, removableAutoLayout: false, canUndo: false, canRedo: false,
     saving: false, stagedMode: false, hasDraft: false, error: null, actionError: null,
   };
@@ -322,7 +322,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       restoreIndex = selected && !selectAfterRender ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
         .findIndex(layer => layer.instanceId === selected.instanceId)) : undefined;
       update({
-        previewReady: true, hovered: null, sourceReady: false, selectedIds: [], contextMenu: null,
+        previewReady: true, hovered: null, sourceReady: false, selectedIds: [], contextMenu: null, previewScrolling: false,
         title: (typeof data.title === 'string' && data.title.trim().slice(0, 120)) || 'Live preview',
       });
       sendToPreview({ type: 'glide:enable-editor-shortcuts' });
@@ -465,6 +465,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         openContextMenu({ x: rect.left + data.clientX * scale, y: rect.top + data.clientY * scale }, selected ?? candidates[0]);
       }
     } else if (data.type === 'glide:element-hover-exit') update({ hovered: null });
+    else if (data.type === 'glide:preview-scrolling' && snapshot.previewScrolling !== !!data.active) {
+      update({ previewScrolling: !!data.active });
+    }
   }
 
   function submit(message: object, applied: Applied, history = false): Promise<void> {

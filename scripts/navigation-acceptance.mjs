@@ -182,6 +182,25 @@ document.body.append(<main style="min-height:2400px">
   const visible = await scene.boundingBox();
   assert.ok(Math.abs(selectionBounds.x + selectionBounds.width / 2 - (visible.x + visible.width / 2)) < 4);
 
+  // The page scrolls ahead of the editor. While it scrolls, the page outlines the selection and the
+  // editor hides its chrome, which would trail the content; the chrome returns where the element settles.
+  const chrome = page.locator('.glide-canvas-resize');
+  const scrolling = body.evaluate(body => new Promise(resolve => {
+    const view = body.ownerDocument.defaultView;
+    let steps = 0;
+    const step = () => { view.scrollBy(0, 12); if (++steps < 20) view.requestAnimationFrame(step); else resolve(); };
+    view.requestAnimationFrame(step);
+  }));
+  await page.waitForFunction(() => document.querySelector('.glide-canvas-resize')?.dataset.scrolling === 'true');
+  assert.equal(await heading.evaluate(element => getComputedStyle(element).outlineStyle), 'solid');
+  await scrolling;
+  await page.waitForFunction(() => document.querySelector('.glide-canvas-resize')?.dataset.scrolling === 'false');
+  const settled = await chrome.boundingBox();
+  const element = await heading.boundingBox();
+  assert.ok(Math.abs(settled.x - element.x) < 1 && Math.abs(settled.y - element.y) < 1,
+    `selection chrome ${JSON.stringify(settled)} must match the element ${JSON.stringify(element)}`);
+  assert.equal(await heading.evaluate(element => getComputedStyle(element).outlineStyle), 'none');
+
   const search = page.getByRole('searchbox', { name: 'Filter layers' });
   await search.fill('fixture');
   const beforeTyping = await zoom.textContent();
