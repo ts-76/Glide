@@ -4,19 +4,21 @@ export interface ReactEditorConfig {
   token: string;
   hosted: boolean;
   previewUrl: string;
+  annotationsUrl?: string;
   viewport: { width: number; height: number };
 }
 
 export function getReactEditorHTML(
   config: GlideConfig,
   token: string,
-  options: { hosted: boolean; previewOrigin?: string }
+  options: { hosted: boolean; previewOrigin?: string; annotationsUrl?: string }
 ) {
   const data: ReactEditorConfig = {
     token,
     hosted: options.hosted,
     previewUrl: options.hosted ? '/' : (options.previewOrigin || '') + '/__glide_proxy__/',
     viewport: config.defaultViewport,
+    annotationsUrl: options.annotationsUrl,
   };
   const bootstrap = JSON.stringify(data).replaceAll('<', '\\u003c');
   return `<!doctype html>

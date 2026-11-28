@@ -1,15 +1,19 @@
+import { getRequestListener } from '@hono/node-server';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer, Server, request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'http';
 import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
+import { homedir } from 'node:os';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, getAnnotationPoint, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { createAnnotationRoutes } from './annotation-routes.js';
+import { AnnotationStore } from './annotation-store.js';
 import { HistoryStore } from './history-manager.js';
 import { MutationService, contentDigest, type MutationOperation } from './mutation-service.js';
 import { ProjectPaths } from './project-paths.js';
@@ -366,6 +370,18 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   }
 
   // \`rendered\`: the page was just rendered from source (loaded, or elements or stamps changed), so its stamps are current.
+  var lastAnnotationViewport = '';
+  function sendAnnotationViewport(force) {
+    if (!window.location) return;
+    var position = [window.location.pathname, window.scrollX, window.scrollY];
+    var signature = JSON.stringify(position);
+    if (!force && signature === lastAnnotationViewport) return;
+    lastAnnotationViewport = signature;
+    window.parent.postMessage({ type: 'glide:annotation-viewport', path: position[0], x: position[1], y: position[2] }, '*');
+  }
+  window.addEventListener('scroll', function() { sendAnnotationViewport(false); }, { passive: true });
+  window.addEventListener('popstate', function() { sendAnnotationViewport(true); });
+
   function sendDOMTree(rendered) {
     var body = document.body;
     if (!body) return;
@@ -376,6 +392,7 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
       if (node) tree.push(node);
     }
     window.parent.postMessage({ type: 'glide:dom-tree', tree: tree, rendered: !!rendered }, '*');
+    sendAnnotationViewport(false);
     // Also send scene nodes (with rects) for the spatial hit-test SceneGraph
     var sceneNodes = [];
     for (var j = 0; j < body.children.length; j++) {
@@ -470,6 +487,18 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     if (e.data.type === 'glide:refresh-inspector-selection') {
       var refreshed = elementInstances.find(e.data.instanceId);
       if (refreshed?.hasAttribute('${selectedAttr}')) sendMsgForAny('glide:element-selected', refreshed, false, true);
+      return;
+    }
+    if (e.data.type === 'glide:annotation-scroll') {
+      if (Number.isFinite(e.data.x) && Number.isFinite(e.data.y)) {
+        window.scrollTo(e.data.x - window.innerWidth / 2, e.data.y - window.innerHeight / 2);
+      }
+      return;
+    }
+    if (e.data.type === 'glide:annotation-point') {
+      var target = e.data.instanceId && elementInstances.find(e.data.instanceId);
+      var point = (${getAnnotationPoint.toString()})(window, '${sourceAttr}', e.data.point, target);
+      window.parent.postMessage({ type: 'glide:annotation-point-result', requestId: e.data.requestId, point }, e.origin);
       return;
     }
     if (e.data.type === 'glide:inspector-rules') {
@@ -972,6 +1001,7 @@ export class GlideServer {
   private editCallbacks: EditCallback[] = [];
   private projectPaths: ProjectPaths;
   private mutations: MutationService;
+  private annotationRoutes: ReturnType<typeof createAnnotationRoutes> | null = null;
   private history = new HistoryStore();
   private notifiedTransactions = new Set<string>();
   private fileGenerations = new Map<string, number>();
@@ -1005,6 +1035,10 @@ export class GlideServer {
       if (!diffs.length) return;
       this.history.push({ description: 'Apply source changes', diffs, ...typingStep(operations) });
       for (const diff of diffs) this.recordSelfWrite(diff.file);
+      if (operations.some(operation => operation.change.type === 'replace-source')) {
+        this.broadcast({ type: 'annotation-source-changed', files: diffs.map(diff => diff.file) });
+        this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
+      }
     } });
     this.port = port;
     this.targetPort = targetPort;
@@ -1047,6 +1081,22 @@ export class GlideServer {
       try {
         this.history.setLimit(this.config.historyLimit);
         const bridgeScript = this.hosted ? '' : buildGlideBridgeInlineScript(this.config);
+        const mcpToken = process.env.GLIDE_MCP_TOKEN || randomBytes(32).toString('hex');
+        const storageBase = process.env.GLIDE_ANNOTATION_STATE_DIR
+          || path.join(process.env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state'), 'glide', 'annotations');
+        const stateDirectory = path.join(storageBase, contentDigest(this.projectPaths.root).slice(0, 24));
+        try {
+          fs.mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
+          this.annotationRoutes = createAnnotationRoutes({
+            store: new AnnotationStore(this.projectPaths.root, this.mutations, stateDirectory),
+            editorToken: this.sessionToken,
+            mcpToken,
+            subscriptionsPath: path.join(stateDirectory, '.glide-annotation-subscriptions.json.' + contentDigest(mcpToken).slice(0, 16)),
+          });
+        } catch {
+          console.warn('[Glide] Annotation storage could not be opened.');
+        }
+        const annotationListener = this.annotationRoutes && getRequestListener(this.annotationRoutes.fetch);
 
         this.requestHandler = (req, res, next) => {
           const url = req.url || '/';
@@ -1065,6 +1115,13 @@ export class GlideServer {
             return;
           }
           const editorHost = !this.isolated() || loopbackLiteral(req.headers.host);
+          if (pathname === '/__glide/api/annotations' || pathname === '/__glide/mcp') {
+            if (!editorHost || !annotationListener) {
+              res.writeHead(404);
+              res.end('Not found.');
+            } else void annotationListener(req, res);
+            return;
+          }
           if (pathname.startsWith('/__glide_assets__/') && (this.hosted || editorHost)) {
             try {
               const asset = getEditorAsset(pathname);
@@ -1103,7 +1160,8 @@ export class GlideServer {
               'Cross-Origin-Resource-Policy': 'same-origin' });
             const previewOrigin = !this.hosted && this.isolated() ? `http://localhost:${port}` : undefined;
             const render = requestUrl.searchParams.get('editor') === 'react' ? getReactEditorHTML : getEditorHTML;
-            res.end(render(this.config, this.sessionToken, { hosted: !!this.hosted, previewOrigin }));
+            res.end(render(this.config, this.sessionToken, { hosted: !!this.hosted, previewOrigin,
+              annotationsUrl: annotationListener ? '/__glide/api/annotations' : undefined }));
             return;
           }
           // Keep every upstream response, including fallback asset paths, off the editor origin.
@@ -1651,6 +1709,8 @@ export class GlideServer {
   }
 
   public async stop(): Promise<void> {
+    this.annotationRoutes?.close();
+    this.annotationRoutes = null;
     // An attached dev server belongs to its owner; only stop listening for Glide's socket on it.
     if (this.hosted?.onUpgrade) this.hosted.httpServer.off('upgrade', this.hosted.onUpgrade);
     if (this.stopRegistry) {

@@ -24,10 +24,10 @@ export class AnnotationStore {
   private readonly stateFile: string;
   private readonly applying = new Set<string>();
 
-  constructor(root: string, private readonly mutations: MutationService) {
+  constructor(root: string, private readonly mutations: MutationService, stateDirectory?: string) {
     this.paths = new ProjectPaths(root);
     this.projectId = contentDigest(this.paths.root).slice(0, 24);
-    this.stateFile = path.join(this.paths.root, '.glide-annotations.json');
+    this.stateFile = path.join(stateDirectory ?? this.paths.root, '.glide-annotations.json');
   }
 
   private load(): WorkspaceAnnotations {
@@ -175,8 +175,9 @@ export class AnnotationStore {
 
   pendingBatches() {
     const state = this.load();
-    return state.batches.filter(batch => state.annotations.some(note => note.batchId === batch.id
-      && (note.status === 'queued' || note.status === 'running'))).map(batch => this.describe(state, batch));
+    const open = new Set(state.annotations.filter(note => note.status === 'queued' || note.status === 'running')
+      .map(note => note.batchId));
+    return state.batches.filter(batch => open.has(batch.id)).map(batch => this.describe(state, batch));
   }
 
   begin(id: string) {

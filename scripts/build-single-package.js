@@ -19,6 +19,8 @@ if (fs.existsSync(distDir)) {
 fs.mkdirSync(distDir, { recursive: true });
 
 const externals = [
+  '@hono/node-server',
+  '@modelcontextprotocol/server',
   '@babel/generator',
   '@babel/parser',
   '@babel/traverse',
@@ -26,7 +28,9 @@ const externals = [
 
   '@vue/compiler-sfc',
   'chokidar',
+  'hono',
   'html-dom-parser',
+  'ipaddr.js',
   'magic-string',
   'picocolors',
   'recast',
@@ -34,6 +38,7 @@ const externals = [
   'ws',
   'postcss',
   'vite',
+  'zod',
   'fs',
   'path',
   'http',
