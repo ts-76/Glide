@@ -178,6 +178,18 @@ try {
   await insert.waitFor({ state: 'detached' });
   assert.equal(await frame.locator('article > div').evaluate(element => element.style.position), '');
   await undoOnce();
+  // The selected layer's handles reach over its small neighbour: a right-click there targets the neighbour.
+  await a.click();
+  await sourceReady(a);
+  const neighbour = await b.boundingBox();
+  assert.ok(neighbour);
+  const target = { x: neighbour.x + neighbour.width / 2, y: neighbour.y + neighbour.height / 2 };
+  assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.className, target), 'glide-canvas-resize-handle');
+  await page.mouse.click(target.x, target.y, { button: 'right' });
+  await sourceReady(b);
+  await menu.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await waitForSource(code => code.includes('<section><span>A</span></section>'), 'Delete from the neighbour menu');
+  await undoOnce();
   assert.deepEqual(pageErrors, []);
   console.log('PASS: structural actions, selection recovery, insert tool, and one-step source Undo');
 } finally {

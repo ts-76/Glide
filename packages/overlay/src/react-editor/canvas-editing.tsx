@@ -382,7 +382,13 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     {!landing?.insertion && alignment.y !== undefined && <div className="glide-canvas-snap-guide" data-axis="y" style={{ top: alignment.y * scale }} />}
     <div className="glide-canvas-resize" onContextMenu={event => {
       event.preventDefault();
-      editor.openContextMenu({ x: event.clientX, y: event.clientY });
+      const screen = { x: event.clientX, y: event.clientY };
+      // Handles and the move border reach past the layer, over its neighbours.
+      const point = editor.canvasPoint(event.clientX, event.clientY, scale);
+      const outside = point && (point.x < rect.x || point.y < rect.y
+        || point.x > rect.x + rect.width || point.y > rect.y + rect.height);
+      if (point && outside) editor.openContextMenuAt(screen, point);
+      else editor.openContextMenu(screen);
     }} style={{
       left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale,
     }}>

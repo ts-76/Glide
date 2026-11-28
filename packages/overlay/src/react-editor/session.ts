@@ -153,6 +153,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   let restoreIndex: number | undefined;
   let selectAfterRender: { source: string; parent: boolean } | undefined;
   let layerSelection: { source: string; instanceId: string; expires: number } | undefined;
+  // A right-click on selection chrome that lies over another element opens the menu for that element.
+  let menuAfterSelect: { point: Point; expires: number } | undefined;
   let pending: {
     id: string;
     applied: Applied;
@@ -517,8 +519,14 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         ...(snapshot.contextMenu && !data.refresh && snapshot.contextMenu.instanceId !== data.instanceId ? { contextMenu: null } : {}),
         error: null, ...(data.refresh ? {} : { actionError: null }) });
       refreshMapping();
+      const pendingMenu = !data.refresh && !data.isShift ? menuAfterSelect : undefined;
+      if (pendingMenu) {
+        menuAfterSelect = undefined;
+        if (Date.now() <= pendingMenu.expires) update({ contextMenu: { ...pendingMenu.point, instanceId: data.instanceId } });
+      }
     } else if (data.type === 'glide:clear-selection') {
       restoreIndex = undefined;
+      menuAfterSelect = undefined;
       update({ selection: null, selectedIds: [], sourceReady: false, removableAutoLayout: false, contextMenu: null, actionError: null });
     } else if (data.type === 'glide:element-deselected') {
       const selectedIds = snapshot.selectedIds.filter(id => id !== data.instanceId);
@@ -905,6 +913,14 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     update({ contextMenu: { ...point, instanceId: layer?.instanceId } });
   }
 
+  /** Select what lies under a preview point first; the menu opens once that selection arrives. */
+  function openContextMenuAt(point: Point, previewPoint: Point) {
+    if (snapshot.interacting || snapshot.insertTool) return;
+    menuAfterSelect = { point, expires: Date.now() + 1500 };
+    update({ contextMenu: null });
+    sendToPreview({ type: 'glide:workbench-select-point', ...previewPoint, isShift: false });
+  }
+
   function closeContextMenu() {
     if (snapshot.contextMenu) update({ contextMenu: null });
   }
@@ -1160,6 +1176,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     setInteractionMode,
     addAutoLayout,
     openContextMenu,
+    openContextMenuAt,
     closeContextMenu,
     setInsertTool,
     insertOnCanvas,
