@@ -17,7 +17,6 @@ file and test counts; the Vitest include pattern is `src/__tests__/**/*.test.ts`
 
 ### 1. Core (`packages/core`)
 - `component-registry.test.ts` — Component discovery, project metadata, and file watching.
-- `component-resolve.test.ts` — Component definition and call-site resolution.
 - `meta.test.ts` — Framework, style dialect, and project meta detection.
 - `mutation-scope.test.ts` — Responsive breakpoint and pseudo-state mutation scopes.
 - `tree.test.ts` — Component hierarchy and nesting paths.
@@ -33,7 +32,6 @@ file and test counts; the Vitest include pattern is `src/__tests__/**/*.test.ts`
 
 ### 3. Server & Storage (`packages/server`)
 - `assets.test.ts` — Local asset handling and uploads.
-- `editor-git.test.ts` — Scoped Git finalization and status queries.
 - `history.test.ts` — Undo/redo stack and transaction digest verification.
 - `mutation-service.test.ts` — Atomic transaction lifecycle, digest gates, and rollbacks.
 - `project-paths.test.ts` — Path canonicalization, junction protection, and allow-lists.

@@ -9,7 +9,7 @@ This document describes how Glide connects the canvas to the source files.
 | Part | Role | Location |
 |:---|:---|:---|
 | Vite plugin | Stamps elements with `data-gl-source`, injects the bridge, serves the editor at `/__glide/` | `packages/vite-plugin` |
-| Bridge | Script in the app page. Reports selection, geometry and styles to the editor | `packages/vite-plugin`, `packages/server` |
+| Bridge | Script in the app page. Reports selection, geometry and styles to the editor; the Vite plugin and the server proxy inject the same script | `packages/core/src/preview-bridge.ts` |
 | Editor | The canvas UI, a React app served at `/` (or `/__glide/`) | `packages/overlay/src/react-editor/` |
 | Server | WebSocket hub, file watcher, transactions, history | `packages/server` |
 | Writers | Source edits for JSX and for templates | `packages/ast-writer`, `packages/adapters/*` |
@@ -98,9 +98,4 @@ The first message must be `hello` with the session token from the editor page. O
 | `status` | Server → Client | Result: `success`, `error`, `changedFiles`, `selectionRemaps`, `deletedSourceIds` |
 | `get-tree` `{ file }` | Client → Server | Reply `tree` with the layer tree, `digest` and `generation` |
 | `scene_update` `{ file, elements, generation }` | Server → Client | A JSX file changed outside the editor |
-| `inspect-props` / `source-props` | Both | Literal props of a JSX element |
-| `inspect-scopes` / `edit-scopes` | Both | Whether `className` is forwarded; active `cva` variants |
-| `resolve_component` / `resolved_component` | Both | Find a component definition |
-| `open_component` / `open_component_status` | Both | Open a file in the code editor |
 | `undo`, `redo`, `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; reply `HISTORY_UPDATE` |
-| `git-branch-create`, `git-branch-finalize` | Client → Server | Git sandbox; reply `git-status` |

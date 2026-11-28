@@ -1,5 +1,4 @@
 import { expect, test } from 'vitest';
-import { activeVariants, forwardsClassName } from '../../packages/ast-writer/src/edit-scope.js';
 import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
 
 /** 1-based line and column of the element starting at `marker`. */
@@ -36,39 +35,6 @@ export function Button({ className, variant, size, ...props }: any) {
   return <button className={cn(buttonVariants({ variant, size, className }))} {...props} />
 }
 `;
-
-test('className forwarding follows cn, props.className and spreads of the props', () => {
-  expect(forwardsClassName(BUTTON, ...at(BUTTON, '<button'))).toBe(true);
-  const cases: [string, boolean][] = [
-    ['({ className }: any) => <div className={`p-2 ${className}`} />', true],
-    ['(props: any) => <div className={props.className} />', true],
-    ['(props: any) => <Button size="lg" {...props} />', true],
-    ['({ className, ...rest }: any) => <div {...rest} />', false],
-    ['(props: any) => <section className="p-8" />', false],
-    ['(props: any) => <div {...props} className="p-8" />', false],
-    ['(props: any) => { const { className } = props; return <div className={className} />; }', true],
-    ['({ title }: any) => <div className={title} />', false],
-  ];
-  for (const [component, expected] of cases) {
-    const source = `export const C = ${component};\n`;
-    const marker = source.match(/<(div|section|Button)/)![0];
-    expect([component, forwardsClassName(source, ...at(source, marker))]).toEqual([component, expected]);
-  }
-});
-
-test('active variants come from the props, falling back to defaultVariants', () => {
-  const [line, column] = at(BUTTON, '<button');
-  expect(activeVariants(BUTTON, line, column, { size: 'sm' })).toEqual([
-    { group: 'variant', option: 'default', definition: 'buttonVariants', shared: false },
-    { group: 'size', option: 'sm', definition: 'buttonVariants', shared: false },
-  ]);
-  // An empty option can still take a class; an unknown value names no option.
-  expect(activeVariants(BUTTON, line, column, { variant: 'ghost', size: 'xl' })).toEqual([
-    { group: 'variant', option: 'ghost', definition: 'buttonVariants', shared: false },
-  ]);
-  const exported = BUTTON.replace('const buttonVariants', 'export const buttonVariants');
-  expect(activeVariants(exported, line, column, {})[0].shared).toBe(true);
-});
 
 test('a variant edit changes only that option', () => {
   const variant = (group: string, option: string) => ({ variant: { group, option } });

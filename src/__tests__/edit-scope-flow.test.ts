@@ -39,34 +39,3 @@ test('JSX is stamped with the configured source attribute, which the bridge read
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 15000);
-
-test('the server reports className forwarding, active variants and digests across files', async () => {
-  const button = `import { cva } from "class-variance-authority"
-const buttonVariants = cva("rounded", { variants: { size: { sm: "h-8", lg: "h-10" } }, defaultVariants: { size: "sm" } })
-export function Button({ className, size, ...props }: any) {
-  return <button className={buttonVariants({ size, className })} {...props} />
-}
-export function Hero() {
-  return <section className="p-8" />
-}
-`;
-  const project = await startTestProject('import { Button, Hero } from "./Button";\nexport const App = () => <main><Button size="lg" /><Hero /></main>;\n');
-  project.write('Button.tsx', button);
-  const client = await project.connect();
-  const level = (file: string, marker: string, extra = {}) => {
-    const code = project.read(file);
-    const before = code.slice(0, code.indexOf(marker)).split('\n');
-    return { file, line: before.length, column: before[before.length - 1].length + 1, ...extra };
-  };
-  const reply = await request(client, { type: 'inspect-scopes', requestId: 7, levels: [
-    level('Button.tsx', '<button'), level('App.tsx', '<Button', { name: 'Button', props: { size: 'lg' } })] }, 'edit-scopes');
-  expect(reply).toMatchObject({ requestId: 7, success: true, forwards: [true],
-    variants: [{ group: 'size', option: 'lg', definition: 'buttonVariants', shared: false }] });
-  expect(reply.files.map((file: any) => file.file)).toEqual(['Button.tsx', 'App.tsx']);
-  const hero = await request(client, { type: 'inspect-scopes', requestId: 8, levels: [
-    level('Button.tsx', '<section'), level('App.tsx', '<Hero', { name: 'Hero', props: {} })] }, 'edit-scopes');
-  expect(hero).toMatchObject({ success: true, forwards: [false], variants: [] });
-  const outside = await request(client, { type: 'inspect-scopes', requestId: 9, levels: [
-    { file: '../outside.tsx', line: 1, column: 1 }, level('App.tsx', '<Hero', { name: 'Hero' })] }, 'edit-scopes');
-  expect(outside.success).toBe(false);
-});

@@ -6,24 +6,19 @@ import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { homedir } from 'node:os';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, loadTailwindTheme, buildBridgeScript, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, buildBridgeScript, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
-import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { parseJSXElements, listWorkspaceObjects } from '@srivarsank/ast-writer';
 import { createAnnotationRoutes } from './annotation-routes.js';
 import { AnnotationStore } from './annotation-store.js';
 import { HistoryStore } from './history-manager.js';
 import { MutationService, contentDigest, type MutationOperation } from './mutation-service.js';
 import { ProjectPaths } from './project-paths.js';
 import { trustedRequest, validateMessage } from './session-security.js';
-import { finalizeEditorChanges } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
 import { maintainRegistryFile } from './registry-file.js';
 import type { EditCallback, EditChange } from '@srivarsank/core';
-
-const execFileAsync = promisify(execFile);
 
 function findProjectEntryFile(projectDir: string): string | null {
   try {
@@ -253,26 +248,6 @@ function proxyUpgradeToDevServer(
   };
   connect('localhost');
 }
-
-/**
- * Walk up from a file path to find the nearest directory containing a .git folder.
- * Returns the directory if found, otherwise falls back to process.cwd().
- */
-function findGitRoot(startPath: string): string {
-  let dir = fs.statSync(startPath).isDirectory() ? startPath : path.dirname(startPath);
-  const root = path.parse(dir).root;
-  while (dir !== root) {
-    if (fs.existsSync(path.join(dir, '.git'))) {
-      return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return process.cwd();
-}
-
-
 
 export type { EditCallback, EditChange, EditMessage } from '@srivarsank/core';
 
@@ -671,277 +646,6 @@ export class GlideServer {
                 } catch (error) {
                   ws.send(JSON.stringify({ type: 'inspector-style-source', requestId, error: error instanceof Error ? error.message : String(error) }));
                 }
-                return;
-              }
-
-              if (message.type === 'inspect-props') {
-                try {
-                  const file = this.projectPaths.sourceFile(message.file);
-                  if (!/\.[jt]sx?$/.test(file)) throw new Error('UNSUPPORTED_ADAPTER: Property editing currently requires JSX or TSX.');
-                  const code = fs.readFileSync(file, 'utf8');
-                  if (!message.expectedDigest || contentDigest(code) !== message.expectedDigest) throw new Error('STALE_DIGEST: Reload the source tree and select the authored layer again.');
-                  ws.send(JSON.stringify({ type: 'source-props', requestId: message.requestId, file: message.file,
-                    line: message.line, column: message.column, digest: contentDigest(code), success: true,
-                    ...inspectJSXProps(code, message.line, message.column) }));
-                } catch (error: any) {
-                  ws.send(JSON.stringify({ type: 'source-props', requestId: message.requestId, success: false, error: error.message }));
-                }
-                return;
-              }
-
-              // levels[0] is the selected element; each later level is where the component around it is used.
-              if (message.type === 'inspect-scopes') {
-                try {
-                  const levels: any[] = Array.isArray(message.levels) ? message.levels.slice(0, 8) : [];
-                  if (levels.length < 2 || levels.some(level => typeof level?.file !== 'string'
-                    || !Number.isInteger(level.line) || !Number.isInteger(level.column))) {
-                    throw new Error('INVALID_MESSAGE: Edit scopes need the element and at least one component usage.');
-                  }
-                  const codes = new Map<string, string>();
-                  const read = (requested: string) => {
-                    if (!codes.has(requested)) {
-                      const file = this.projectPaths.sourceFile(requested);
-                      if (!/\.[jt]sx?$/.test(file)) throw new Error('UNSUPPORTED_ADAPTER: Edit scopes currently require JSX or TSX.');
-                      codes.set(requested, fs.readFileSync(file, 'utf8'));
-                    }
-                    return codes.get(requested)!;
-                  };
-                  // A usage edit reaches the element only if every level below it passes className on.
-                  const forwards = levels.slice(0, -1).map(level => forwardsClassName(read(level.file), level.line, level.column));
-                  const props = levels[1].props && typeof levels[1].props === 'object' ? levels[1].props : {};
-                  const variants = activeVariants(read(levels[0].file), levels[0].line, levels[0].column, props);
-                  levels.forEach(level => read(level.file));
-                  ws.send(JSON.stringify({ type: 'edit-scopes', requestId: message.requestId, success: true, forwards, variants,
-                    files: [...codes].map(([file, code]) => ({ file, digest: contentDigest(code) })) }));
-                } catch (error: any) {
-                  ws.send(JSON.stringify({ type: 'edit-scopes', requestId: message.requestId, success: false, error: error.message }));
-                }
-                return;
-              }
-
-              if (message.type === 'resolve_component') {
-                let { file, componentName, openInEditor: shouldOpen } = message;
-                if (!componentName) {
-                  ws.send(JSON.stringify({
-                    type: 'resolved_component',
-                    success: false,
-                    componentName: '',
-                    error: 'componentName is required'
-                  }));
-                  return;
-                }
-                if (!file) {
-                  file = findProjectEntryFile(this.projectPaths.root);
-                }
-                const targetFile = file && fs.existsSync(file)
-                  ? file
-                  : (file && fs.existsSync(path.resolve(this.projectPaths.root, file)) ? path.resolve(this.projectPaths.root, file) : null);
-
-                if (targetFile && this.projectPaths.contains(targetFile)) {
-                  try {
-                    const def = resolveComponentDefinition({
-                      filepath: targetFile,
-                      componentName,
-                      projectRoot: this.projectPaths.root
-                    });
-
-                    if (def) {
-                      let opened = false;
-                      if (shouldOpen) {
-                        try {
-                          await execFileAsync('code', ['-g', `${def.file}:${def.line}:${def.column}`], { timeout: 3000 });
-                          opened = true;
-                        } catch {
-                          try {
-                            await execFileAsync('cursor', ['-g', `${def.file}:${def.line}:${def.column}`], { timeout: 3000 });
-                            opened = true;
-                          } catch {}
-                        }
-                      }
-
-                      ws.send(JSON.stringify({
-                        type: 'resolved_component',
-                        success: true,
-                        componentName,
-                        file: def.file,
-                        line: def.line,
-                        column: def.column,
-                        isLocal: def.isLocal,
-                        exportType: def.exportType,
-                        opened
-                      }));
-                    } else {
-                      ws.send(JSON.stringify({
-                        type: 'resolved_component',
-                        success: false,
-                        componentName,
-                        error: `Could not resolve definition for component <${componentName}>`
-                      }));
-                    }
-                  } catch (err: any) {
-                    ws.send(JSON.stringify({
-                      type: 'resolved_component',
-                      success: false,
-                      componentName,
-                      error: err.message
-                    }));
-                  }
-                } else {
-                  // Fallback without targetFile: try resolving in default src/App.tsx with this.projectPaths.root
-                  try {
-                    const candidateEntry = findProjectEntryFile(this.projectPaths.root) || path.join(this.projectPaths.root, 'src', 'App.tsx');
-                    const def = resolveComponentDefinition({
-                      filepath: candidateEntry,
-                      componentName,
-                      projectRoot: this.projectPaths.root
-                    });
-                    if (def) {
-                      ws.send(JSON.stringify({
-                        type: 'resolved_component',
-                        success: true,
-                        componentName,
-                        file: def.file,
-                        line: def.line,
-                        column: def.column,
-                        isLocal: def.isLocal,
-                        exportType: def.exportType,
-                        opened: false
-                      }));
-                      return;
-                    }
-                  } catch {}
-
-                  ws.send(JSON.stringify({
-                    type: 'resolved_component',
-                    success: false,
-                    componentName,
-                    error: `File not found or unsafe: ${file}`
-                  }));
-                }
-                return;
-              }
-
-              if (message.type === 'open_component') {
-                const { file, line, column } = message;
-                const targetFile = file && fs.existsSync(file)
-                  ? file
-                  : (file && fs.existsSync(path.resolve(this.projectPaths.root, file)) ? path.resolve(this.projectPaths.root, file) : null);
-
-                if (targetFile && this.projectPaths.contains(targetFile)) {
-                  let opened = false;
-                  try {
-                    await execFileAsync('code', ['-g', `${targetFile}:${line || 1}:${column || 1}`], { timeout: 3000 });
-                    opened = true;
-                  } catch {
-                    try {
-                      await execFileAsync('cursor', ['-g', `${targetFile}:${line || 1}:${column || 1}`], { timeout: 3000 });
-                      opened = true;
-                    } catch {}
-                  }
-
-                  ws.send(JSON.stringify({
-                    type: 'open_component_status',
-                    success: true,
-                    file: targetFile,
-                    line: line || 1,
-                    column: column || 1,
-                    opened
-                  }));
-                } else {
-                  ws.send(JSON.stringify({
-                    type: 'open_component_status',
-                    success: false,
-                    error: `File not found or unsafe path: ${file}`
-                  }));
-                }
-                return;
-              }
-
-              if (message.type === 'git-branch-create') {
-                const { branchName, projectDir } = message;
-                if (!branchName || typeof branchName !== 'string' || !/^[a-zA-Z0-9_/-]+$/.test(branchName)) {
-                  ws.send(JSON.stringify({
-                    type: 'git-status',
-                    success: false,
-                    error: 'Invalid branch name format',
-                    action: 'create'
-                  }));
-                  return;
-                }
-                const cwd = (projectDir && this.projectPaths.contains(projectDir))
-                  ? findGitRoot(projectDir)
-                  : findGitRoot(this.projectPaths.root);
-                console.log(`[Glide] Creating and checking out git branch: ${branchName} in ${cwd}`);
-                try {
-                  await execFileAsync('git', ['checkout', '-b', branchName], { cwd });
-                  ws.send(JSON.stringify({
-                    type: 'git-status',
-                    success: true,
-                    branch: branchName,
-                    action: 'create'
-                  }));
-                } catch (err: any) {
-                  console.error(`[Glide] Failed to create git branch ${branchName}:`, err.message);
-                  ws.send(JSON.stringify({
-                    type: 'git-status',
-                    success: false,
-                    error: err.message,
-                    action: 'create'
-                  }));
-                }
-                return;
-              }
-
-              if (message.type === 'git-branch-finalize') {
-                const { commitMessage, projectDir } = message;
-                if (!commitMessage || typeof commitMessage !== 'string') {
-                  ws.send(JSON.stringify({
-                    type: 'git-status',
-                    success: false,
-                    error: 'Invalid commit message',
-                    action: 'finalize'
-                  }));
-                  return;
-                }
-                const cwd = (projectDir && this.projectPaths.contains(projectDir))
-                  ? findGitRoot(projectDir)
-                  : findGitRoot(this.projectPaths.root);
-                console.log(`[Glide] Finalizing git branch with commit: "${commitMessage}" in ${cwd}`);
-                try {
-                  const state = this.history.getState();
-                  finalizeEditorChanges(this.projectPaths.root,
-                    state.stack.slice(0, state.currentIndex + 1).flatMap(entry => entry.diffs), commitMessage);
-                  this.history.clear();
-                  ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
-                  ws.send(JSON.stringify({
-                    type: 'git-status',
-                    success: true,
-                    action: 'finalize'
-                  }));
-                } catch (err: any) {
-                  console.error(`[Glide] Failed to finalize git branch:`, err.message);
-                  ws.send(JSON.stringify({
-                    type: 'git-status',
-                    success: false,
-                    error: err.message,
-                    action: 'finalize'
-                  }));
-                }
-                return;
-              }
-
-              // The address field of the editor names the dev server. Only the port can change:
-              // the proxy always connects to this machine.
-              if (message.type === 'set-target-port') {
-                const port = message.port;
-                const valid = !this.hosted && Number.isInteger(port) && port >= 1 && port <= 65535 && port !== this.servedPort();
-                if (valid) {
-                  this.targetPort = port;
-                  this.config = { ...this.config, targetPort: port };
-                  console.log(`[Glide] Preview now shows the dev server on port ${port}`);
-                }
-                ws.send(JSON.stringify({ type: 'target-port', success: valid, port: this.targetPort,
-                  ...(valid ? {} : { error: 'INVALID_OPERATION: Give a port from 1 to 65535 that is not the editor port.' }) }));
                 return;
               }
 

@@ -142,27 +142,3 @@ test('rejects a structural source reference belonging to a different file', asyn
   expect(f.read()).toBe(before);
   expect(f.read('Other.tsx')).toBe(before);
 });
-
-test('inspects and persists literal call-site props with revision and scope checks', async () => {
-  const before = 'const App = () => <main><Button title="First" disabled /><Button title="Second" /></main>;';
-  const f = await startTestProject(before), client = await f.connect();
-  const edit = f.edit({ type: 'prop', property: 'title', value: 'Changed', scope: 'call-site' }, '<Button');
-  const info = await request(client, { ...edit, type: 'inspect-props', requestId: 12 }, 'source-props');
-  expect(info).toMatchObject({ success: true, scope: 'call-site', requestId: 12 });
-  expect(info.props).toContainEqual(expect.objectContaining({ name: 'disabled', value: true }));
-  expect((await request(client, edit)).success).toBe(true);
-  expect(f.read()).toContain('<Button title="Second" />');
-  expect((await request(client, { ...edit, type: 'inspect-props', requestId: 13 }, 'source-props')).error).toContain('STALE_DIGEST');
-  expect((await request(client, { type: 'undo', transactionId: 'undo-prop' })).success).toBe(true);
-  expect(f.read()).toBe(before);
-});
-
-test('the editor can point the preview at another local port, and only at a valid one', async () => {
-  const f = await startTestProject(), client = await f.connect();
-  const moved = await request(client, { type: 'set-target-port', port: 4321 }, 'target-port');
-  expect(moved).toMatchObject({ success: true, port: 4321 });
-  for (const port of [0, 70000, 4321.5, '4321', null]) {
-    const refused = await request(client, { type: 'set-target-port', port }, 'target-port');
-    expect(refused).toMatchObject({ success: false, port: 4321 });
-  }
-});
