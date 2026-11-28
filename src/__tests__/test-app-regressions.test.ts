@@ -50,7 +50,7 @@ describe('served scripts', () => {
     Object.assign(window, { window, document, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver });
     vm.runInContext(code, context);
     const flush = () => frames.splice(0).forEach(fn => fn(0));
-    const click = () => (listeners.pointerdown || listeners.mousedown || []).forEach(listener => listener({ target: el, shiftKey: false,
+    const click = () => (listeners.pointerdown || listeners.mousedown || []).forEach(listener => listener({ target: el, isPrimary: true, shiftKey: false,
       ctrlKey: false, metaKey: false, button: 0, clientX: 20, clientY: 20, pointerId: 1, preventDefault() {}, stopPropagation() {} }));
     return { messages, listeners, el, observers, flush, click, stamped };
   }
@@ -138,7 +138,7 @@ describe('served scripts', () => {
 
   test.each(bridges)('the %s marks its repeated selection reports as refreshes', (_name, script) => {
     const { messages, listeners, el } = runBridge(script(), 'Box');
-    const pointerdown = { target: el, shiftKey: false, ctrlKey: false, metaKey: false, button: 0, clientX: 20, clientY: 20, pointerId: 1,
+    const pointerdown = { target: el, isPrimary: true, shiftKey: false, ctrlKey: false, metaKey: false, button: 0, clientX: 20, clientY: 20, pointerId: 1,
       preventDefault() {}, stopPropagation() {} };
     for (const listener of listeners.pointerdown || listeners.mousedown || []) listener(pointerdown);
     const clicked = messages.filter(m => m.type === 'glide:overlay' && !m.isHover);

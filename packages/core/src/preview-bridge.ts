@@ -44,8 +44,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   var style = document.createElement('style');
   style.id = '__glide_styles__';
   style.textContent = [
-    'html:not([data-glide-workbench-overlay]) [__GLIDE_HOVER_ATTR__]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
-    'html:not([data-glide-workbench-overlay]) [__GLIDE_SELECTED_ATTR__]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
     'html[data-glide-workbench-overlay]:not([data-glide-workbench-dragging]) [__GLIDE_HOVER_ATTR__]:not([__GLIDE_SELECTED_ATTR__]){outline:1px solid #5187eb!important;outline-offset:0!important;}',
     'html[data-glide-workbench-overlay="multiple"] [__GLIDE_SELECTED_ATTR__]{outline:1px solid #3478ed!important;outline-offset:0!important;}',
     // Editing must preserve authored layout, typography and gradient paint.
@@ -56,7 +54,11 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   document.head.appendChild(style);
   var interactionMode = false;
   var editorShortcuts = false;
-  if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
+  if (document.documentElement) {
+    document.documentElement.setAttribute('data-glide-design-mode', '');
+    // The editor draws selection chrome over the frame; the page outlines only hover and multiple selection.
+    document.documentElement.setAttribute('data-glide-workbench-overlay', 'single');
+  }
 
   var hovered = null;
   var hoveredFromLayer = false;
@@ -184,77 +186,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
 
   // Like sendMsg() but works for ANY element — with or without sourceAttr.
-  function sendMsgForAny(type, el, isShift) {
-    if (type === 'glide:element-selected') rememberSlot(el);
-    var src = getElId(el);
-    var instanceId = elementInstances.identify(el);
-    var r = el.getBoundingClientRect();
-    var cs = window.getComputedStyle(el);
-    var computedStyles = {
-      gridTemplateColumns: cs.gridTemplateColumns,
-      gridTemplateRows: cs.gridTemplateRows,
-      gridAutoFlow: cs.gridAutoFlow,
-      minWidth: cs.minWidth,
-      maxWidth: cs.maxWidth,
-      minHeight: cs.minHeight,
-      maxHeight: cs.maxHeight,
-      overflow: cs.overflow,
-      borderStyle: cs.borderStyle,
-      borderTopLeftRadius: cs.borderTopLeftRadius,
-      borderTopRightRadius: cs.borderTopRightRadius,
-      borderBottomRightRadius: cs.borderBottomRightRadius,
-      borderBottomLeftRadius: cs.borderBottomLeftRadius,
-      fontStyle: cs.fontStyle,
-      textDecorationLine: cs.textDecorationLine,
-      right: cs.right,
-      bottom: cs.bottom,
-      tagName: el.tagName.toLowerCase(),
-      display: cs.display, flexDirection: cs.flexDirection,
-      justifyContent: cs.justifyContent, alignItems: cs.alignItems,
-      flexWrap: cs.flexWrap, gap: cs.gap, rowGap: cs.rowGap, columnGap: cs.columnGap,
-      marginTop: cs.marginTop, marginBottom: cs.marginBottom,
-      marginLeft: cs.marginLeft, marginRight: cs.marginRight,
-      paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom,
-      paddingLeft: cs.paddingLeft, paddingRight: cs.paddingRight,
-      fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight, translate: cs.translate,
-      lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing,
-      textAlign: cs.textAlign, textDecoration: cs.textDecoration,
-      color: cs.color, backgroundColor: cs.backgroundColor,
-      background: cs.background, backgroundImage: cs.backgroundImage,
-      opacity: cs.opacity, borderColor: cs.borderColor, borderWidth: cs.borderWidth,
-      borderRadius: cs.borderRadius, boxShadow: cs.boxShadow, transform: cs.transform,
-      width: cs.width, height: cs.height, position: cs.position,
-      top: cs.top, left: cs.left, flex: cs.flex, flexGrow: cs.flexGrow,
-      alignSelf: cs.alignSelf, inlineStyle: (el.getAttribute && el.getAttribute('style')) || ''
-    };
-    var isUnstamped = !el.hasAttribute('__GLIDE_SOURCE_ATTR__');
-    window.parent.postMessage({
-      type: type,
-      source: src,
-      instanceId: instanceId,
-      isUnstamped: isUnstamped,
-      tagName: el.tagName.toLowerCase(),
-      classNames: el.className,
-      isShift: !!isShift,
-      rect: { left: r.left, top: r.top, width: r.width, height: r.height }
-    }, '*');
-    window.parent.postMessage({
-      type: 'glide:overlay',
-      source: src,
-      instanceId: instanceId,
-      isUnstamped: isUnstamped,
-      isShift: !!isShift,
-      rect: { x: r.left, y: r.top, width: r.width, height: r.height },
-      isHover: type === 'glide:element-hovered',
-      computedStyles: computedStyles,
-      sizing: type === 'glide:element-selected' ? previewSizing(el, cs) : null,
-      textEditable: el instanceof HTMLElement && !el.children.length
-        && !/^(input|textarea|select|script|style)$/.test(el.localName)
-        && Array.prototype.some.call(el.childNodes, function(node) { return node.nodeType === 3; }),
-      textContent: getElementTextContent(el)
-    }, '*');
-  }
-
   // ── DOM tree serializer ─────────────────────────────────────────────────
   // Builds a lightweight node tree from live DOM for the Layers panel.
   // Skips script/style/noscript/template and Glide-injected nodes.
@@ -315,34 +246,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     };
   }
 
-  // ── SceneGraph serializer (includes live bounding rects) ─────────────────
-  function serializeSceneNode(el, depth) {
-    if (!el || el.nodeType !== 1) return null;
-    if (SKIP_TAGS[el.tagName]) return null;
-    if (el.hasAttribute('data-glide-bridge')) return null;
-    if (el.id === '__glide_styles__') return null;
-    var id = getElId(el);
-    var tag = el.tagName.toLowerCase();
-    var r = el.getBoundingClientRect();
-    var sceneRect = {
-      left: Math.round(r.left),
-      top: Math.round(r.top),
-      right: Math.round(r.right),
-      bottom: Math.round(r.bottom),
-      width: Math.round(r.width),
-      height: Math.round(r.height)
-    };
-    if (sceneRect.width === 0 && sceneRect.height === 0) return null;
-    var children = [];
-    if (depth < MAX_DEPTH && el.children) {
-      for (var i = 0; i < el.children.length; i++) {
-        var child = serializeSceneNode(el.children[i], depth + 1);
-        if (child) children.push(child);
-      }
-    }
-    return { id: id, tag: tag, rect: sceneRect, children: children };
-  }
-
   // `rendered`: the page was just rendered from source (loaded, or elements or stamps changed), so its stamps are current.
   var lastAnnotationViewport = '';
   function sendAnnotationViewport(force) {
@@ -367,13 +270,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     window.parent.postMessage({ type: 'glide:dom-tree', tree: tree, rendered: !!rendered }, '*');
     sendAnnotationViewport(false);
-    // Also send scene nodes (with rects) for the SceneGraph hit-test
-    var sceneNodes = [];
-    for (var j = 0; j < body.children.length; j++) {
-      var sn = serializeSceneNode(body.children[j], 0);
-      if (sn) sceneNodes.push(sn);
-    }
-    window.parent.postMessage({ type: 'glide:scene-nodes', nodes: sceneNodes }, '*');
   }
 
   function sendReadyState() {
@@ -430,62 +326,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   };
 
-  // Components that hold el, innermost first. React keeps each component's props on its
-  // fiber, and the __GLIDE_SOURCE_ATTR__ prop there is where that component is used, not where it is defined.
-  function glideComponentName(type) {
-    if (!type) return 'Component';
-    return type.displayName || type.name || (type.render && (type.render.displayName || type.render.name))
-      || (type.type && glideComponentName(type.type)) || 'Component';
-  }
-  function glideRootElement(fiber) {
-    for (var child = fiber.child; child; child = child.child) {
-      if (typeof child.type === 'string') return child.stateNode;
-    }
-    return null;
-  }
-  function glideOwners(el) {
-    var owners = [];
-    try {
-      var key = Object.keys(el).find(function(name) { return name.indexOf('__reactFiber$') === 0; });
-      if (!key) return owners;
-      // React's development build records the component that created each element. The definition of
-      // that component holds el, also when el is not its root, and also when el is passed to another
-      // component as a child. A production build has no record: only a component whose root is el is found.
-      var dev = '_debugOwner' in el[key];
-      // A className reaches el through a further component only if that component has the same root.
-      var anchor = el;
-      for (var fiber = dev ? el[key]._debugOwner : el[key].return, depth = 0; fiber && depth < 50 && owners.length < 6;
-        fiber = dev ? fiber._debugOwner : fiber.return, depth++) {
-        if (!dev && typeof fiber.type === 'string') break;
-        var props = fiber.memoizedProps;
-        if (!fiber.type || !props || typeof props !== 'object') { if (dev) break; continue; }
-        var root = glideRootElement(fiber);
-        if (root !== anchor && (owners.length || !dev)) break;
-        var stamp = props['__GLIDE_SOURCE_ATTR__'];
-        // A component that library code created has no usage in source to edit.
-        if (typeof stamp !== 'string') { if (dev) break; continue; }
-        if (owners.length && owners[owners.length - 1].source === stamp) continue;
-        anchor = root;
-        var simple = {};
-        Object.keys(props).forEach(function(name) {
-          var value = props[name];
-          if (name !== 'children' && name !== '__GLIDE_SOURCE_ATTR__' && name.indexOf('data-gl-') !== 0
-            && (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')) simple[name] = value;
-        });
-        owners.push({ name: glideComponentName(fiber.type), source: stamp, props: simple, root: root === el });
-      }
-    } catch (e) { /* Owner data is optional; selection works without it. */ }
-    return owners;
-  }
-
-  // `refresh` re-reports an element that is already selected (it moved or re-rendered); it is not a click.
+  // Reports an element to the editor: its source, instance, bounds and the computed styles the inspector reads.
   function sendMsg(type, el, isShift, refresh) {
     if (type === 'glide:element-selected') rememberSlot(el);
-    var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || getElId(el);
-    var instanceId = elementInstances.identify(el);
     var r = el.getBoundingClientRect();
-
-    // Extract computed styles
     var cs = window.getComputedStyle(el);
     var computedStyles = {
       gridTemplateColumns: cs.gridTemplateColumns,
@@ -496,6 +340,11 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       minHeight: cs.minHeight,
       maxHeight: cs.maxHeight,
       overflow: cs.overflow,
+      borderStyle: cs.borderStyle,
+      borderTopLeftRadius: cs.borderTopLeftRadius,
+      borderTopRightRadius: cs.borderTopRightRadius,
+      borderBottomRightRadius: cs.borderBottomRightRadius,
+      borderBottomLeftRadius: cs.borderBottomLeftRadius,
       fontStyle: cs.fontStyle,
       textDecorationLine: cs.textDecorationLine,
       right: cs.right,
@@ -532,12 +381,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       opacity: cs.opacity,
       borderColor: cs.borderColor,
       borderWidth: cs.borderWidth,
-      borderStyle: cs.borderStyle,
       borderRadius: cs.borderRadius,
-      borderTopLeftRadius: cs.borderTopLeftRadius,
-      borderTopRightRadius: cs.borderTopRightRadius,
-      borderBottomRightRadius: cs.borderBottomRightRadius,
-      borderBottomLeftRadius: cs.borderBottomLeftRadius,
       boxShadow: cs.boxShadow,
       transform: cs.transform,
       width: cs.width,
@@ -550,37 +394,15 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       alignSelf: cs.alignSelf,
       inlineStyle: (el.getAttribute && el.getAttribute('style')) || ''
     };
-
-    window.parent.postMessage({
-      type: type,
-      source: src,
-      instanceId: instanceId,
-      tagName: el.tagName.toLowerCase(),
-      classNames: el.className,
-      isShift: !!isShift,
-      refresh: !!refresh,
-      rect: {
-        left: r.left,
-        top: r.top,
-        width: r.width,
-        height: r.height
-      }
-    }, '*');
-
     window.parent.postMessage({
       type: 'glide:overlay',
-      source: src,
-      instanceId: instanceId,
+      source: getElId(el),
+      instanceId: elementInstances.identify(el),
+      isUnstamped: !el.hasAttribute('__GLIDE_SOURCE_ATTR__'),
       isShift: !!isShift,
       refresh: !!refresh,
-      rect: {
-        x: r.left,
-        y: r.top,
-        width: r.width,
-        height: r.height
-      },
+      rect: { x: r.left, y: r.top, width: r.width, height: r.height },
       isHover: type === 'glide:element-hovered',
-      owners: type === 'glide:element-hovered' ? [] : glideOwners(el),
       computedStyles: computedStyles,
       sizing: type === 'glide:element-selected' ? previewSizing(el, cs) : null,
       textEditable: el instanceof HTMLElement && !el.children.length
@@ -588,491 +410,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         && Array.prototype.some.call(el.childNodes, function(node) { return node.nodeType === 3; }),
       textContent: getElementTextContent(el)
     }, '*');
-  }
-
-  var isDragging = false;
-  var dragCandidate = null;
-  var dragPointerId = null;
-  var startX = 0;
-  var startY = 0;
-  var dragEl = null;
-  var initialMarginLeft = 0;
-  var initialMarginTop = 0;
-  var initialLeft = 0;
-  var initialTop = 0;
-  var initialPosition = 'static';
-  var currentDx = 0;
-  var currentDy = 0;
-  var rafId = null;
-  var dragOriginalStyles = null;
-  var dragBaseTransform = '';
-
-  function captureInlineStyles(el, properties) {
-    var saved = {};
-    properties.forEach(function(property) {
-      saved[property] = { value: el.style.getPropertyValue(property), priority: el.style.getPropertyPriority(property) };
-    });
-    return saved;
-  }
-
-  function restoreInlineStyles(el, saved) {
-    if (!saved) return;
-    Object.keys(saved).forEach(function(property) {
-      var original = saved[property];
-      if (original.value) el.style.setProperty(property, original.value, original.priority);
-      else el.style.removeProperty(property);
-    });
-  }
-
-  var isMarqueeing = false;
-  var wasMarqueeing = false;
-  var marqueeStartX = 0;
-  var marqueeStartY = 0;
-
-  // ── Snap state ─────────────────────────────────────────────────────────
-  // OUR threshold — not Figma's. Figma does not publish its capture radius.
-  var OUR_SNAP_THRESHOLD_PX = snapThresholdPx;
-  var snapObjectEnabled = true;   // toggled by editor (postMessage)
-  var snapPixelEnabled  = true;   // toggled by editor (postMessage)
-  var gridVisible       = false;  // toggled by editor (postMessage)
-  var snapDisabledForDrag = false; // true while Ctrl/Cmd is held during a drag
-  var dragStartRect = null;        // live rect captured fresh on drag start
-  var siblingRects  = [];          // fresh rects of siblings, captured on drag start
-  var userGuides    = [];          // synchronized user-created ruler guides
-
-  // Compute six snap candidates (left/right/hCenter, top/bottom/vCenter) from a rect.
-  function xCandidates(r) {
-    return [
-      { pos: r.left,                isCenter: false, rect: r },
-      { pos: r.right,               isCenter: false, rect: r },
-      { pos: r.left + r.width / 2,  isCenter: true,  rect: r },
-    ];
-  }
-  function yCandidates(r) {
-    return [
-      { pos: r.top,                  isCenter: false, rect: r },
-      { pos: r.bottom,               isCenter: false, rect: r },
-      { pos: r.top + r.height / 2,   isCenter: true,  rect: r },
-    ];
-  }
-  // Drag element's own snap anchors at the current offset.
-  function dragXAnchors(r, dx) {
-    return [
-      { anchor: r.left  + dx,            isCenter: false },
-      { anchor: r.right + dx,            isCenter: false },
-      { anchor: r.left  + dx + r.width / 2, isCenter: true },
-    ];
-  }
-  function dragYAnchors(r, dy) {
-    return [
-      { anchor: r.top    + dy,             isCenter: false },
-      { anchor: r.bottom + dy,             isCenter: false },
-      { anchor: r.top    + dy + r.height / 2, isCenter: true },
-    ];
-  }
-
-  // Resolve snap on one axis. Returns { snappedOffset, guidePosition, rect }.
-  // No snap fires if no candidate is within threshold (constraint #6).
-  function resolveSnapAxis(rawOffset, dragAnchors, sibCands, threshold) {
-    var bestDelta = Infinity;
-    var bestGuide = null;
-    var bestIsCenter = true;
-    var bestAnchorOffset = 0;
-    var bestRect = null;
-    for (var i = 0; i < dragAnchors.length; i++) {
-      var da = dragAnchors[i];
-      for (var j = 0; j < sibCands.length; j++) {
-        var cp = sibCands[j];
-        var delta = Math.abs(da.anchor - cp.pos);
-        if (delta > threshold) continue;
-        var currentIsCenter = cp.isCenter; // tie-break by candidate type
-        var currentIsEdge   = !currentIsCenter;
-        var isBetter = false;
-        if (delta < bestDelta) {
-          isBetter = true;
-        } else if (delta === bestDelta) {
-          isBetter = currentIsEdge && bestIsCenter; // edge upgrades center only
-        }
-        if (isBetter) {
-          bestDelta        = delta;
-          bestGuide        = cp.pos;
-          bestIsCenter     = currentIsCenter;
-          bestAnchorOffset = cp.pos - da.anchor;
-          bestRect         = cp.rect;
-        }
-      }
-    }
-    return { snappedOffset: bestGuide === null ? rawOffset : rawOffset + bestAnchorOffset, guidePosition: bestGuide, rect: bestRect };
-  }
-
-  function findHorizontalGaps(siblings) {
-    var gaps = [];
-    var sorted = siblings.slice().sort(function(a, b) { return a.left - b.left; });
-    for (var i = 0; i < sorted.length - 1; i++) {
-      var a = sorted[i];
-      var b = sorted[i+1];
-      var overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-      if (overlap > 0) {
-        var gap = b.left - a.right;
-        if (gap > 0 && gap < 500) {
-          gaps.push({ type: 'h', a: a, b: b, size: gap });
-        }
-      }
-    }
-    return gaps;
-  }
-
-  function findVerticalGaps(siblings) {
-    var gaps = [];
-    var sorted = siblings.slice().sort(function(a, b) { return a.top - b.top; });
-    for (var i = 0; i < sorted.length - 1; i++) {
-      var a = sorted[i];
-      var b = sorted[i+1];
-      var overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-      if (overlap > 0) {
-        var gap = b.top - a.bottom;
-        if (gap > 0 && gap < 500) {
-          gaps.push({ type: 'v', a: a, b: b, size: gap });
-        }
-      }
-    }
-    return gaps;
-  }
-
-  // Full object-snap: resolve X and Y independently, return guides.
-  function resolveObjectSnap(dragRect, dx, dy, siblings) {
-    if (!snapObjectEnabled || snapDisabledForDrag) {
-      return { dx: dx, dy: dy, guides: [] };
-    }
-    var xCands = [];
-    var yCands = [];
-    for (var i = 0; i < siblings.length; i++) {
-      var s = siblings[i];
-      xCands = xCands.concat(xCandidates(s));
-      yCands = yCands.concat(yCandidates(s));
-    }
-    for (var i = 0; i < userGuides.length; i++) {
-      var ug = userGuides[i];
-      if (ug.axis === 'x') {
-        xCands.push({ pos: ug.position, isCenter: false, rect: null });
-      } else {
-        yCands.push({ pos: ug.position, isCenter: false, rect: null });
-      }
-    }
-    var xr = resolveSnapAxis(dx, dragXAnchors(dragRect, dx), xCands, OUR_SNAP_THRESHOLD_PX);
-    var yr = resolveSnapAxis(dy, dragYAnchors(dragRect, dy), yCands, OUR_SNAP_THRESHOLD_PX);
-
-    var guides = [];
-    var snappedDx = xr.snappedOffset;
-    var snappedDy = yr.snappedOffset;
-
-    // Horizontal Gap Snapping
-    var hGaps = findHorizontalGaps(siblings);
-    var bestHGapDelta = OUR_SNAP_THRESHOLD_PX;
-    var snappedHGapDx = null;
-    var hGapGuide = null;
-
-    for (var i = 0; i < hGaps.length; i++) {
-      var gap = hGaps[i];
-      if (dragRect.left + dx > gap.b.right - 20) {
-        var targetLeft = gap.b.right + gap.size;
-        var delta = Math.abs((dragRect.left + dx) - targetLeft);
-        if (delta < bestHGapDelta) {
-          bestHGapDelta = delta;
-          snappedHGapDx = targetLeft - dragRect.left;
-          hGapGuide = {
-            type: 'gap-distribution',
-            axis: 'x',
-            gapSize: gap.size,
-            rects: [gap.a, gap.b, { left: targetLeft, right: targetLeft + dragRect.width, top: dragRect.top + dy, bottom: dragRect.bottom + dy }]
-          };
-        }
-      }
-      if (gap.a.left > dragRect.right + dx - 20) {
-        var targetRight = gap.a.left - gap.size;
-        var delta = Math.abs((dragRect.right + dx) - targetRight);
-        if (delta < bestHGapDelta) {
-          bestHGapDelta = delta;
-          snappedHGapDx = targetRight - dragRect.right;
-          hGapGuide = {
-            type: 'gap-distribution',
-            axis: 'x',
-            gapSize: gap.size,
-            rects: [{ left: targetRight - dragRect.width, right: targetRight, top: dragRect.top + dy, bottom: dragRect.bottom + dy }, gap.a, gap.b]
-          };
-        }
-      }
-    }
-
-    // Vertical Gap Snapping
-    var vGaps = findVerticalGaps(siblings);
-    var bestVGapDelta = OUR_SNAP_THRESHOLD_PX;
-    var snappedVGapDy = null;
-    var vGapGuide = null;
-
-    for (var i = 0; i < vGaps.length; i++) {
-      var gap = vGaps[i];
-      if (dragRect.top + dy > gap.b.bottom - 20) {
-        var targetTop = gap.b.bottom + gap.size;
-        var delta = Math.abs((dragRect.top + dy) - targetTop);
-        if (delta < bestVGapDelta) {
-          bestVGapDelta = delta;
-          snappedVGapDy = targetTop - dragRect.top;
-          vGapGuide = {
-            type: 'gap-distribution',
-            axis: 'y',
-            gapSize: gap.size,
-            rects: [gap.a, gap.b, { left: dragRect.left + dx, right: dragRect.right + dx, top: targetTop, bottom: targetTop + dragRect.height }]
-          };
-        }
-      }
-      if (gap.a.top > dragRect.bottom + dy - 20) {
-        var targetBottom = gap.a.top - gap.size;
-        var delta = Math.abs((dragRect.bottom + dy) - targetBottom);
-        if (delta < bestVGapDelta) {
-          bestVGapDelta = delta;
-          snappedVGapDy = targetBottom - dragRect.bottom;
-          vGapGuide = {
-            type: 'gap-distribution',
-            axis: 'y',
-            gapSize: gap.size,
-            rects: [{ left: dragRect.left + dx, right: dragRect.right + dx, top: targetBottom - dragRect.height, bottom: targetBottom }, gap.a, gap.b]
-          };
-        }
-      }
-    }
-
-    if (xr.guidePosition !== null) {
-      if (xr.rect) {
-        for (var i = 0; i < siblings.length; i++) {
-          var s = siblings[i];
-          var cands = xCandidates(s);
-          for (var j = 0; j < cands.length; j++) {
-            if (Math.abs(cands[j].pos - xr.guidePosition) < 0.1) {
-              var y1 = Math.min(dragRect.top + snappedDy, s.top);
-              var y2 = Math.max(dragRect.bottom + snappedDy, s.bottom);
-              guides.push({
-                type: 'snap-line',
-                x1: xr.guidePosition,
-                y1: y1,
-                x2: xr.guidePosition,
-                y2: y2
-              });
-            }
-          }
-        }
-      } else {
-        guides.push({
-          type: 'snap-line',
-          axis: 'x',
-          position: xr.guidePosition
-        });
-      }
-    } else if (snappedHGapDx !== null) {
-      snappedDx = snappedHGapDx;
-      var r0 = hGapGuide.rects[0];
-      var r1 = hGapGuide.rects[1];
-      var r2 = hGapGuide.rects[2];
-      var midY01 = (Math.max(r0.top, r1.top) + Math.min(r0.bottom, r1.bottom))/2;
-      var midY12 = (Math.max(r1.top, r2.top) + Math.min(r1.bottom, r2.bottom))/2;
-
-      guides.push({
-        type: 'distance-indicator',
-        x1: r0.right,
-        y1: midY01,
-        x2: r1.left,
-        y2: midY01,
-        text: Math.round(hGapGuide.gapSize) + 'px'
-      });
-      guides.push({
-        type: 'distance-indicator',
-        x1: r1.right,
-        y1: midY12,
-        x2: r2.left + snappedDx,
-        y2: midY12,
-        text: Math.round(hGapGuide.gapSize) + 'px'
-      });
-    }
-
-    if (yr.guidePosition !== null) {
-      if (yr.rect) {
-        for (var i = 0; i < siblings.length; i++) {
-          var s = siblings[i];
-          var cands = yCandidates(s);
-          for (var j = 0; j < cands.length; j++) {
-            if (Math.abs(cands[j].pos - yr.guidePosition) < 0.1) {
-              var x1 = Math.min(dragRect.left + snappedDx, s.left);
-              var x2 = Math.max(dragRect.right + snappedDx, s.right);
-              guides.push({
-                type: 'snap-line',
-                x1: x1,
-                y1: yr.guidePosition,
-                x2: x2,
-                y2: yr.guidePosition
-              });
-            }
-          }
-        }
-      } else {
-        guides.push({
-          type: 'snap-line',
-          axis: 'y',
-          position: yr.guidePosition
-        });
-      }
-    } else if (snappedVGapDy !== null) {
-      snappedDy = snappedVGapDy;
-      var r0 = vGapGuide.rects[0];
-      var r1 = vGapGuide.rects[1];
-      var r2 = vGapGuide.rects[2];
-      var midX01 = (Math.max(r0.left, r1.left) + Math.min(r0.right, r1.right))/2;
-      var midX12 = (Math.max(r1.left, r2.left) + Math.min(r1.right, r2.right))/2;
-
-      guides.push({
-        type: 'distance-indicator',
-        x1: midX01,
-        y1: r0.bottom,
-        x2: midX01,
-        y2: r1.top,
-        text: Math.round(vGapGuide.gapSize) + 'px'
-      });
-      guides.push({
-        type: 'distance-indicator',
-        x1: midX12,
-        y1: r1.bottom,
-        x2: midX12,
-        y2: r2.top + snappedDy,
-        text: Math.round(vGapGuide.gapSize) + 'px'
-      });
-    }
-
-    // Adjacent distance indicators (only if not snapped to gaps)
-    if (snappedHGapDx === null && snappedVGapDy === null) {
-      for (var i = 0; i < siblings.length; i++) {
-        var s = siblings[i];
-        // Check horizontal alignment
-        var dTop = Math.abs((dragRect.top + snappedDy) - s.top);
-        var dBottom = Math.abs((dragRect.bottom + snappedDy) - s.bottom);
-        if (dTop < 2 || dBottom < 2) {
-          if (dragRect.left + snappedDx > s.right) {
-            var gap = (dragRect.left + snappedDx) - s.right;
-            if (gap > 0 && gap < 120) {
-              var midY = (dragRect.top + dragRect.bottom)/2 + snappedDy;
-              guides.push({
-                type: 'distance-indicator',
-                x1: s.right,
-                y1: midY,
-                x2: dragRect.left + snappedDx,
-                y2: midY,
-                text: Math.round(gap) + 'px'
-              });
-            }
-          } else if (s.left > dragRect.right + snappedDx) {
-            var gap = s.left - (dragRect.right + snappedDx);
-            if (gap > 0 && gap < 120) {
-              var midY = (dragRect.top + dragRect.bottom)/2 + snappedDy;
-              guides.push({
-                type: 'distance-indicator',
-                x1: dragRect.right + snappedDx,
-                y1: midY,
-                x2: s.left,
-                y2: midY,
-                text: Math.round(gap) + 'px'
-              });
-            }
-          }
-        }
-
-        // Check vertical alignment
-        var dLeft = Math.abs((dragRect.left + snappedDx) - s.left);
-        var dRight = Math.abs((dragRect.right + snappedDx) - s.right);
-        if (dLeft < 2 || dRight < 2) {
-          if (dragRect.top + snappedDy > s.bottom) {
-            var gap = (dragRect.top + snappedDy) - s.bottom;
-            if (gap > 0 && gap < 120) {
-              var midX = (dragRect.left + dragRect.right)/2 + snappedDx;
-              guides.push({
-                type: 'distance-indicator',
-                x1: midX,
-                y1: s.bottom,
-                x2: midX,
-                y2: dragRect.top + snappedDy,
-                text: Math.round(gap) + 'px'
-              });
-            }
-          } else if (s.top > dragRect.bottom + snappedDy) {
-            var gap = s.top - (dragRect.bottom + snappedDy);
-            if (gap > 0 && gap < 120) {
-              var midX = (dragRect.left + dragRect.right)/2 + snappedDx;
-              guides.push({
-                type: 'distance-indicator',
-                x1: midX,
-                y1: dragRect.bottom + snappedDy,
-                x2: midX,
-                y2: s.top,
-                text: Math.round(gap) + 'px'
-              });
-            }
-          }
-        }
-      }
-    }
-
-    return { dx: snappedDx, dy: snappedDy, guides: guides };
-  }
-
-  // Pixel-grid snap — separate final pass (spec constraint #5).
-  function resolvePixelGridSnap(x, y) {
-    return { x: Math.round(x), y: Math.round(y) };
-  }
-
-  // Collect fresh sibling rects from the same parent. Called on drag start.
-  function collectSiblingRects(el) {
-    var parent = el.parentNode;
-    if (!parent) return [];
-    var rects = [];
-    if (parent && parent.getBoundingClientRect && parent.tagName.toLowerCase() !== 'body' && parent.tagName.toLowerCase() !== 'html') {
-      rects.push(parent.getBoundingClientRect());
-    }
-    var children = parent.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
-    for (var i = 0; i < children.length; i++) {
-      if (children[i] === el) continue; // skip the dragged element itself
-      // Fresh getBoundingClientRect — never cached.
-      rects.push(children[i].getBoundingClientRect());
-    }
-    return rects;
-  }
-
-  function rafDragLoop() {
-    if (!isDragging || !dragEl) { rafId = null; return; }
-    // Compute snap every frame using FRESH rect from dragStartRect (captured on pointerdown).
-    // siblingRects are also captured fresh on pointerdown — do not reuse across drags.
-    var snap = resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects);
-    var snappedDx = snap.dx;
-    var snappedDy = snap.dy;
-
-    if (!snapDisabledForDrag) {
-      if (gridVisible) {
-        var rawLeft = initialLeft + snappedDx;
-        var rawTop = initialTop + snappedDy;
-        var snapL = Math.round(rawLeft / 8) * 8;
-        var snapT = Math.round(rawTop / 8) * 8;
-        snappedDx = snapL - initialLeft;
-        snappedDy = snapT - initialTop;
-      } else if (snapPixelEnabled) {
-        var rawLeft = initialLeft + snappedDx;
-        var rawTop = initialTop + snappedDy;
-        var snapL = Math.round(rawLeft);
-        var snapT = Math.round(rawTop);
-        snappedDx = snapL - initialLeft;
-        snappedDy = snapT - initialTop;
-      }
-    }
-
-    dragEl.style.transform = 'translate(' + snappedDx + 'px, ' + snappedDy + 'px)' + (dragBaseTransform ? ' ' + dragBaseTransform : '');
-    dragEl.style.zIndex = '9999';
-    window.parent.postMessage({ type: 'glide:drag-delta', dx: snappedDx, dy: snappedDy, guides: snap.guides }, '*');
-    rafId = requestAnimationFrame(rafDragLoop);
   }
 
   function selectPointerElement(target, isShift) {
@@ -1088,273 +425,50 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     } else {
       selected = target;
       target.setAttribute('__GLIDE_SELECTED_ATTR__', '');
-      sendMsgForAny('glide:element-selected', target, isShift);
+      sendMsg('glide:element-selected', target, isShift);
     }
   }
 
   document.addEventListener('pointerdown', function(e) {
     if (interactionMode) return;
     workbenchDrag.clearClick();
-    if (e.target.isContentEditable) {
-      return;
-    }
+    if (e.target.isContentEditable) return;
     var selectTarget = resolveElementAtPoint(e.clientX, e.clientY);
-    var isShift = !!e.shiftKey;
-
-    if (document.documentElement.hasAttribute('data-glide-workbench-overlay')) {
-      if (!selectTarget || !e.isPrimary || e.button !== 0) return;
-      if (!workbenchDrag.begin(e, selectTarget, function() { selectPointerElement(selectTarget, false); })) {
-        selectPointerElement(selectTarget, isShift);
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      return;
+    if (!selectTarget || !e.isPrimary || e.button !== 0) return;
+    if (!workbenchDrag.begin(e, selectTarget, function() { selectPointerElement(selectTarget, false); })) {
+      selectPointerElement(selectTarget, !!e.shiftKey);
     }
-
-    if (selectTarget) {
-      // Clear hover when starting a drag
-      if (hovered) {
-        hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
-        hovered = null;
-        window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
-      }
-
-      dragCandidate = selectTarget;
-      dragEl = null;
-      isDragging = false;
-      dragPointerId = e.pointerId;
-      startX = e.clientX;
-      startY = e.clientY;
-      currentDx = 0;
-      currentDy = 0;
-
-      selectPointerElement(selectTarget, isShift);
-
-      var cs = window.getComputedStyle(selectTarget);
-      initialPosition = cs.position;
-      initialMarginLeft = parseInt(cs.marginLeft) || 0;
-      initialMarginTop = parseInt(cs.marginTop) || 0;
-      var styleLeft = cs.left;
-      var styleTop = cs.top;
-      initialLeft = styleLeft === 'auto' ? 0 : (parseInt(styleLeft) || 0);
-      initialTop = styleTop === 'auto' ? 0 : (parseInt(styleTop) || 0);
-
-      var r = selectTarget.getBoundingClientRect();
-      dragStartRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
-      siblingRects  = collectSiblingRects(selectTarget);
-      snapDisabledForDrag = false; // reset; Ctrl/Cmd on pointermove will set this
-
-      e.preventDefault();
-      e.stopPropagation();
-    } else {
-      // Clear hover when starting a marquee selection
-      if (hovered) {
-        hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
-        hovered = null;
-        window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
-      }
-
-      isMarqueeing = true;
-      marqueeStartX = e.clientX;
-      marqueeStartY = e.clientY;
-      window.parent.postMessage({
-        type: 'glide:marquee-start',
-        x: marqueeStartX,
-        y: marqueeStartY
-      }, '*');
-      e.preventDefault();
-      e.stopPropagation();
-    }
+    e.preventDefault();
+    e.stopPropagation();
   }, true);
 
   document.addEventListener('pointermove', function(e) {
     if (interactionMode) return;
     if (workbenchDrag.move(e)) return;
-    if (dragCandidate && !isDragging) {
-      var moveDist = Math.hypot(e.clientX - startX, e.clientY - startY);
-      if (moveDist >= 3) {
-        isDragging = true;
-        dragEl = dragCandidate;
-        dragOriginalStyles = captureInlineStyles(dragEl, ['transform', 'z-index', 'transition', 'transition-property']);
-        var transform = window.getComputedStyle(dragEl).transform;
-        dragBaseTransform = transform && transform !== 'none' ? transform : '';
-        dragEl.style.setProperty('transition', 'none', 'important');
-        dragEl.style.setProperty('transition-property', 'none', 'important');
-        try { dragEl.setPointerCapture(dragPointerId); } catch(err) {}
-
-        var r = dragStartRect;
-        window.parent.postMessage({
-          type: 'glide:element-drag-start',
-          source: dragEl.getAttribute('__GLIDE_SOURCE_ATTR__'),
-          initialMarginLeft: initialMarginLeft,
-          initialMarginTop: initialMarginTop,
-          clientX: startX,
-          clientY: startY,
-          rect: {
-            x: r.left,
-            y: r.top,
-            width: r.width,
-            height: r.height
-          }
-        }, '*');
-
-        if (!rafId) rafId = requestAnimationFrame(rafDragLoop);
-      }
-    }
-
-    if (isDragging && dragEl) {
-      // Ctrl/Cmd held during drag disables object-snap dynamically
-      // (mirrors Figma's documented Ctrl/Cmd override behavior).
-      snapDisabledForDrag = !!(e.ctrlKey || e.metaKey);
-
-      currentDx = e.clientX - startX;
-      currentDy = e.clientY - startY;
-
-      if (selected !== dragEl) {
-        var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-        for (var i = 0; i < old.length; i++) {
-          old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
-        }
-        selected = dragEl;
-        dragEl.setAttribute('__GLIDE_SELECTED_ATTR__', '');
-        sendMsg('glide:element-selected', dragEl, false);
-      }
-
-      e.preventDefault();
-      e.stopPropagation();
-    } else if (isMarqueeing) {
-      window.parent.postMessage({
-        type: 'glide:marquee-move',
-        startX: marqueeStartX,
-        startY: marqueeStartY,
-        x: e.clientX,
-        y: e.clientY
-      }, '*');
-      e.preventDefault();
-      e.stopPropagation();
-    } else {
-      var el = resolveElementAtPoint(e.clientX, e.clientY);
-      if (el) {
-        if (hovered !== el || hoveredFromLayer) {
-          if (hovered) hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
-          hovered = el;
-          hoveredFromLayer = false;
-          el.setAttribute('__GLIDE_HOVER_ATTR__', '');
-          sendMsgForAny('glide:element-hovered', el);
-        }
-      } else if (hovered) {
-        hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
-        hovered = null;
+    var el = resolveElementAtPoint(e.clientX, e.clientY);
+    if (el) {
+      if (hovered !== el || hoveredFromLayer) {
+        if (hovered) hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
+        hovered = el;
         hoveredFromLayer = false;
-        window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
+        el.setAttribute('__GLIDE_HOVER_ATTR__', '');
+        sendMsg('glide:element-hovered', el);
       }
+    } else if (hovered) {
+      hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
+      hovered = null;
+      hoveredFromLayer = false;
+      window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
     }
   }, true);
 
   document.addEventListener('pointerup', function(e) {
     if (interactionMode) return;
-    if (workbenchDrag.end(e)) return;
-    if (isDragging && dragEl) {
-      isDragging = false;
-      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-      try { dragEl.releasePointerCapture(e.pointerId); } catch(err) {}
-
-      // Apply snap to get the final snapped deltas.
-      var snapResult = resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects);
-      var finalDx = snapResult.dx;
-      var finalDy = snapResult.dy;
-
-      // Pixel-grid snap: separate final pass after object-snap (spec constraint #5).
-      if (!snapDisabledForDrag) {
-        if (gridVisible) {
-          var rawLeft = initialLeft + finalDx;
-          var rawTop = initialTop + finalDy;
-          var snapL = Math.round(rawLeft / 8) * 8;
-          var snapT = Math.round(rawTop / 8) * 8;
-          finalDx = snapL - initialLeft;
-          finalDy = snapT - initialTop;
-        } else if (snapPixelEnabled) {
-          var rawLeft = initialLeft + finalDx;
-          var rawTop = initialTop + finalDy;
-          var snapL = Math.round(rawLeft);
-          var snapT = Math.round(rawTop);
-          finalDx = snapL - initialLeft;
-          finalDy = snapT - initialTop;
-        }
-      }
-
-      var finalLeft = initialLeft + finalDx;
-      var finalTop  = initialTop  + finalDy;
-
-      // Clear guide lines on drag end.
-      window.parent.postMessage({ type: 'glide:snap-guides-clear' }, '*');
-
-      dragEl.style.setProperty('position', initialPosition === 'static' ? 'relative' : initialPosition, 'important');
-      dragEl.style.setProperty('left', finalLeft + 'px', 'important');
-      dragEl.style.setProperty('top', finalTop + 'px', 'important');
-      restoreInlineStyles(dragEl, dragOriginalStyles);
-      dragOriginalStyles = null;
-      dragBaseTransform = '';
-
-      var finalR = dragEl.getBoundingClientRect();
-
-      window.parent.postMessage({
-        type: 'glide:element-drag-end',
-        clientX: e.clientX,
-        clientY: e.clientY,
-        outsideViewport: e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth || e.clientY > window.innerHeight,
-        layoutPosition: initialPosition,
-        source: dragEl.getAttribute('__GLIDE_SOURCE_ATTR__'),
-        dx: finalLeft,
-        dy: finalTop,
-        rect: {
-          x: finalR.left,
-          y: finalR.top,
-          width: finalR.width,
-          height: finalR.height
-        }
-      }, '*');
-
-      dragEl = null;
-      dragCandidate = null;
-      e.preventDefault();
-      e.stopPropagation();
-    } else if (isMarqueeing) {
-      isMarqueeing = false;
-      wasMarqueeing = true;
-      setTimeout(function() { wasMarqueeing = false; }, 50);
-      var isShift = e.shiftKey || e.ctrlKey || e.metaKey;
-      window.parent.postMessage({
-        type: 'glide:marquee-end',
-        startX: marqueeStartX,
-        startY: marqueeStartY,
-        endX: e.clientX,
-        endY: e.clientY,
-        isRightToLeft: (e.clientX < marqueeStartX),
-        isShift: isShift
-      }, '*');
-      e.preventDefault();
-      e.stopPropagation();
-    } else {
-      if (dragCandidate) {
-        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-        dragCandidate = null;
-      }
-      dragEl = null;
-      isDragging = false;
-    }
+    workbenchDrag.end(e);
   }, true);
 
   document.addEventListener('lostpointercapture', function(e) { workbenchDrag.cancel(e.pointerId); }, true);
-  document.addEventListener('pointercancel', function(e) {
-    if (workbenchDrag.cancel(e.pointerId)) return;
-    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-    if (dragEl) restoreInlineStyles(dragEl, dragOriginalStyles);
-    dragOriginalStyles = null;
-    dragEl = dragCandidate = null;
-    isDragging = isMarqueeing = false;
-    window.parent.postMessage({ type: 'glide:snap-guides-clear' }, '*');
-  }, true);
+  document.addEventListener('pointercancel', function(e) { workbenchDrag.cancel(e.pointerId); }, true);
 
   document.addEventListener('contextmenu', function(e) {
     if (interactionMode) return;
@@ -1402,15 +516,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (el) {
       e.preventDefault();
       e.stopPropagation();
-    } else if (!e.target.closest('#glide-context-menu')) {
-      if (!wasMarqueeing) {
-        var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-        for (var i = 0; i < old.length; i++) {
-          old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
-        }
-        selected = null;
-        window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
+    } else {
+      var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
+      for (var i = 0; i < old.length; i++) {
+        old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
       }
+      selected = null;
+      window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
     }
   }, true);
 
@@ -1478,11 +590,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
               previousValue: originalText || '',
               value: value
             }, '*');
-            window.parent.postMessage({
-              type: 'glide:text-edited',
-              source: src,
-              value: newText
-            }, '*');
           } else if (el.textContent !== originalText) {
             el.textContent = originalText;
           }
@@ -1531,14 +638,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (action) {
       e.preventDefault();
       window.parent.postMessage({ type: 'glide:editor-shortcut', action: action }, '*');
-    }
-    if (e.key === 'Alt') {
-      window.parent.postMessage({ type: 'glide:alt-state', pressed: true }, '*');
-    }
-  });
-  window.addEventListener('keyup', function(e) {
-    if (e.key === 'Alt') {
-      window.parent.postMessage({ type: 'glide:alt-state', pressed: false }, '*');
     }
   });
 
@@ -1624,13 +723,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       }
       return;
     }
-    if (e.data.type === 'glide:scroll-by') {
-      window.scrollBy({
-        top: e.data.y,
-        left: e.data.x,
-        behavior: 'auto'
-      });
-    }
     if (e.data.type === 'glide:optimistic-text') {
       var textTarget = e.data.instanceId ? elementInstances.find(e.data.instanceId) : resolveElementById(e.data.source || e.data.id);
       if (textTarget && typeof e.data.value === 'string') {
@@ -1639,17 +731,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       }
     }
     if (e.data.type === 'glide:clear-text-preview') previewOverrides.clearText(e.data.keep);
-    if (e.data.type === 'glide:optimistic-style') {
-      var el = resolveElementById(e.data.id);
-      if (el) {
-        var styles = e.data.styles || {};
-        for (var prop in styles) {
-          if (styles.hasOwnProperty(prop)) {
-            el.style[prop] = styles[prop];
-          }
-        }
-      }
-    }
     if (e.data.type === 'glide:preview-style' || e.data.type === 'glide:clear-preview') {
       var previewSource = e.data.sourceId || e.data.id;
       var previewTarget = e.data.instanceId ? elementInstances.find(e.data.instanceId) : resolveElementById(previewSource);
@@ -1664,116 +745,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       }
       return;
     }
-    if (e.data.type === 'glide:resize-start') {
-      var el = resolveElementById(e.data.source);
-      if (el) {
-        if (!el.__glide_resize_styles__) el.__glide_resize_styles__ = captureInlineStyles(el, ['transition', 'transition-property']);
-        el.style.setProperty('transition', 'none', 'important');
-        el.style.setProperty('transition-property', 'none', 'important');
-      }
-    }
-    if (e.data.type === 'glide:resize-end') {
-      var el = resolveElementById(e.data.source);
-      if (el) {
-        requestAnimationFrame(function() {
-          requestAnimationFrame(function() {
-            if (el) {
-              restoreInlineStyles(el, el.__glide_resize_styles__);
-              delete el.__glide_resize_styles__;
-            }
-          });
-        });
-      }
-    }
-    if (e.data.type === 'glide:update-user-guides') {
-      userGuides = e.data.guides || [];
-    }
-    if (e.data.type === 'glide:set-snap-object') {
-      snapObjectEnabled = !!e.data.enabled;
-    }
-    if (e.data.type === 'glide:set-snap-pixel') {
-      snapPixelEnabled = !!e.data.enabled;
-    }
-    if (e.data.type === 'glide:set-grid-visible') {
-      gridVisible = !!e.data.enabled;
-    }
-    if (e.data.type === 'glide:select-marquee') {
-      var x = e.data.x;
-      var y = e.data.y;
-      var w = e.data.w;
-      var h = e.data.h;
-      var isRightToLeft = e.data.isRightToLeft;
-      var isShift = e.data.isShift;
-      var elements = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
-      var newSelections = [];
-      for (var i = 0; i < elements.length; i++) {
-        var el = elements[i];
-        var elRect = el.getBoundingClientRect();
-        if (isRightToLeft) {
-          var overlaps = !(elRect.left > x + w || elRect.right < x || elRect.top > y + h || elRect.bottom < y);
-          if (overlaps) {
-            newSelections.push(el.getAttribute('__GLIDE_SOURCE_ATTR__'));
-          }
-        } else {
-          var enclosed = (elRect.left >= x && elRect.right <= x + w && elRect.top >= y && elRect.bottom <= y + h);
-          if (enclosed) {
-            newSelections.push(el.getAttribute('__GLIDE_SOURCE_ATTR__'));
-          }
-        }
-      }
-      if (!isShift) {
-        var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-        for (var i = 0; i < old.length; i++) {
-          old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
-        }
-      }
-      newSelections.forEach(function(src) {
-        var el = document.querySelector('[__GLIDE_SOURCE_ATTR__="' + src + '"]');
-        if (el) {
-          el.setAttribute('__GLIDE_SELECTED_ATTR__', '');
-        }
-      });
-      var allSelected = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-      if (allSelected.length > 0) {
-        window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
-        for (var i = 0; i < allSelected.length; i++) {
-          sendMsg('glide:element-selected', allSelected[i], true);
-        }
-      } else if (!isShift) {
-        window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
-      }
-    }
-    if (e.data.type === 'glide:select-elements-batch') {
-      var sources = e.data.sources || [];
-      var isShift = e.data.isShift;
-      if (!isShift) {
-        var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-        for (var i = 0; i < old.length; i++) {
-          old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
-        }
-      }
-      sources.forEach(function(src) {
-        var el = document.querySelector('[__GLIDE_SOURCE_ATTR__="' + src + '"]');
-        if (el) {
-          el.setAttribute('__GLIDE_SELECTED_ATTR__', '');
-        }
-      });
-      var allSelected = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-      if (allSelected.length > 0) {
-        window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
-        for (var i = 0; i < allSelected.length; i++) {
-          sendMsg('glide:element-selected', allSelected[i], true);
-        }
-      } else if (!isShift) {
-        window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
-      }
-    }
-    if (e.data.type === 'glide:request-dom-tree') {
-      sendDOMTree();
-    }
-    if (e.data.type === 'glide:request-scene-nodes') {
-      sendDOMTree();
-    }
+
 
     function resolveElementById(targetId) {
       if (!targetId) return null;
@@ -1848,23 +820,11 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       }
       selected = null;
     }
-    if (e.data.type === 'glide:refresh-selection') {
-      if (window.__glide_refresh_selection__) {
-        window.__glide_refresh_selection__();
-      }
-    }
   });
   document.addEventListener('dragstart', function(e) {
     if (interactionMode) return;
     // Prevent native dragging of buttons, links, images, etc. inside the iframe
     e.preventDefault();
-  }, true);
-
-  document.addEventListener('selectstart', function(e) {
-    // Prevent text selection highlight during active element dragging
-    if (isDragging) {
-      e.preventDefault();
-    }
   }, true);
 
   document.addEventListener('pointerleave', function(e) {
@@ -1899,7 +859,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // Real-time selection outline alignment loop
   var lastSentRect = null;
   function updateSelectionLoop() {
-    if (selected && selected.isConnected !== false && !isDragging && !interactionMode) {
+    if (selected && selected.isConnected !== false && !interactionMode) {
       var r = selected.getBoundingClientRect();
       if (!lastSentRect ||
           lastSentRect.left !== r.left ||
@@ -1945,7 +905,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       if (!relevant || mutationFrame !== null) return;
       mutationFrame = requestAnimationFrame(function() {
         mutationFrame = null;
-        if (isDragging || window.__glide_inline_editing__) return;
+        if (window.__glide_inline_editing__) return;
         sendReadyState();
         // The tree goes first: it tells the editor the page re-rendered, so the stamps that follow are current.
         if (treeDirty) { treeDirty = false; sendDOMTree(stampsDirty); stampsDirty = false; }
@@ -1961,22 +921,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       characterData: true
     });
   }
-
-  // Post document height back to parent on load, resize, and DOM mutations
-  var lastHeight = 0;
-  function sendHeight() {
-    var h = document.body ? document.body.scrollHeight : 0;
-    if (h && h !== lastHeight) {
-      lastHeight = h;
-      window.parent.postMessage({ type: 'glide:document-height', height: h }, '*');
-    }
-  }
-  window.addEventListener('load', sendHeight);
-  window.addEventListener('resize', sendHeight);
-  if (typeof ResizeObserver !== 'undefined' && document.body) {
-    new ResizeObserver(sendHeight).observe(document.body);
-  }
-  setInterval(sendHeight, 500);
 
   // Start polling to send ready state as soon as elements exist
   readyInterval = setInterval(sendReadyState, 200);
