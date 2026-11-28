@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { CanvasAbsoluteBasis, CanvasBox, CanvasLanding, WorkbenchDrag } from '@srivarsank/core';
 import { absoluteMoveStyles, moveLayer, parseTranslate, type CanvasGuide, type MoveMode, type Point } from './canvas-move.js';
 import type { EditorSession } from './session.js';
@@ -6,6 +6,7 @@ import { canEditCanvasSelection, canInsert, type InsertTool, type LayerMove, typ
 import { chooseCanvasLanding, layerMoveTargets } from './layer-reorder.js';
 import { sizeStyles } from './sizing.js';
 import { ContextMenu } from './context-menu.js';
+import type { StyleScope } from './inspector-source.js';
 import './canvas-editing.css';
 
 const handles = [
@@ -36,6 +37,7 @@ interface Drag {
   y: number;
   scale: number;
   mode: MoveMode;
+  styleScope: StyleScope;
   frame?: number;
   preview?: { styles: Styles; alignment: Partial<Point> };
   previewed?: boolean;
@@ -114,27 +116,32 @@ function InsertCanvas({ editor, tool, scale, moveMode }: {
   </div>;
 }
 
-export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMode, guides = noGuides }: {
+export function CanvasEditing({ editor, snapshot, scale, viewportWidth, viewportHeight, moveMode, styleScope, guides = noGuides }: {
   editor: EditorSession;
   snapshot: ReturnType<EditorSession['getSnapshot']>;
   scale: number;
+  viewportWidth: number;
   viewportHeight: number;
   moveMode: MoveMode;
+  styleScope: StyleScope;
   guides?: readonly CanvasGuide[];
 }) {
   const { selection } = snapshot;
   const current = useRef<Drag | null>(null);
+  const liveScope = useRef(styleScope);
   const settling = useRef(false);
   const targets = useMemo(() => layerMoveTargets(snapshot.layers), [snapshot.layers]);
   const [landing, setLanding] = useState<CanvasLanding | null>(null);
   const [alignment, setAlignment] = useState<Partial<Point>>({});
-  const canEdit = !snapshot.insertTool && canEditCanvasSelection(snapshot, selection);
+  const canEdit = !snapshot.insertTool && styleScope.ready && styleScope.width === viewportWidth && canEditCanvasSelection(snapshot, selection);
   const rect = selection?.rect;
   const hasHandles = snapshot.sourceReady && selection?.sharedInstances === 1;
   const translate = parseTranslate(selection?.styles.translate);
   const movement = hasHandles && rect && rect.width > 0 && rect.height > 0
     && translate && CSS.supports('translate', '1px 1px') ? { rect, translate } : null;
   const dragTarget = canEdit && movement ? selection.instanceId : null;
+
+  useLayoutEffect(() => { liveScope.current = styleScope; }, [styleScope]);
 
   useEffect(() => {
     editor.setCanvasDragTarget(dragTarget, scale);
@@ -168,15 +175,17 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
 
   useEffect(() => {
     const resize = current.current;
-    if (resize && (!canEdit || resize.scale !== scale || resize.mode !== moveMode || resize.target.instanceId !== selection.instanceId
+    if (resize && (!canEdit || resize.styleScope !== styleScope || resize.scale !== scale || resize.mode !== moveMode
+        || resize.target.instanceId !== selection.instanceId
         || resize.target.source !== selection.source)) reset();
-  }, [canEdit, reset, scale, moveMode, selection]);
+  }, [canEdit, reset, scale, moveMode, selection, styleScope]);
 
-  async function save(target: Selection, styles: Styles) {
-    if (!Object.keys(styles).length || !canEditCanvasSelection(editor.getSnapshot(), target)) return;
+  async function save(target: Selection, styles: Styles, scope: StyleScope) {
+    if (!Object.keys(styles).length || liveScope.current !== scope || !canEditCanvasSelection(editor.getSnapshot(), target)) return;
     editor.reportActionError(null);
     try {
-      await editor.writeStyles(target, styles);
+      if (scope.destination) await editor.writeCssStyles(target, scope.destination, styles);
+      else await editor.writeStyles(target, styles);
     } catch (error) {
       editor.reportActionError((error instanceof Error ? error.message : 'Glide could not update the layer.').replace(/^[A-Z_]+: /, ''));
     }
@@ -197,6 +206,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
       y: event.clientY,
       scale,
       mode: moveMode,
+      styleScope,
     };
   }
 
@@ -242,7 +252,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     if (!resize || resize.pointerId !== event.pointerId) return;
     if (!resize.preview && !Object.keys(editAt(resize, event).styles).length) return;
     resize.preview = editAt(resize, event, true);
-    if (!('direction' in resize.gesture)) {
+    if (!('direction' in resize.gesture) && !resize.styleScope.destination) {
       if (resize.mode === 'auto' && resize.layerMove === undefined) resize.layerMove = editor.prepareLayerMove(resize.target.instanceId);
       resize.point = dragPoint(resize, event);
     }
@@ -257,10 +267,10 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     });
   }
 
-  async function saveAbsolute(target: Selection, basis: CanvasAbsoluteBasis | undefined, desired: Point) {
+  async function saveAbsolute(target: Selection, basis: CanvasAbsoluteBasis | undefined, desired: Point, scope: StyleScope) {
     const placement = basis && absoluteMoveStyles(basis, desired);
     if (!placement) throw new Error('Glide could not determine the absolute position for this layer.');
-    await save(target, placement);
+    await save(target, placement, scope);
   }
 
   async function finish(event: DragPoint) {
@@ -274,8 +284,8 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
       editor.selectCanvasPoint(currentPoint, !!drag.isShift);
       return;
     }
-    if (!point) {
-      await save(drag.target, styles);
+    if (!point || (drag.styleScope.destination && drag.mode === 'auto')) {
+      await save(drag.target, styles, drag.styleScope);
       return;
     }
 
@@ -284,11 +294,11 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
       const absolute = drag.mode === 'absolute';
       const result = await editor.canvasPlacement(drag.target.instanceId, point, absolute);
       const live = editor.getSnapshot();
-      if (!canEditCanvasSelection(live, drag.target)) return;
+      if (liveScope.current !== drag.styleScope || !canEditCanvasSelection(live, drag.target)) return;
       if (!result) throw new Error('The preview could not resolve this drop. Try again.');
       if (absolute) {
         if (!desired) return;
-        await saveAbsolute(drag.target, result.absolute, desired);
+        await saveAbsolute(drag.target, result.absolute, desired, drag.styleScope);
         return;
       }
       const destination = chooseCanvasLanding(targets, drag.target.instanceId, result.candidates);
@@ -303,7 +313,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
         await editor.reorderLayer(drag.layerMove, insertion.id, insertion.position, flow);
       } else {
         if (destination?.layout === 'flex') throw new Error('This layout does not have a source-backed insertion point.');
-        await save(drag.target, styles);
+        await save(drag.target, styles, drag.styleScope);
       }
     } catch (error) {
       editor.reportActionError(error instanceof Error ? error.message : 'Glide could not place the layer.');
@@ -318,7 +328,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
       if (active || settling.current || !canEdit || !movement || selection.instanceId !== event.instanceId) return;
       current.current = {
         target: selection, gesture: movement, pointerId: event.pointerId,
-        x: event.clientX, y: event.clientY, scale, mode: moveMode,
+        x: event.clientX, y: event.clientY, scale, mode: moveMode, styleScope,
       };
     } else if (active && !active.handle && active.pointerId === event.pointerId && active.target.instanceId === event.instanceId) {
       if (event.phase === 'move') move(event);
@@ -340,7 +350,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
       const desired = { x: gesture.rect.x + delta.x, y: gesture.rect.y + delta.y };
       try {
         const result = await editor.canvasPlacement(selection.instanceId, desired, true);
-        await saveAbsolute(selection, result?.absolute, desired);
+        await saveAbsolute(selection, result?.absolute, desired, styleScope);
       } catch (error) {
         editor.reportActionError(error instanceof Error ? error.message : 'Glide could not place the layer.');
       } finally {
@@ -352,7 +362,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
       : { translate: moveLayer(gesture.rect, gesture.translate, delta, noGuides, 0).translate };
     if (!Object.keys(styles).length) return;
     event.preventDefault();
-    void save(selection, styles);
+    void save(selection, styles, styleScope);
   }
 
   const menu = <ContextMenu editor={editor} snapshot={snapshot} />;

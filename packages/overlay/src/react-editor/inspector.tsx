@@ -11,7 +11,7 @@ import type { EditorSnapshot } from './editor-model.js';
 import { BatchInspector } from './inspector-batch.js';
 import { MetricRow, StyleInput, StyleSelect, useStyleAction, ValueRow, type FieldContext } from './inspector-fields.js';
 import { FlexLayoutControls } from './inspector-layout.js';
-import { inspectorSelectionKey, useInspectorSource } from './inspector-source.js';
+import { inspectorSelectionKey, useInspectorSource, type StyleScope } from './inspector-source.js';
 import { proportionalSize, sizeMode, sizeRatio, type SizeAxis, type SizeMode } from './sizing.js';
 
 type Snapshot = EditorSnapshot;
@@ -314,26 +314,26 @@ export function SaveHint({ snapshot }: { snapshot: Snapshot }) {
     : null;
 }
 
-type InspectorProps = { editor: EditorSession; snapshot: Snapshot; hasHeader?: boolean };
+type InspectorProps = { editor: EditorSession; snapshot: Snapshot; styleScope: StyleScope; hasHeader?: boolean };
 
 // Hover and preview scrolling change the snapshot many times a second, but the
 // inspector never reads them. Skip those renders of the whole property form.
 const ignoredSnapshotKeys = new Set<keyof Snapshot>(['hovered', 'previewScroll', 'previewScrolling']);
 function sameInspectorProps(previous: InspectorProps, next: InspectorProps) {
-  if (previous.editor !== next.editor || previous.hasHeader !== next.hasHeader) return false;
+  if (previous.editor !== next.editor || previous.hasHeader !== next.hasHeader || previous.styleScope !== next.styleScope) return false;
   return (Object.keys(next.snapshot) as (keyof Snapshot)[])
     .every(key => ignoredSnapshotKeys.has(key) || Object.is(previous.snapshot[key], next.snapshot[key]));
 }
 
 export const Inspector = memo(InspectorView, sameInspectorProps);
 
-function InspectorView({ editor, snapshot, hasHeader = true }: InspectorProps) {
+function InspectorView({ editor, snapshot, styleScope, hasHeader = true }: InspectorProps) {
   const { selection } = snapshot;
   const baseDisabled = snapshot.connection !== 'ready' || snapshot.saving || snapshot.interacting;
   const disabled = baseDisabled || !snapshot.sourceReady
     || (snapshot.stagedMode && selection?.sharedInstances !== 1);
   const { styleAccess, sourceControl, sourcePending, sourceKey, textEditable } = useInspectorSource(
-    editor, snapshot.selectedIds.length < 2 ? selection : null, snapshot.sourceReady, disabled, snapshot.stagedMode,
+    editor, snapshot.selectedIds.length < 2 ? selection : null, snapshot.sourceReady, disabled, snapshot.stagedMode, styleScope,
   );
   const context = selection && { editor, selection, disabled: disabled || sourcePending, styleAccess };
   const display = styleAccess?.read('display') || selection?.styles.display;

@@ -1,9 +1,9 @@
-import { startTransition, useActionState, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Selector } from '@astryxdesign/core/Selector';
 import { camelToKebab, type InspectorRule } from '@srivarsank/core';
 import type { FieldContext } from './inspector-fields.js';
 import type { EditorSession } from './session.js';
-import type { CssDestination, Selection } from './editor-model.js';
+import { layerPath, type CssDestination, type EditorSnapshot, type Selection } from './editor-model.js';
 
 export function inspectorSelectionKey(selection: Selection) {
   return selection.sharedInstances > 1 ? selection.instanceId
@@ -14,28 +14,83 @@ function formatRule(rule: InspectorRule) {
   return `${rule.selector} · ${rule.media ?? 'Base'} · ${rule.file.split(/[\\/]/).at(-1)}`;
 }
 
+function ruleKey(rule: InspectorRule) {
+  return JSON.stringify([rule.file, rule.selector, rule.media]);
+}
+
+const noRules: readonly InspectorRule[] = [];
+
+/** One style destination for the properties panel and canvas gestures. */
+export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, width: number) {
+  const { selection, layers, previewPath, styleRulesRevision } = snapshot;
+  const instance = selection && snapshot.selectedIds.length === 1 && snapshot.sourceReady
+    ? selection.instanceId : undefined;
+  const layer = instance && JSON.stringify([instance, previewPath]);
+  const ancestorClasses = useMemo(() => instance && layerPath(layers, instance)?.map(node => node.className), [layers, instance]);
+  const request = layer && JSON.stringify([layer, width, styleRulesRevision, ancestorClasses]);
+  const [found, setFound] = useState<{ request: string; rules?: InspectorRule[]; error?: string }>();
+  const [choice, setChoice] = useState<{ layer: string; value: string }>();
+  const [loaded, setLoaded] = useState<{ request: string; key: string; destination?: CssDestination; error?: string }>();
+
+  useEffect(() => {
+    if (!instance || !request) return;
+    let current = true;
+    void editor.styleRules(instance).then(
+      rules => { if (current) setFound({ request, rules }); },
+      error => { if (current) setFound({ request, error: error.message }); },
+    );
+    return () => { current = false; };
+  }, [editor, instance, request]);
+
+  const ruleList = found?.request === request ? found : undefined;
+  const rules = ruleList?.rules ?? noRules;
+  const preferred = choice && choice.layer === layer ? choice.value : 'auto';
+  const activeRules = rules.filter(rule => rule.matchesViewport);
+  const autoRule = activeRules.every(rule => rule.selector === activeRules[0]?.selector) ? activeRules.at(-1) : undefined;
+  const rule = preferred === 'auto' ? autoRule : rules.find(rule => ruleKey(rule) === preferred);
+  const key = rule ? ruleKey(rule) : undefined;
+  const current = request === loaded?.request && loaded?.key === key ? loaded : undefined;
+  const destination = current?.destination;
+  const digest = destination && editor.sourceDigest(destination.source.file);
+  const stale = !!destination && digest !== destination.source.digest;
+
+  useEffect(() => {
+    if (!request || !rule || !key || (destination && !stale)) return;
+    let current = true;
+    void editor.readCssRule(rule).then(
+      destination => { if (current) setLoaded({ request, key, destination }); },
+      error => { if (current) setLoaded({ request, key, error: error.message }); },
+    );
+    return () => { current = false; };
+  }, [editor, request, rule, key, destination, stale, digest]);
+
+  const choose = useCallback((value: string) => {
+    if (layer) setChoice({ layer, value });
+  }, [layer]);
+  let issue = preferred === 'inline' ? undefined : ruleList?.error ?? current?.error;
+  if (!issue && ruleList?.rules && !rule) {
+    if (preferred === 'auto' && activeRules.length > 1) issue = 'Several media rules match. Choose one to edit.';
+    else if (preferred !== 'auto' && preferred !== 'inline') issue = 'Choose an available CSS rule.';
+  }
+  const pending = !!layer && preferred !== 'inline' && !issue && (!ruleList || (!!rule && (!destination || stale)));
+  const ready = !!layer && !pending && !issue;
+  const autoLabel = autoRule ? `Auto · ${formatRule(autoRule)}`
+    : activeRules.length ? 'Auto · Choose a rule' : ruleList?.rules ? 'Auto · Inline' : 'Auto';
+  return useMemo(() => ({
+    width, rules, preferred, rule, destination, choose, issue, pending, ready, autoLabel,
+  }), [width, rules, preferred, rule, destination, choose, issue, pending, ready, autoLabel]);
+}
+
+export type StyleScope = ReturnType<typeof useStyleScope>;
+
 export function useInspectorSource(
-  editor: EditorSession, selection: Selection | null, ready: boolean, disabled: boolean, stagedMode: boolean,
+  editor: EditorSession, selection: Selection | null, ready: boolean, disabled: boolean, stagedMode: boolean, scope: StyleScope,
 ) {
-  const [rules, setRules] = useState<InspectorRule[]>([]);
   const [inline, setInline] = useState<{ key: string; declarations: Record<string, string>; textEditable?: boolean }>();
-  const [destination, setDestination] = useState<CssDestination>();
-  const [reloadError, setReloadError] = useState<string>();
   const [generation, refreshInline] = useState(0);
   const instance = selection?.instanceId;
   const source = selection?.source;
   const selectionKey = selection && inspectorSelectionKey(selection);
-
-  useEffect(() => {
-    let current = true;
-    setRules([]);
-    setDestination(undefined);
-    setReloadError(undefined);
-    if (selection && ready) void editor.styleRules(selection).then(value => {
-      if (current) setRules(value);
-    }).catch(() => {});
-    return () => { current = false; };
-  }, [editor, instance, ready]);
 
   useEffect(() => {
     let current = true;
@@ -45,40 +100,7 @@ export function useInspectorSource(
     return () => { current = false; };
   }, [editor, instance, source, selectionKey, ready, generation]);
 
-  const [error, choose, pending] = useActionState(async (_: string | null, index: string) => {
-    if (index === 'inline') {
-      setDestination(undefined);
-      return null;
-    }
-    setReloadError(undefined);
-    const rule = rules[Number(index)];
-    if (!rule) return 'This CSS rule is no longer available.';
-    try {
-      const selected = await editor.readCssRule(rule);
-      if (editor.getSnapshot().selection?.instanceId !== instance) return null;
-      setDestination(selected);
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : 'Glide could not read this CSS rule.';
-    }
-  }, null);
-
-  const scoped = destination && rules.includes(destination.rule) ? destination : undefined;
-  const digest = scoped && editor.sourceDigest(scoped.source.file);
-  const needsReload = !!scoped && scoped.source.digest !== digest;
-  useEffect(() => {
-    if (!scoped || !needsReload) return;
-    let current = true;
-    setReloadError(undefined);
-    void editor.readCssRule(scoped.rule).then(value => {
-      if (current) setDestination(previous => previous === scoped ? value : previous);
-    }, error => {
-      if (current) setReloadError(error instanceof Error ? error.message : 'Glide could not refresh this CSS rule.');
-    });
-    return () => { current = false; };
-  }, [editor, scoped, needsReload, digest]);
-
-  const preferred = scoped ? String(rules.indexOf(scoped.rule)) : 'inline';
+  const scoped = scope.destination;
   const draftInline = selection ? editor.inlineValues(selection) : {};
   const inlineSource = inline?.key === selectionKey ? inline : undefined;
   const authored = { ...inlineSource?.declarations, ...draftInline };
@@ -95,6 +117,7 @@ export function useInspectorSource(
       await styleAccess?.writeMany?.({ [property]: value });
     },
     async writeMany(styles) {
+      if (!scope.ready) throw new Error('Choose an editing source before changing styles.');
       if (scoped) {
         await editor.writeCssStyles(selection, scoped, styles);
       } else {
@@ -102,7 +125,7 @@ export function useInspectorSource(
         if (!stagedMode) refreshInline(value => value + 1);
       }
     },
-    canReset(property) { return !scoped && authored[property] != null; },
+    canReset(property) { return scope.ready && !scoped && authored[property] != null; },
     async reset(property) {
       await editor.resetInlineStyle(selection, property);
       if (!stagedMode) refreshInline(value => value + 1);
@@ -113,18 +136,20 @@ export function useInspectorSource(
     <section className="inspector-section" aria-label="Style source">
       <div className="inspector-row">
         <span>Edit in</span>
-        <Selector label="Edit styles in" isLabelHidden width="100%" size="sm" value={preferred}
-          options={[{ value: 'inline', label: 'This layer (inline)' }, ...rules.map((rule, index) => ({
-            value: String(index), label: formatRule(rule),
-          }))]} onChange={next => { if (next) startTransition(() => choose(next)); }}
-          isDisabled={disabled || pending} isLoading={pending} />
+        <Selector label="Edit styles in" isLabelHidden width="100%" size="sm"
+          value={scope.preferred === 'auto' || scope.preferred === 'inline' || scope.rule ? scope.preferred : ''}
+          options={[{ value: 'auto', label: scope.autoLabel }, { value: 'inline', label: 'This layer (inline)' },
+            ...scope.rules.map(rule => ({ value: ruleKey(rule), label: formatRule(rule) }))]}
+          onChange={next => { if (next) scope.choose(next); }}
+          isDisabled={disabled} isLoading={scope.pending} />
       </div>
       {scoped && <p className="panel-message">
         All elements matching this rule are affected.{stagedMode && ' The canvas updates after Apply.'}
       </p>}
-      {(error || reloadError) && <p className="field-error" role="alert">{error || reloadError}</p>}
+      {scope.issue && <p className="field-error" role="alert">{scope.issue}</p>}
     </section>
   ) : null;
 
-  return { styleAccess, sourceControl, sourcePending: pending || needsReload, sourceKey: preferred, textEditable: inlineSource?.textEditable === true };
+  return { styleAccess, sourceControl, sourcePending: !scope.ready,
+    sourceKey: scope.rule ? ruleKey(scope.rule) : 'inline', textEditable: inlineSource?.textEditable === true };
 }

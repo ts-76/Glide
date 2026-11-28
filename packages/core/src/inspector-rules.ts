@@ -3,24 +3,27 @@ export interface InspectorRule {
   file: string;
   selector: string;
   media: string | null;
+  matchesViewport?: true;
 }
 
 export function inspectorRules(win: Window, element: Element): InspectorRule[] {
   const result: InspectorRule[] = [];
   const seen = new Set<string>();
-  function add(rules: CSSRuleList, file: string, media: string | null) {
+  function add(rules: CSSRuleList, file: string, media: string | null, matchesViewport = false) {
     for (const rule of Array.from(rules)) {
       if (result.length >= 60) return;
       if (!media && rule.type === 4) {
         const mediaRule = rule as CSSMediaRule;
-        add(mediaRule.cssRules, file, mediaRule.conditionText);
+        const matchesWidth = Array.from(mediaRule.media).some(query =>
+          /[\s(](?:(?:min|max)-)?width(?=[\s:)=<>])/i.test(query) && win.matchMedia(query).matches);
+        add(mediaRule.cssRules, file, mediaRule.conditionText, matchesWidth);
       } else if (rule.type === 1) {
         const selector = (rule as CSSStyleRule).selectorText;
         if (!selector || selector.length > 1024) continue;
         try {
           if (element.matches(selector)) {
             const key = JSON.stringify([file, selector, media]);
-            if (!seen.has(key)) result.push({ file, selector, media });
+            if (!seen.has(key)) result.push({ file, selector, media, ...(matchesViewport && { matchesViewport: true }) });
             seen.add(key);
           }
         } catch { /* CSSOM selector is unavailable to matches(). */ }

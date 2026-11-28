@@ -15,7 +15,8 @@ const { glideSourceStamping } = await import(pathToFileURL(path.join(repo, 'dist
 
 const project = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-hosted-check-')));
 fs.writeFileSync(path.join(project, 'index.html'), '<html><head></head><body><script type="module" src="/App.tsx"></script></body></html>');
-fs.writeFileSync(path.join(project, 'App.tsx'), `function h(tag, attrs, ...children) {
+fs.writeFileSync(path.join(project, 'App.tsx'), `import './responsive.css';
+function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
     if (key === 'style') Object.assign(el.style, value);
@@ -26,8 +27,24 @@ fs.writeFileSync(path.join(project, 'App.tsx'), `function h(tag, attrs, ...child
 document.body.append(<button style={{ width: '160px', height: '60px' }}>Hosted button</button>);
 document.body.append(<span>Hosted note</span>);
 document.body.append(<ol>{['First hosted item', 'Second hosted item', 'Third hosted item'].map(label => <li>{label}</li>)}</ol>);
+document.body.append(<button className="responsive">Responsive button</button>);
+document.body.append(<button className="conflict-a conflict-b">Overlapping rules</button>);
 globalThis.h = h;
 import('./Panel.tsx');
+`);
+fs.writeFileSync(path.join(project, 'responsive.css'), `
+.responsive { width: 220px; height: 48px; }
+@media (max-width: 780px) {
+  .responsive { width: 160px; }
+}
+@media (width <= 600px) {
+  .responsive { width: 120px; height: 36px; }
+  .conflict-a { width: 90px; }
+  .conflict-b { width: 100px; }
+}
+@media (min-width: 1200px), (orientation: portrait) {
+  .responsive { color: red; }
+}
 `);
 // A second file that is never selected: drawing into it needs a digest the editor has not loaded.
 fs.writeFileSync(path.join(project, 'Panel.tsx'), `document.body.append(<main style={{ position: 'relative', width: '600px', height: '300px', marginTop: '40px' }}><input /></main>);
@@ -132,6 +149,97 @@ try {
   await page.mouse.up();
   await waitForSource(code => code.includes('translate:'), 'workbench body drag');
   console.log('PASS: React workbench drags the selected element across origins through the hosted bridge');
+
+  const responsiveButton = workbenchFrame.getByRole('button', { name: 'Responsive button', exact: true });
+  const source = page.getByRole('combobox', { name: 'Edit styles in' });
+  const viewport = page.getByRole('combobox', { name: 'Viewport', exact: true });
+  const east = page.getByRole('button', { name: 'Resize from the right edge' });
+  const moved = page.getByRole('button', { name: 'Move layer', exact: true });
+  const appBefore = read();
+  const cssBefore = read('responsive.css');
+  const dimensions = (element) => [getComputedStyle(element).width, getComputedStyle(element).height];
+  const expectTarget = label => source.filter({ hasText: label }).waitFor();
+  async function setViewport(label) {
+    await viewport.click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+  }
+  await responsiveButton.click();
+  await expectTarget('Auto · Inline');
+  assert.deepEqual(await responsiveButton.evaluate(dimensions), ['220px', '48px']);
+  await setViewport('Tablet');
+  await expectTarget('Auto · .responsive · (max-width: 780px)');
+  assert.deepEqual(await responsiveButton.evaluate(dimensions), ['160px', '48px']);
+  await setViewport('Custom');
+  const width = page.getByRole('textbox', { name: 'Viewport width', exact: true });
+  await width.fill('600');
+  await width.press('Enter');
+  await expectTarget('Auto · .responsive · (width <= 600px)');
+  await width.fill('601');
+  await width.press('Enter');
+  await expectTarget('Auto · .responsive · (max-width: 780px)');
+  await setViewport('Mobile');
+  await expectTarget('Auto · .responsive · (width <= 600px)');
+  assert.deepEqual(await responsiveButton.evaluate(dimensions), ['120px', '36px']);
+
+  await east.and(page.locator(':enabled')).waitFor();
+  const handle = await east.boundingBox();
+  const zoom = await reactPreview.evaluate(element => element.getBoundingClientRect().width / element.offsetWidth);
+  const start = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 30 * zoom, start.y, { steps: 6 });
+  await page.mouse.up();
+  await waitForSource(css => css.includes('.responsive { width: 150px; height: 36px; }'), 'canvas resize in the mobile rule', 'responsive.css');
+  const height = page.getByRole('textbox', { name: 'Height', exact: true });
+  await height.and(page.locator(':enabled')).fill('42');
+  await height.press('Enter');
+  await waitForSource(css => css.includes('.responsive { width: 150px; height: 42px; }'), 'Properties writes to the same rule', 'responsive.css');
+  await moved.and(page.locator(':enabled')).press('Shift+ArrowRight');
+  await waitForSource(css => /width: 150px; height: 42px; translate: 10px/.test(css), 'canvas movement in the mobile rule', 'responsive.css');
+  assert.equal(read(), appBefore);
+  assert.match(read('responsive.css'), /\.responsive \{ width: 220px; height: 48px; \}/);
+  assert.match(read('responsive.css'), /\.responsive \{ width: 160px; \}/);
+  await setViewport('Desktop');
+  await expectTarget('Auto · Inline');
+  assert.deepEqual(await responsiveButton.evaluate(dimensions), ['220px', '48px']);
+  await setViewport('Mobile');
+  await expectTarget('Auto · .responsive · (width <= 600px)');
+  assert.deepEqual(await responsiveButton.evaluate(dimensions), ['150px', '42px']);
+  console.log('PASS: viewport scopes Properties, pointer resize and keyboard movement to the same CSS rule');
+
+  const beforeDraft = read('responsive.css');
+  const mode = page.getByLabel('Writeback mode');
+  await mode.selectOption('staged');
+  await east.and(page.locator(':enabled')).press('Shift+ArrowRight');
+  assert.equal(read('responsive.css'), beforeDraft);
+  await setViewport('Desktop');
+  await expectTarget('Auto · Inline');
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  const diff = page.getByRole('dialog', { name: 'Source changes' });
+  await diff.getByText(/width: 160px; height: 42px;/).first().waitFor();
+  await diff.getByRole('button', { name: 'Apply changes', exact: true }).click();
+  await waitForSource(css => /width: 160px; height: 42px;/.test(css), 'staged mobile resize', 'responsive.css');
+  await diff.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await waitForSource(css => css === beforeDraft, 'Undo restores only the last CSS edit', 'responsive.css');
+  await mode.selectOption('instant');
+  console.log('PASS: staged canvas resize persists the scoped CSS and undoes it as one change');
+
+  await setViewport('Mobile');
+  await workbenchFrame.getByRole('button', { name: 'Overlapping rules', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'Several media rules match' }).waitFor();
+  assert.equal(await east.isDisabled(), true);
+  await source.click();
+  await page.getByRole('option', { name: '.conflict-b · (width <= 600px) · responsive.css' }).click();
+  await east.and(page.locator(':enabled')).press('Shift+ArrowRight');
+  await waitForSource(css => css.includes('.conflict-b { width: 110px; }'), 'explicit choice for overlapping rules', 'responsive.css');
+  await setViewport('Desktop');
+  await expectTarget('.conflict-b · (width <= 600px)');
+  assert.ok(!read('responsive.css').includes('.conflict-a { width: 110px; }'));
+  assert.equal(read(), appBefore);
+  assert.ok(read('responsive.css').includes('@media (min-width: 1200px), (orientation: portrait)'));
+  assert.notEqual(read('responsive.css'), cssBefore);
+  console.log('PASS: competing selectors ask for an explicit CSS destination and keep that choice on resize');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

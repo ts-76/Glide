@@ -193,6 +193,8 @@ Glide refuses an edit that it cannot make exactly, such as one inside a dynamic 
 
 For JSX and TSX, select a frame and draw inside it to add a child layer. Use **Properties → Tag** to give a frame or text layer an HTML tag such as `section`, `nav`, `p`, or `h2`. Glide checks the authored content and shows a reason when it cannot apply the change.
 
+**Properties → Edit in → Auto** uses an existing CSS media rule that matches the preview width for both Properties edits and canvas moves or resizes. If multiple matching rules use the same selector, Glide picks the last one in stylesheet order. When different selectors match, choose a rule from **Edit in**. You can also choose **This layer (inline)** to apply the change to the layer across widths.
+
 ## Edits you can review
 
 <p align="center">

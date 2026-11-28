@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
@@ -21,6 +21,7 @@ import '@astryxdesign/theme-neutral/theme.css';
 import './workbench.css';
 import './viewport-controls.css';
 import { Inspector, SaveHint } from './inspector.js';
+import { useStyleScope, type StyleScope } from './inspector-source.js';
 import { layerMoveTargets, useLayerReorder } from './layer-reorder.js';
 import { CanvasEditing } from './canvas-editing.js';
 import { InsertToolButtons } from './insert-tools.js';
@@ -192,10 +193,11 @@ const moveModes = [
   { value: 'absolute', label: 'Absolute move' },
 ];
 
-function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
+function Canvas({ editor, viewport, snapshot, annotations, onViewportChange, styleScope }: {
   editor: EditorSession;
   viewport: EditorConfig['viewport'];
   snapshot: Snapshot;
+  styleScope: StyleScope;
   annotations?: AnnotationCanvasProps;
   onViewportChange?: (size: { width: number; height: number }) => void;
 }) {
@@ -229,7 +231,7 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
     editor.attachFrame(element);
   }, [editor]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onViewportChange?.({ width, height: viewport.height });
   }, [onViewportChange, width, viewport.height]);
 
@@ -310,7 +312,8 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
                   height={viewport.height * scale} width="100%">
                   <iframe ref={attachFrame} src={editor.previewUrl} title="App preview"
                     style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
-                  <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} viewportHeight={viewport.height} moveMode={moveMode}
+                  <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} viewportWidth={width}
+                    viewportHeight={viewport.height} moveMode={moveMode} styleScope={styleScope}
                     guides={showRulers ? activeGuides : undefined} />
                   {annotations && snapshot.previewReady && !snapshot.interacting &&
                     <AnnotationCanvas {...annotations} route={snapshot.previewPath} scroll={snapshot.previewScroll}
@@ -378,7 +381,8 @@ function Editor({ editor, config }: { editor: EditorSession; config: EditorConfi
   const layers = useResizable({ defaultSize: 224, minSize: 176, maxSize: 320 });
   const [rightTab, setRightTab] = useState<RightTab>('properties');
   const [placing, setPlacing] = useState(false);
-  const [annotationViewport, setAnnotationViewport] = useState(config.viewport);
+  const [previewViewport, setPreviewViewport] = useState(config.viewport);
+  const styleScope = useStyleScope(editor, snapshot, previewViewport.width);
   const capturing = useRef(false);
   const pendingAnnotationJump = useRef<string | undefined>(undefined);
   const annotations = useAnnotations(config, rightTab === 'annotations');
@@ -458,7 +462,7 @@ function Editor({ editor, config }: { editor: EditorSession; config: EditorConfi
     pendingAnnotationJump.current = undefined;
     const layer = note.anchor.source && editor.findAnnotationLayer(note.anchor.source);
     if (layer) editor.select(layer);
-    else editor.scrollToAnnotationPoint({ x: note.anchor.x * annotationViewport.width / note.anchor.viewportWidth, y: note.anchor.y });
+    else editor.scrollToAnnotationPoint({ x: note.anchor.x * previewViewport.width / note.anchor.viewportWidth, y: note.anchor.y });
   }
 
   const focused = annotations.annotations.find(note => note.id === annotations.focus);
@@ -470,9 +474,9 @@ function Editor({ editor, config }: { editor: EditorSession; config: EditorConfi
     pendingAnnotationJump.current = undefined;
     if (focusedLayer) editor.select(focusedLayer);
     else editor.scrollToAnnotationPoint({
-      x: focused.anchor.x * annotationViewport.width / focused.anchor.viewportWidth, y: focused.anchor.y,
+      x: focused.anchor.x * previewViewport.width / focused.anchor.viewportWidth, y: focused.anchor.y,
     });
-  }, [editor, focused, focusedLayer, snapshot.previewReady, snapshot.previewPath, annotationViewport.width]);
+  }, [editor, focused, focusedLayer, snapshot.previewReady, snapshot.previewPath, previewViewport.width]);
   const selection = snapshot.selection;
   const focusedRect = focusedLayer && selection?.instanceId === focusedLayer.instanceId ? selection.rect : null;
   const center = focusedRect ? { x: focusedRect.x + focusedRect.width / 2, y: focusedRect.y + focusedRect.height / 2 } : undefined;
@@ -517,7 +521,7 @@ function Editor({ editor, config }: { editor: EditorSession; config: EditorConfi
           {showLayers && !compact && <ResizeHandle resizable={layers.props} label="Resize layers panel"
             isAlwaysVisible={false} pillPlacement="center" />}
         </>}
-        content={<Canvas editor={editor} viewport={config.viewport} snapshot={snapshot} onViewportChange={setAnnotationViewport}
+        content={<Canvas editor={editor} viewport={config.viewport} snapshot={snapshot} styleScope={styleScope} onViewportChange={setPreviewViewport}
           annotations={config.annotationsUrl && rightTab === 'annotations' ? {
             notes: annotations, center, placing: placing && !annotations.pending,
             onPlace: (point, size) => { void composeAnnotation(point, size); },
@@ -548,18 +552,18 @@ function Editor({ editor, config }: { editor: EditorSession; config: EditorConfi
               </div>
               <div className="annotation-tabpanel" role="tabpanel" id="right-content-properties"
                 aria-labelledby="right-tab-properties" hidden={rightTab !== 'properties'}>
-                <Inspector editor={editor} snapshot={snapshot} hasHeader={false} />
+                <Inspector editor={editor} snapshot={snapshot} styleScope={styleScope} hasHeader={false} />
               </div>
               <div className="annotation-tabpanel" role="tabpanel" id="right-content-annotations"
                 aria-labelledby="right-tab-annotations" hidden={rightTab !== 'annotations'}>
                 <AnnotationPanel notes={annotations} placing={placing} canPlace={snapshot.previewReady} onPlace={togglePlacing} onFocus={focusAnnotation}
                   onAddToSelection={selectableRect ? () => {
                     void composeAnnotation({ x: selectableRect.x + selectableRect.width / 2,
-                      y: selectableRect.y + selectableRect.height / 2 }, annotationViewport, selection);
+                      y: selectableRect.y + selectableRect.height / 2 }, previewViewport, selection);
                   } : undefined} />
               </div>
               <AnnotationReview notes={annotations} isStaged={snapshot.hasDraft} />
-            </> : <Inspector editor={editor} snapshot={snapshot} />}
+            </> : <Inspector editor={editor} snapshot={snapshot} styleScope={styleScope} />}
           </LayoutPanel>
         </>}
       />

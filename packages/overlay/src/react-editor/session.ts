@@ -65,7 +65,8 @@ export function createEditorSession(config: EditorConfig, location: Location) {
   } | null = null;
   let snapshot: EditorSnapshot = {
     insertTool: null, contextMenu: null, connection: 'connecting', layers: [], selection: null, selectedIds: [], selectedStyles: {}, hovered: null,
-    previewReady: false, previewPath: '/', previewScroll: { x: 0, y: 0 }, previewScrolling: false, title: 'Live preview', interacting: false,
+    previewReady: false, previewPath: '/', previewScroll: { x: 0, y: 0 }, previewScrolling: false, styleRulesRevision: 0,
+    title: 'Live preview', interacting: false,
     sourceReady: false, removableAutoLayout: false, canUndo: false, canRedo: false,
     saving: false, stagedMode: false, hasDraft: false, error: null, actionError: null,
   };
@@ -282,7 +283,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       update({});
     } else if (message.type === 'style-file-changed' && typeof message.file === 'string') {
       digests.delete(canonical(message.file));
-      update({});
+      update({ styleRulesRevision: snapshot.styleRulesRevision + 1 });
     } else if (message.type === 'scene_update' && !pending && typeof message.file === 'string') {
       digests.delete(canonical(message.file));
       refreshMapping();
@@ -523,8 +524,8 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     });
   }
 
-  async function styleRules(target: Selection) {
-    const { rules } = await readInspector('preview', { type: 'glide:inspector-rules', instanceId: target.instanceId });
+  async function styleRules(instanceId: string) {
+    const { rules } = await readInspector('preview', { type: 'glide:inspector-rules', instanceId });
     return Array.isArray(rules) ? rules.slice(0, 60) : [];
   }
 
