@@ -212,6 +212,16 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - **Layout-safe drag and resize.** Results are written as layout styles. Elements in normal flow get `position: relative`, so flex and grid layout keeps working.
 - **Local only.** The server listens on `127.0.0.1`, checks the `Host` and `Origin` of each request, and accepts a socket only after a session token handshake.
 
+## Design annotations
+
+Open the React editor with `?editor=react` and switch the right panel to **Annotations**. Pin a note to the canvas or add it to a selected layer. Select the drafts you want to collect and press **Send to agent**.
+
+Set a stable, randomly generated `GLIDE_MCP_TOKEN` when launching the editor. Connect the agent to the Streamable HTTP endpoint at `/__glide/mcp` with that value as its Bearer token. The workspace can use one editor instance with this token to manage its webhook subscriptions.
+
+The agent can discover `annotation_batch.submitted` with `events/list` and subscribe to signed HTTPS webhook delivery. The event contains a project ID and batch ID. An agent connecting on demand can find the same work with `list_annotation_batches`. It can read the selected notes and their source, mark the batch in progress, and return results and proposed file contents with `report_annotation_results`. [MCP Events documentation](https://developers.openai.com/plugins/build/mcp-events)
+
+The panel shows each result and lets you review and apply a proposed source diff. Proposals target existing files and include the digest from `read_annotation_source`. The editor rechecks the source when applying and records the changes as one Undo step. Local annotation and subscription data are stored per project under `$XDG_STATE_HOME/glide/annotations` (default `~/.local/state/glide/annotations`).
+
 ## Features
 
 <p align="center">

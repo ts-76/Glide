@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, getAnnotationPoint) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -320,6 +320,18 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
 
   // `rendered`: the page was just rendered from source (loaded, or elements or stamps changed), so its stamps are current.
+  var lastAnnotationViewport = '';
+  function sendAnnotationViewport(force) {
+    if (!window.location) return;
+    var position = [window.location.pathname, window.scrollX, window.scrollY];
+    var signature = JSON.stringify(position);
+    if (!force && signature === lastAnnotationViewport) return;
+    lastAnnotationViewport = signature;
+    window.parent.postMessage({ type: 'glide:annotation-viewport', path: position[0], x: position[1], y: position[2] }, '*');
+  }
+  window.addEventListener('scroll', function() { sendAnnotationViewport(false); }, { passive: true });
+  window.addEventListener('popstate', function() { sendAnnotationViewport(true); });
+
   function sendDOMTree(rendered) {
     var body = document.body;
     if (!body) return;
@@ -330,6 +342,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       if (node) tree.push(node);
     }
     window.parent.postMessage({ type: 'glide:dom-tree', tree: tree, rendered: !!rendered }, '*');
+    sendAnnotationViewport(false);
     // Also send scene nodes (with rects) for the SceneGraph hit-test
     var sceneNodes = [];
     for (var j = 0; j < body.children.length; j++) {
@@ -1510,6 +1523,18 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (e.data.type === 'glide:refresh-inspector-selection') {
       var refreshed = elementInstances.find(e.data.instanceId);
       if (refreshed?.hasAttribute('__GLIDE_SELECTED_ATTR__')) sendMsg('glide:element-selected', refreshed, false, true);
+      return;
+    }
+    if (e.data.type === 'glide:annotation-scroll') {
+      if (Number.isFinite(e.data.x) && Number.isFinite(e.data.y)) {
+        window.scrollTo(e.data.x - window.innerWidth / 2, e.data.y - window.innerHeight / 2);
+      }
+      return;
+    }
+    if (e.data.type === 'glide:annotation-point') {
+      var target = e.data.instanceId && elementInstances.find(e.data.instanceId);
+      var point = getAnnotationPoint(window, '__GLIDE_SOURCE_ATTR__', e.data.point, target);
+      window.parent.postMessage({ type: 'glide:annotation-point-result', requestId: e.data.requestId, point }, e.origin);
       return;
     }
     if (e.data.type === 'glide:inspector-rules') {

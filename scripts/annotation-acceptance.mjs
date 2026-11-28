@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer as createPortReservation } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+import { GlideServer } from '../dist/index.js';
+import { glideSourceStamping } from '../dist/vite-plugin.js';
+
+const root = await realpath(await mkdtemp(join(tmpdir(), 'glide-annotation-')));
+const token = randomBytes(24).toString('hex');
+const previousToken = process.env.GLIDE_MCP_TOKEN;
+const previousStateDir = process.env.GLIDE_ANNOTATION_STATE_DIR;
+process.env.GLIDE_MCP_TOKEN = token;
+process.env.GLIDE_ANNOTATION_STATE_DIR = join(root, '.annotation-state');
+const filename = join(root, 'App.tsx');
+const original = `function h(tag, attributes, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes || {})) element.setAttribute(name, value);
+  element.append(...children);
+  return element;
+}
+
+document.body.append(<h1>Fixture heading</h1>);
+`;
+const replacement = original.replace('Fixture heading', 'Updated heading');
+let vite;
+let glide;
+let browser;
+
+async function reservePort() {
+  const reservation = createPortReservation();
+  await new Promise((resolve, reject) => reservation.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const { port } = reservation.address();
+  await new Promise(resolve => reservation.close(resolve));
+  return port;
+}
+
+try {
+  await writeFile(join(root, 'index.html'), '<!doctype html><html><head></head><body><script type="module" src="/App.tsx"></script></body></html>');
+  await writeFile(filename, original);
+  vite = await createViteServer({
+    root, configFile: false, esbuild: { jsxFactory: 'h' },
+    plugins: [glideSourceStamping({ editor: false })],
+    server: { host: '127.0.0.1', port: 0, watch: { usePolling: true } },
+  });
+  await vite.listen();
+  const port = await reservePort();
+  glide = new GlideServer(port, vite.httpServer.address().port, undefined, root);
+  await glide.start();
+  const origin = `http://127.0.0.1:${port}`;
+
+  async function rpc(method, params = {}) {
+    const response = await fetch(origin + '/__glide/mcp', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    assert.ok(response.ok, `MCP returned HTTP ${response.status}`);
+    const body = await response.text();
+    const message = JSON.parse(response.headers.get('content-type')?.startsWith('text/event-stream')
+      ? body.split('\n').find(line => line.startsWith('data:'))?.slice(5)
+      : body);
+    assert.equal(message.error, undefined, JSON.stringify(message.error));
+    assert.ok(!message.result?.isError, JSON.stringify(message.result));
+    return message.result;
+  }
+
+  async function tool(name, args) {
+    return (await rpc('tools/call', { name, arguments: args })).structuredContent;
+  }
+
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
+  page.setDefaultTimeout(10000);
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.goto(origin + '/?editor=react');
+  const frame = page.frameLocator('iframe[title="App preview"]');
+  const heading = frame.getByRole('heading', { name: 'Fixture heading' });
+  await heading.waitFor();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('button', { name: 'Add pin', exact: true }).click();
+  await page.getByRole('button', { name: 'Place annotation on canvas', exact: true })
+    .click({ position: { x: 90, y: 120 } });
+  await page.getByRole('textbox', { name: /^Annotation/ }).fill('Could this section animate in?');
+  await page.getByRole('button', { name: 'Add annotation', exact: true }).click();
+  await page.getByRole('button', { name: 'Annotation 1, Draft', exact: true }).waitFor();
+
+  // The switch preserves properties and lets an existing element selection anchor the next draft.
+  await page.getByRole('tab', { name: 'Properties', exact: true }).click();
+  await heading.click();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('button', { name: 'Annotate layer', exact: true }).click();
+  await page.getByRole('textbox', { name: /^Annotation/ }).fill('Replace this heading.');
+  await page.getByRole('button', { name: 'Add annotation', exact: true }).click();
+  await page.getByRole('button', { name: 'Annotation 2, Draft', exact: true }).waitFor();
+
+  const hello = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {},
+    clientInfo: { name: 'glide-annotation-acceptance', version: '1.0.0' } });
+  assert.deepEqual(hello.capabilities.events, {});
+  assert.equal((await tool('list_annotation_batches', {})).batches.length, 0);
+  await page.getByRole('button', { name: 'Send to agent (2)', exact: true }).click();
+  await page.getByRole('button', { name: 'Annotation 2, Sent', exact: true }).waitFor();
+  const { batches } = await tool('list_annotation_batches', {});
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].annotationCount, 2);
+  const { batchId } = batches[0];
+  const { annotations } = await tool('get_annotation_batch', { batchId });
+  assert.deepEqual(annotations.map(note => note.text), ['Could this section animate in?', 'Replace this heading.']);
+  assert.equal(annotations[0].anchor.url, '/');
+  assert.match(annotations[1].anchor.source, /^App\.tsx:\d+:\d+/);
+
+  await tool('begin_annotation_batch', { batchId });
+  await page.getByRole('button', { name: 'Annotation 2, In progress', exact: true }).waitFor();
+  const source = await tool('read_annotation_source', { batchId, file: 'App.tsx' });
+  assert.equal(source.content, original);
+  await tool('report_annotation_results', {
+    batchId,
+    changes: [{ file: 'App.tsx', content: replacement, expectedDigest: source.expectedDigest }],
+    results: [
+      { id: annotations[0].id, status: 'needs_review', message: 'Which easing should this use?' },
+      { id: annotations[1].id, status: 'done', message: 'Updated the heading.' },
+    ],
+  });
+  await page.getByRole('button', { name: 'Annotation 2, Done', exact: true }).waitFor();
+  const blockedNote = page.getByRole('article').filter({ hasText: 'Which easing should this use?' });
+  await blockedNote.getByRole('button', { name: 'Create follow-up', exact: true }).click();
+  assert.equal(await page.getByRole('textbox', { name: /^Annotation/ }).inputValue(), 'Could this section animate in?');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Review changes', exact: true }).click();
+  const review = page.getByRole('dialog', { name: 'Annotation changes' });
+  await review.getByText(/Updated heading/).waitFor();
+  assert.equal(await readFile(filename, 'utf8'), original);
+  await review.getByRole('button', { name: 'Apply changes', exact: true }).click();
+  await frame.getByRole('heading', { name: 'Updated heading' }).waitFor();
+  await page.getByRole('button', { name: 'Annotation 2, Applied', exact: true }).waitFor();
+  assert.equal(await readFile(filename, 'utf8'), replacement);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await heading.waitFor();
+  assert.equal(await readFile(filename, 'utf8'), original);
+  assert.deepEqual(pageErrors, []);
+  console.log('PASS: annotations, explicit MCP batch, independent outcomes, diff review, apply, and source undo');
+} finally {
+  if (previousToken === undefined) delete process.env.GLIDE_MCP_TOKEN;
+  else process.env.GLIDE_MCP_TOKEN = previousToken;
+  if (previousStateDir === undefined) delete process.env.GLIDE_ANNOTATION_STATE_DIR;
+  else process.env.GLIDE_ANNOTATION_STATE_DIR = previousStateDir;
+  await browser?.close();
+  await glide?.stop();
+  await vite?.close();
+  await rm(root, { recursive: true, force: true });
+}

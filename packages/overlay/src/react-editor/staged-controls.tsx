@@ -4,7 +4,7 @@ import type { SourcePreviewFile } from '@srivarsank/core';
 import type { StagedChanges } from './staged.js';
 import './staged-controls.css';
 
-function SourceDiff({ files }: { files: SourcePreviewFile[] }) {
+export function SourceDiff({ files }: { files: SourcePreviewFile[] }) {
   return files.map(({ file, hunks }) => (
     <section className="source-diff-file" key={file} aria-label={file}>
       <h3>{file}</h3>

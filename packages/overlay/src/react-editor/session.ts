@@ -48,6 +48,8 @@ interface EditorSnapshot {
   selectedStyles: Record<string, Selection['styles']>;
   hovered: string | null;
   previewReady: boolean;
+  previewPath: string;
+  previewScroll: { x: number; y: number };
   title: string;
   interacting: boolean;
   sourceReady: boolean;
@@ -73,6 +75,9 @@ export interface CssDestination {
   rule: InspectorRule;
   source: InspectorSource;
 }
+
+type AnnotationPoint = { x: number; y: number; source?: string; label?: string };
+type InspectorResponse = { rules?: InspectorRule[]; styles?: InspectorSource; point?: AnnotationPoint };
 
 type ChangedFile = { path: string; newDigest: string };
 type Applied = (remaps: SelectionRemap[], files: ChangedFile[]) => void;
@@ -114,7 +119,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   const listeners = new Set<() => void>();
   const canvasDragListeners = new Set<(event: WorkbenchDrag) => void>();
   const inspectorReads = new Map<string, {
-    finish(data?: { rules?: InspectorRule[]; styles?: InspectorSource; error?: string }): void;
+    finish(data?: InspectorResponse & { error?: string }): void;
     channel: 'preview' | 'server';
   }>();
   const landingQueries = new Map<string, (placement?: CanvasPlacement) => void>();
@@ -138,7 +143,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   } | null = null;
   let snapshot: EditorSnapshot = {
     connection: 'connecting', layers: [], selection: null, selectedIds: [], selectedStyles: {}, hovered: null,
-    previewReady: false, title: 'Live preview', interacting: false,
+    previewReady: false, previewPath: '/', previewScroll: { x: 0, y: 0 }, title: 'Live preview', interacting: false,
     sourceReady: false, removableAutoLayout: false, canUndo: false, canRedo: false,
     saving: false, stagedMode: false, hasDraft: false, error: null, actionError: null,
   };
@@ -185,10 +190,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   }
 
   function readInspector(channel: 'preview' | 'server', message: object) {
-    return new Promise<{ rules?: InspectorRule[]; styles?: InspectorSource }>((resolve, reject) => {
+    return new Promise<InspectorResponse>((resolve, reject) => {
       const requestId = crypto.randomUUID();
       const timer = setTimeout(() => finish(), 3000);
-      function finish(data?: { rules?: InspectorRule[]; styles?: InspectorSource; error?: string }) {
+      function finish(data?: InspectorResponse & { error?: string }) {
         clearTimeout(timer);
         inspectorReads.delete(requestId);
         if (data && !data.error) resolve(data);
@@ -343,6 +348,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       }
       transport.accept(message);
       finish(message.success ? undefined : message.error || 'Glide could not save the change.');
+    } else if (message.type === 'annotation-source-changed' && Array.isArray(message.files)) {
+      for (const file of message.files) if (typeof file === 'string') digests.delete(canonical(file));
+      refreshMapping();
+      update({});
     } else if (message.type === 'style-file-changed' && typeof message.file === 'string') {
       digests.delete(canonical(message.file));
       update({});
@@ -355,7 +364,15 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   function receivePreview(event: MessageEvent) {
     if (!trustedWindowMessage(event, frame?.contentWindow, preview.href)) return;
     const data = event.data;
-    if (data.type === 'glide:inspector-rules-result') {
+    if (data.type === 'glide:annotation-viewport' && typeof data.path === 'string' && /^\/(?!\/)/.test(data.path)
+        && Number.isFinite(data.x) && Number.isFinite(data.y)) {
+      const previewPath = data.path.replace(/^\/__glide_proxy__(?=\/|$)/, '') || '/';
+      if (snapshot.previewPath !== previewPath || snapshot.previewScroll.x !== data.x || snapshot.previewScroll.y !== data.y) {
+        update({ previewPath, previewScroll: { x: data.x, y: data.y } });
+      }
+      return;
+    }
+    if (data.type === 'glide:inspector-rules-result' || data.type === 'glide:annotation-point-result') {
       receiveInspector('preview', data);
       return;
     }
@@ -838,6 +855,36 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
 
   return {
     previewUrl: preview.href,
+    async annotationPoint(point?: { x: number; y: number }, instanceId?: string) {
+      return (await readInspector('preview', { type: 'glide:annotation-point', point, instanceId })).point;
+    },
+    scrollToAnnotationPoint(point: { x: number; y: number }) {
+      sendToPreview({ type: 'glide:annotation-scroll', x: point.x, y: point.y });
+    },
+    findAnnotationLayer(source: string) {
+      const ref = sourceRef(source);
+      if (!ref) return undefined;
+      const { file, line, column, hash } = ref;
+      const candidates: Layer[] = [];
+      function visit(nodes: Layer[]) {
+        for (const node of nodes) {
+          const target = sourceRef(liveSource(node.id));
+          if (target && (target.file === file || target.file.endsWith('/' + file))
+              && target.line === line && target.column === column && (!hash || target.hash === hash)) candidates.push(node);
+          visit(node.children);
+        }
+      }
+      visit(snapshot.layers);
+      return candidates.length === 1 ? candidates[0] : undefined;
+    },
+    openAnnotationPath(pathname: string) {
+      if (!frame || !/^\/(?!\/)/.test(pathname)) return;
+      const target = new URL(pathname, preview.origin);
+      if (target.origin !== preview.origin) return;
+      if (preview.pathname.startsWith('/__glide_proxy__/')) target.pathname = '/__glide_proxy__' + target.pathname;
+      update({ previewReady: false });
+      frame.src = target.href;
+    },
     staged,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getSnapshot: () => snapshot,

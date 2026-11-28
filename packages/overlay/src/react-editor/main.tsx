@@ -27,10 +27,14 @@ import type { MoveMode } from './canvas-move.js';
 import { RulerGuides, type Guide } from './ruler-guides.js';
 import { StagedControls } from './staged-controls.js';
 import { createEditorSession, type EditorSession, type Layer } from './session.js';
+import { AnnotationCanvas, AnnotationPanel, AnnotationReview, useAnnotations } from './annotations.js';
+import type { Annotation, AnnotationAnchor } from '@srivarsank/core';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 
 type Snapshot = ReturnType<EditorSession['getSnapshot']>;
 type Panel = 'layers' | 'properties';
+type RightTab = 'properties' | 'annotations';
+type AnnotationCanvasProps = Pick<Parameters<typeof AnnotationCanvas>[0], 'notes' | 'placing' | 'onPlace' | 'onSelect' | 'center'>;
 
 const compactLayout = window.matchMedia('(max-width: 840px)');
 function subscribeToLayout(onChange: () => void) {
@@ -181,10 +185,12 @@ const moveModes = [
   { value: 'absolute', label: 'Absolute move' },
 ];
 
-function Canvas({ editor, viewport, snapshot }: {
+function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
   editor: EditorSession;
   viewport: ReactEditorConfig['viewport'];
   snapshot: Snapshot;
+  annotations?: AnnotationCanvasProps;
+  onViewportChange?: (size: { width: number; height: number }) => void;
 }) {
   const scene = useRef<HTMLDivElement>(null);
   const artboard = useRef<HTMLDivElement>(null);
@@ -205,6 +211,10 @@ function Canvas({ editor, viewport, snapshot }: {
     ? Math.min(1, Math.max(0.1, Math.min((sceneSize.width - 48) / width, (sceneSize.height - 132) / viewport.height)))
     : 1;
   const scale = zoom ?? fitScale;
+
+  useEffect(() => {
+    onViewportChange?.({ width, height: viewport.height });
+  }, [onViewportChange, width, viewport.height]);
 
   useEffect(() => {
     if (!scene.current) return;
@@ -281,6 +291,9 @@ function Canvas({ editor, viewport, snapshot }: {
                     style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
                   <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} viewportHeight={viewport.height} moveMode={moveMode}
                     guides={showRulers ? activeGuides : undefined} />
+                  {annotations && snapshot.previewReady && !snapshot.interacting &&
+                    <AnnotationCanvas {...annotations} route={snapshot.previewPath} scroll={snapshot.previewScroll}
+                      width={width} height={viewport.height} scale={scale} />}
                   {!snapshot.previewReady && <p className="canvas-loading" role="status">Loading live preview…</p>}
                 </Card>
               </div>
@@ -336,11 +349,107 @@ function Editor({ editor, config }: { editor: EditorSession; config: ReactEditor
   const [panels, setPanels] = useState({ layers: true, properties: true });
   const [appearance, setAppearance] = useState<'light' | 'dark'>('light');
   const layers = useResizable({ defaultSize: 224, minSize: 176, maxSize: 320 });
+  const [rightTab, setRightTab] = useState<RightTab>('properties');
+  const [placing, setPlacing] = useState(false);
+  const [annotationViewport, setAnnotationViewport] = useState(config.viewport);
+  const capturing = useRef(false);
+  const pendingAnnotationJump = useRef<string | undefined>(undefined);
+  const annotations = useAnnotations(config, rightTab === 'annotations');
   const properties = useResizable({ defaultSize: 288, minSize: 244, maxSize: 360 });
   const showLayers = compact ? compactPanel === 'layers' : panels.layers;
   const showProperties = compact ? compactPanel === 'properties' : panels.properties;
   const name = snapshot.saving ? 'Saving…'
     : snapshot.connection === 'ready' ? 'Ready' : snapshot.connection === 'connecting' ? 'Connecting…' : 'Disconnected';
+
+  function showAnnotationPanel() {
+    setRightTab('annotations');
+    if (compact) setCompactPanel('properties');
+    else setPanels(previous => previous.properties ? previous : { ...previous, properties: true });
+  }
+
+  useEffect(() => {
+    if (!placing) return;
+    function cancel(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setPlacing(false);
+        if (compact) setCompactPanel('properties');
+      }
+    }
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [placing, compact]);
+
+  function selectTab(tab: RightTab) {
+    setRightTab(tab);
+    if (tab === 'properties') setPlacing(false);
+  }
+
+  function togglePlacing() {
+    if (placing) {
+      setPlacing(false);
+      return;
+    }
+    if (!snapshot.previewReady) return;
+    if (snapshot.interacting) editor.setInteractionMode(false);
+    setPlacing(true);
+    if (compact) setCompactPanel(null);
+  }
+
+  async function composeAnnotation(
+    point: { x: number; y: number }, size: { width: number; height: number }, selection?: Snapshot['selection'],
+  ) {
+    if (capturing.current) return;
+    capturing.current = true;
+    setPlacing(false);
+    const snapshotAtStart = editor.getSnapshot();
+    const { previewPath: url, previewScroll: scroll } = snapshotAtStart;
+    try {
+      const target = await editor.annotationPoint(selection ? undefined : point, selection?.instanceId).catch(() => undefined);
+      if (editor.getSnapshot().previewPath !== url) return;
+      const anchor: AnnotationAnchor = {
+        url, x: Math.max(0, target?.x ?? point.x + scroll.x), y: Math.max(0, target?.y ?? point.y + scroll.y),
+        viewportWidth: size.width, viewportHeight: size.height,
+        source: target?.source ?? (snapshotAtStart.sourceReady ? selection?.source : undefined),
+        label: (target?.label ?? selection?.text ?? selection?.tag)?.trim().slice(0, 160),
+      };
+      annotations.setComposer({ text: '', anchor });
+      showAnnotationPanel();
+    } finally {
+      capturing.current = false;
+    }
+  }
+
+  function focusAnnotation(note: Annotation) {
+    annotations.setFocus(note.id);
+    setPlacing(false);
+    showAnnotationPanel();
+    if (note.anchor.url !== snapshot.previewPath) {
+      pendingAnnotationJump.current = note.id;
+      editor.openAnnotationPath(note.anchor.url);
+      return;
+    }
+    pendingAnnotationJump.current = undefined;
+    const layer = note.anchor.source && editor.findAnnotationLayer(note.anchor.source);
+    if (layer) editor.select(layer);
+    else editor.scrollToAnnotationPoint({ x: note.anchor.x * annotationViewport.width / note.anchor.viewportWidth, y: note.anchor.y });
+  }
+
+  const focused = annotations.annotations.find(note => note.id === annotations.focus);
+  const focusedLayer = focused?.anchor.url === snapshot.previewPath && focused.anchor.source
+    ? editor.findAnnotationLayer(focused.anchor.source) : undefined;
+  useEffect(() => {
+    if (!snapshot.previewReady || !focused || focused.id !== pendingAnnotationJump.current
+        || focused.anchor.url !== snapshot.previewPath) return;
+    pendingAnnotationJump.current = undefined;
+    if (focusedLayer) editor.select(focusedLayer);
+    else editor.scrollToAnnotationPoint({
+      x: focused.anchor.x * annotationViewport.width / focused.anchor.viewportWidth, y: focused.anchor.y,
+    });
+  }, [editor, focused, focusedLayer, snapshot.previewReady, snapshot.previewPath, annotationViewport.width]);
+  const selection = snapshot.selection;
+  const focusedRect = focusedLayer && selection?.instanceId === focusedLayer.instanceId ? selection.rect : null;
+  const center = focusedRect ? { x: focusedRect.x + focusedRect.width / 2, y: focusedRect.y + focusedRect.height / 2 } : undefined;
+  const selectableRect = snapshot.selectedIds.length === 1 && snapshot.sourceReady ? selection?.rect : null;
 
   function togglePanel(panel: Panel) {
     if (compact) setCompactPanel(previous => previous === panel ? null : panel);
@@ -383,14 +492,48 @@ function Editor({ editor, config }: { editor: EditorSession; config: ReactEditor
           {showLayers && !compact && <ResizeHandle resizable={layers.props} label="Resize layers panel"
             isAlwaysVisible={false} pillPlacement="center" />}
         </>}
-        content={<Canvas editor={editor} viewport={config.viewport} snapshot={snapshot} />}
+        content={<Canvas editor={editor} viewport={config.viewport} snapshot={snapshot} onViewportChange={setAnnotationViewport}
+          annotations={config.annotationsUrl && rightTab === 'annotations' ? {
+            notes: annotations, center, placing: placing && !annotations.pending,
+            onPlace: (point, size) => { void composeAnnotation(point, size); },
+            onSelect: focusAnnotation,
+          } : undefined} />}
         end={<>
           {showProperties && !compact && <ResizeHandle resizable={properties.props} label="Resize properties panel"
             isReversed isAlwaysVisible={false} pillPlacement="center" />}
           <LayoutPanel className="properties-panel workbench-panel" id="properties-panel" hidden={!showProperties}
             padding={0} hasDivider isScrollable={false} role="complementary" label="Properties panel"
             resizable={compact ? undefined : properties.props}>
-            <Inspector editor={editor} snapshot={snapshot} />
+            {config.annotationsUrl ? <>
+              <div className="annotation-tabs" role="tablist" aria-label="Right panel">
+                {(['properties', 'annotations'] as const).map(tab => (
+                  <button type="button" key={tab} id={`right-tab-${tab}`} className="annotation-tab"
+                    role="tab" aria-selected={rightTab === tab} aria-controls={`right-content-${tab}`}
+                    tabIndex={rightTab === tab ? 0 : -1} onClick={() => selectTab(tab)}
+                    onKeyDown={event => {
+                      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                      event.preventDefault();
+                      const next = event.key === 'Home' ? 'properties' : event.key === 'End' ? 'annotations'
+                        : tab === 'properties' ? 'annotations' : 'properties';
+                      selectTab(next);
+                      document.getElementById(`right-tab-${next}`)?.focus();
+                    }}>{tab === 'properties' ? 'Properties' : 'Annotations'}</button>
+                ))}
+              </div>
+              <div className="annotation-tabpanel" role="tabpanel" id="right-content-properties"
+                aria-labelledby="right-tab-properties" hidden={rightTab !== 'properties'}>
+                <Inspector editor={editor} snapshot={snapshot} />
+              </div>
+              <div className="annotation-tabpanel" role="tabpanel" id="right-content-annotations"
+                aria-labelledby="right-tab-annotations" hidden={rightTab !== 'annotations'}>
+                <AnnotationPanel notes={annotations} placing={placing} canPlace={snapshot.previewReady} onPlace={togglePlacing} onFocus={focusAnnotation}
+                  onAddToSelection={selectableRect ? () => {
+                    void composeAnnotation({ x: selectableRect.x + selectableRect.width / 2,
+                      y: selectableRect.y + selectableRect.height / 2 }, annotationViewport, selection);
+                  } : undefined} />
+              </div>
+              <AnnotationReview notes={annotations} isStaged={snapshot.hasDraft} />
+            </> : <Inspector editor={editor} snapshot={snapshot} />}
           </LayoutPanel>
         </>}
       />
