@@ -24,7 +24,8 @@ export interface FieldContext {
 
 type FieldProps = FieldContext & { property: StyleProperty; label: string };
 type FieldFormat = 'length' | 'css' | 'grid' | 'percent' | 'color';
-type StyleCommand = ({ resolveValue(): string } | { reset: true }) & { onSaved?: () => void };
+type StyleValues = Partial<Record<StyleProperty, string>>;
+type StyleCommand = ({ resolveStyles(): StyleValues } | { reset: true }) & { onSaved?: () => void };
 
 export function useStyleAction({ editor, selection, property, styleAccess }: FieldProps) {
   const authoredSize = property === 'width' || property === 'height' ? selection.sizing[property] : '';
@@ -34,10 +35,13 @@ export function useStyleAction({ editor, selection, property, styleAccess }: Fie
     try {
       if ('reset' in command) await styleAccess?.reset?.(property);
       else {
-        const cssValue = command.resolveValue();
-        showPendingValue(cssValue);
-        if (styleAccess) await styleAccess.write(property, cssValue);
-        else await editor.write(selection, property, cssValue);
+        const styles = command.resolveStyles();
+        const cssValue = styles[property];
+        if (cssValue !== undefined) showPendingValue(cssValue);
+        if (styleAccess?.writeMany) await styleAccess.writeMany(styles);
+        else if (!styleAccess) await editor.writeStyles(selection, styles);
+        else if (cssValue !== undefined && Object.keys(styles).length === 1) await styleAccess.write(property, cssValue);
+        else throw new Error('This style source cannot save multiple values together.');
       }
       command.onSaved?.();
       return null;
@@ -48,7 +52,10 @@ export function useStyleAction({ editor, selection, property, styleAccess }: Fie
   return {
     value, error, pending,
     save(resolveValue: () => string, onSaved?: () => void) {
-      startTransition(() => action({ resolveValue, onSaved }));
+      startTransition(() => action({ resolveStyles: () => ({ [property]: resolveValue() }), onSaved }));
+    },
+    saveStyles(resolveStyles: () => StyleValues, onSaved?: () => void) {
+      startTransition(() => action({ resolveStyles, onSaved }));
     },
     reset: styleAccess?.reset && styleAccess.canReset?.(property)
       ? (onSaved?: () => void) => startTransition(() => action({ reset: true, onSaved }))
@@ -94,18 +101,19 @@ function colorWithAlpha(hex: string, alpha: number) {
   return color && alpha < 1 ? `rgb(${color.r} ${color.g} ${color.b} / ${alpha})` : hex;
 }
 
-function ResetButton({ label, disabled, onClick }: { label: string; disabled: boolean; onClick(): void }) {
+export function ResetButton({ label, disabled, onClick }: { label: string; disabled: boolean; onClick(): void }) {
   const name = 'Reset ' + label;
   return <IconButton label={name} tooltip={name} size="sm" variant="ghost" isDisabled={disabled}
     icon={<Icon icon={RotateCcw} size="sm" />} onClick={onClick} />;
 }
 
-export function StyleInput({ axis, format = 'length', placeholder, ...props }: FieldProps & {
+export function StyleInput({ axis, format = 'length', placeholder, stylesForValue, ...props }: FieldProps & {
   axis?: string;
   format?: FieldFormat;
   placeholder?: string;
+  stylesForValue?(value: string): StyleValues;
 }) {
-  const { value, pending, error, save, reset } = useStyleAction(props);
+  const { value, pending, error, saveStyles, reset } = useStyleAction(props);
   const [draft, setDraft] = useState<string | null>(null);
   const observed = inputValue(value, format);
   const visual = draft ?? observed;
@@ -118,7 +126,7 @@ export function StyleInput({ axis, format = 'length', placeholder, ...props }: F
 
   function commit() {
     if (draft === null || disabled || !dirty) return;
-    save(() => {
+    saveStyles(() => {
       try {
         const next = cssValue(draft, format);
         const property = props.property.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
@@ -126,7 +134,7 @@ export function StyleInput({ axis, format = 'length', placeholder, ...props }: F
           throw new Error(/^-[\d.]+$/.test(draft.trim()) && format === 'length'
             ? 'Enter a non-negative pixel value.' : 'Enter a valid CSS value.');
         }
-        return next;
+        return stylesForValue?.(next) ?? { [props.property]: next };
       } catch (error) {
         setDraft(null);
         throw error;
@@ -203,7 +211,7 @@ export function MetricRow({ label, fields, format, context }: {
   );
 }
 
-export function ValueRow({ label, suffix, ...props }: FieldProps & { format?: FieldFormat; placeholder?: string; suffix?: string }) {
+export function ValueRow({ label, suffix, ...props }: Parameters<typeof StyleInput>[0] & { suffix?: string }) {
   return (
     <div className="inspector-row">
       <span>{label}{suffix && <small>{suffix}</small>}</span>

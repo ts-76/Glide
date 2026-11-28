@@ -4,12 +4,13 @@ import { Icon } from '@astryxdesign/core/Icon';
 import { Selector } from '@astryxdesign/core/Selector';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { Frame, MousePointer2 } from 'lucide-react';
+import { Frame, Link, MousePointer2, Unlink } from 'lucide-react';
 import type { EditorSession, EditorSnapshot } from './session.js';
 import { BatchInspector } from './inspector-batch.js';
 import { MetricRow, StyleInput, StyleSelect, useStyleAction, ValueRow, type FieldContext } from './inspector-fields.js';
+import { FlexLayoutControls } from './inspector-layout.js';
 import { inspectorSelectionKey, useInspectorSource } from './inspector-source.js';
-import { sizeMode, type SizeAxis, type SizeMode } from './sizing.js';
+import { proportionalSize, sizeMode, sizeRatio, type SizeAxis, type SizeMode } from './sizing.js';
 
 type Snapshot = EditorSnapshot;
 
@@ -32,14 +33,6 @@ const displayOptions = [
   { value: 'inline-block', label: 'Inline block' }, { value: 'flex', label: 'Flex' },
   { value: 'inline-flex', label: 'Inline flex' }, { value: 'grid', label: 'Grid' },
   { value: 'inline-grid', label: 'Inline grid' },
-];
-const directionOptions = [
-  { value: 'row', label: 'Horizontal' }, { value: 'column', label: 'Vertical' },
-  { value: 'row-reverse', label: 'Horizontal reverse' }, { value: 'column-reverse', label: 'Vertical reverse' },
-];
-const wrapOptions = [
-  { value: 'nowrap', label: 'No wrap' }, { value: 'wrap', label: 'Wrap' },
-  { value: 'wrap-reverse', label: 'Wrap reverse' },
 ];
 const alignOptions = [
   { value: 'normal', label: 'Auto' }, { value: 'start', label: 'Start' },
@@ -98,17 +91,51 @@ const sizeOptions = [
 ];
 const sizeOptionsWithSource = [...sizeOptions, { value: 'source', label: 'CSS', disabled: true }];
 
-function SizeRow({ axis, label, ...context }: FieldContext & { axis: SizeAxis; label: string }) {
-  if (context.styleAccess?.scoped) return <ValueRow {...context} property={axis} label={label} />;
-  return <ModeSizeRow {...context} axis={axis} label={label} />;
+function SizeControls(context: FieldContext) {
+  const { selection, styleAccess, disabled } = context;
+  const [lockedRatio, setLockedRatio] = useState<number | null>(null);
+  const sizing = { ...selection.sizing };
+  if (styleAccess?.scoped) {
+    sizing.width = styleAccess.read('width') || sizing.width;
+    sizing.height = styleAccess.read('height') || sizing.height;
+  }
+  const fixed = sizeMode(sizing, 'width') === 'fixed' && sizeMode(sizing, 'height') === 'fixed';
+  const availableRatio = sizeRatio(selection.rect);
+  const reason = !fixed ? 'Width and height must both be Fixed.' :
+    lockedRatio === null && availableRatio === null ? 'The layer must have a rendered width and height.' : '';
+  const ratio = fixed ? lockedRatio : null;
+  const LockIcon = ratio === null ? Unlink : Link;
+
+  return (
+    <div className="inspector-size-controls">
+      {(['width', 'height'] as const).map(axis => {
+        const label = axis === 'width' ? 'Width' : 'Height';
+        const stylesForValue = ratio === null ? undefined : (value: string) => proportionalSize(axis, value, ratio);
+        return styleAccess?.scoped
+          ? <ValueRow key={axis} {...context} property={axis} label={label} stylesForValue={stylesForValue} />
+          : <ModeSizeRow key={axis} {...context} axis={axis} label={label} stylesForValue={stylesForValue}
+              onModeSaved={() => setLockedRatio(null)} />;
+      })}
+      <div className="inspector-size-lock" title={reason ? 'Constrain proportions · ' + reason : 'Constrain proportions'}>
+        <button type="button" className="inspector-layout-button" aria-label="Constrain proportions"
+          aria-pressed={ratio !== null} aria-description={reason || undefined} disabled={disabled || !!reason}
+          title={reason || 'Constrain proportions'} onClick={() => setLockedRatio(ratio === null ? availableRatio : null)}>
+          <LockIcon size={14} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
 }
 
-function ModeSizeRow({ axis, label, ...context }: FieldContext & { axis: SizeAxis; label: string }) {
+function ModeSizeRow({ axis, label, stylesForValue, onModeSaved, ...context }: FieldContext & {
+  axis: SizeAxis; label: string; stylesForValue?(value: string): Record<SizeAxis, string>; onModeSaved(): void;
+}) {
   const { editor, selection, disabled } = context;
   const mode = sizeMode(selection.sizing, axis);
   const [error, apply, pending] = useActionState(async (_: string | null, next: SizeMode) => {
     try {
       await editor.writeSize(selection, axis, next);
+      if (next !== 'fixed') onModeSaved();
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : 'Glide could not save this size.';
@@ -125,7 +152,7 @@ function ModeSizeRow({ axis, label, ...context }: FieldContext & { axis: SizeAxi
             onChange={next => {
               if (next === 'fixed' || next === 'hug' || next === 'fill') startTransition(() => apply(next));
             }} />
-          <StyleInput {...context} property={axis} label={label}
+          <StyleInput {...context} property={axis} label={label} stylesForValue={stylesForValue}
             disabled={disabled || pending || mode === 'hug' || mode === 'fill'} />
         </div>
         {error && <p role="alert" className="field-error">{error}</p>}
@@ -328,10 +355,7 @@ function InspectorView({ editor, snapshot, hasHeader = true }: InspectorProps) {
                   onClick={() => void editor.removeAutoLayout()} />}
               </div>
               <StyleSelect {...context} property="display" label="Display" options={displayOptions} />
-              {isFlex && <>
-                <StyleSelect {...context} property="flexDirection" label="Direction" options={directionOptions} />
-                <StyleSelect {...context} property="flexWrap" label="Wrap" options={wrapOptions} />
-              </>}
+              {isFlex && <FlexLayoutControls {...context} />}
               {isGrid && <>
                 <ValueRow {...context} property="gridTemplateColumns" label="Columns" format="grid" placeholder="3 or 1fr 2fr" />
                 <ValueRow {...context} property="gridTemplateRows" label="Rows" format="grid" placeholder="2 or auto 1fr" />
@@ -339,11 +363,10 @@ function InspectorView({ editor, snapshot, hasHeader = true }: InspectorProps) {
               </>}
               {(isFlex || isGrid) && <>
                 <StyleSelect {...context} property="justifyContent" label="Distribute" options={distributionOptions} />
-                <StyleSelect {...context} property="alignItems" label="Align items" options={alignOptions} />
+                {isGrid && <StyleSelect {...context} property="alignItems" label="Align items" options={alignOptions} />}
                 <MetricRow label="Gap" fields={gapFields} context={context} />
               </>}
-              <SizeRow {...context} axis="width" label="Width" />
-              <SizeRow {...context} axis="height" label="Height" />
+              <SizeControls {...context} />
               <details className="inspector-details">
                 <summary>Size limits and overflow</summary>
                 <div className="inspector-details-content">
