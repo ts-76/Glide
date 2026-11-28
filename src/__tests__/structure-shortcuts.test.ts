@@ -98,15 +98,14 @@ test.each([['flex', false], ['block', true]] as const)('inserts a drag into a %s
     const saving = f.editor.insertOnCanvas('rectangle', { x: 90, y: 80 }, { x: 40, y: 110 }, true, false);
     const query = f.posted.at(-1);
     expect(query).toMatchObject({ type: 'glide:query', query: 'container-at', payload: { x: 90, y: 80 } });
-    f.preview({ type: 'glide:query-result', id: query.id, result: { parentId: parent.id, x: 70, y: 60 } });
+    f.preview({ type: 'glide:query-result', id: query.id,
+      result: { parentId: parent.id, display, x: 70, y: 60, own: { x: 55, y: 20 } } });
     await Promise.resolve();
     f.server({ type: 'tree', file, requestedFile: file, digest: 'before' });
     await Promise.resolve();
-    expect(f.posted.at(-1)).toMatchObject({ type: 'glide:hover-element-by-id', instanceId: parent.instanceId });
-    f.preview({ type: 'glide:overlay', instanceId: parent.instanceId, isHover: true, computedStyles: { display } });
-    await Promise.resolve();
     const batch = f.sent.at(-1);
-    const change = { type: 'insert', elementType: 'rectangle', width: 50, height: 30, ...(positioned && { x: 20, y: 60 }) };
+    const change = { type: 'insert', elementType: 'rectangle', width: 50, height: 30,
+      ...(positioned && { x: 20, y: 60, parentX: 5, parentY: 20 }) };
     expect(batch.edits[0].change).toEqual(change);
     const inserted = layer('rectangle', 7, 'div');
     const newRoot = layer('new-root', 1, 'main', [inserted]);

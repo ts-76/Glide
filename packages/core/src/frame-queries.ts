@@ -8,22 +8,52 @@
  */
 export function createFrameQueries(win: any, attributes: { source: string; selected: string; hover: string }) {
   const doc = win.document;
-  const containers = ['div', 'main', 'section', 'article', 'aside', 'header', 'footer', 'nav', 'form', 'fieldset', 'li', 'td'];
+  const containers = ['div', 'main', 'section', 'article', 'aside', 'header', 'footer', 'nav', 'figure', 'blockquote',
+    'form', 'fieldset', 'li', 'td'];
 
-  /** The authored container at a viewport point, with the point as an offset in its containing block. */
-  function containerAt(x: number, y: number) {
-    let stamped = doc.elementFromPoint(x, y);
-    while (stamped && (!stamped.hasAttribute(attributes.source) || containers.indexOf(stamped.localName) < 0)) stamped = stamped.parentElement;
-    if (!stamped) return null;
-    // Absolute offsets are relative to the containing block, not the hit node.
-    let block = stamped;
-    while (block && win.getComputedStyle(block).position === 'static' && win.getComputedStyle(block).transform === 'none') block = block.parentElement;
+  /** The single selected authored container when the point is inside it: drawing in a frame targets the frame. */
+  function selectedContainerAt(x: number, y: number) {
+    const marked = doc.querySelectorAll('[' + attributes.selected + ']');
+    const chosen = marked.length === 1 ? marked[0] : null;
+    if (!chosen || !chosen.hasAttribute(attributes.source) || containers.indexOf(chosen.localName) < 0) return null;
+    const box = chosen.getBoundingClientRect();
+    return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom ? chosen : null;
+  }
+
+  function offsetIn(block: any, x: number, y: number) {
     const rect = block ? block.getBoundingClientRect() : { left: -win.scrollX, top: -win.scrollY };
     return {
-      parentId: stamped.getAttribute(attributes.source) || '',
       x: Math.round(x - rect.left - (block ? block.clientLeft : 0) + (block ? block.scrollLeft : 0)),
       y: Math.round(y - rect.top - (block ? block.clientTop : 0) + (block ? block.scrollTop : 0)),
     };
+  }
+
+  /**
+   * The authored container at a viewport point, with the point as an offset in its containing block.
+   * A static container can become that block itself when no absolute descendant depends on an outer one;
+   * `own` is then the offset inside the container.
+   */
+  function containerAt(x: number, y: number) {
+    let stamped = selectedContainerAt(x, y) || doc.elementFromPoint(x, y);
+    while (stamped && (!stamped.hasAttribute(attributes.source) || containers.indexOf(stamped.localName) < 0)) stamped = stamped.parentElement;
+    if (!stamped) return null;
+    const style = win.getComputedStyle(stamped);
+    const positioned = (css: CSSStyleDeclaration) => css.display !== 'contents'
+      && (css.position !== 'static' || css.transform !== 'none');
+    // Absolute offsets are relative to the containing block, not the hit node.
+    let block = stamped;
+    while (block && !positioned(block === stamped ? style : win.getComputedStyle(block))) block = block.parentElement;
+    const hit: { parentId: string; x: number; y: number; display: string; own?: { x: number; y: number } } = {
+      parentId: stamped.getAttribute(attributes.source) || '', ...offsetIn(block, x, y), display: style.display,
+    };
+    const hasOffsets = [style.top, style.right, style.bottom, style.left, style.zIndex]
+      .some(value => value && value !== 'auto');
+    if (block !== stamped && style.display !== 'contents' && !hasOffsets) {
+      const outer = Array.prototype.some.call(stamped.querySelectorAll('*'), (el: any) =>
+        win.getComputedStyle(el).position === 'absolute' && el.offsetParent && !stamped.contains(el.offsetParent));
+      if (!outer) hit.own = offsetIn(stamped, x, y);
+    }
+    return hit;
   }
 
   function stampedElements(): any[] {

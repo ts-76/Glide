@@ -15,6 +15,9 @@ export interface StructuralChange {
   height?: number;
   x?: number;
   y?: number;
+  /** The insert point inside the container, used when the container can become the containing block. */
+  parentX?: number;
+  parentY?: number;
   detached?: boolean;
   workspaceId?: string;
   direction?: 'row' | 'column';
@@ -136,6 +139,36 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       object.properties.push(...properties);
     }
   }
+  /**
+   * Make a static container the containing block of what is drawn in it, so the new layer moves with it.
+   * Only an absent or literal-object style can take `position: relative`; otherwise the caller keeps its offsets.
+   */
+  function containingBlock(parent: t.JSXElement): boolean {
+    for (const value of [change.parentX, change.parentY]) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1000000) {
+        throw new Error('INVALID_OPERATION: Invalid canvas coordinates.');
+      }
+    }
+    const attributes = parent.openingElement.attributes;
+    if (attributes.some(item => t.isJSXSpreadAttribute(item))) return false;
+    const styles = attributes.filter(item => t.isJSXAttribute(item) && t.isJSXIdentifier(item.name, { name: 'style' })) as t.JSXAttribute[];
+    if (styles.length > 1) return false;
+    const relative = () => t.objectProperty(t.identifier('position'), t.stringLiteral('relative'));
+    if (!styles.length) {
+      attributes.push(t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression([relative()]))));
+      return true;
+    }
+    const value = styles[0].value;
+    if (!t.isJSXExpressionContainer(value) || !t.isObjectExpression(value.expression)) return false;
+    const object = value.expression;
+    if (object.properties.some(item => !t.isObjectProperty(item) || item.computed)) return false;
+    const position = (object.properties as t.ObjectProperty[]).filter(item =>
+      (t.isIdentifier(item.key) ? item.key.name : t.isStringLiteral(item.key) ? item.key.value : '') === 'position');
+    if (position.length > 1 || (position[0] && !t.isStringLiteral(position[0].value, { value: 'static' }))) return false;
+    if (position[0]) position[0].value = t.stringLiteral('relative');
+    else object.properties.push(relative());
+    return true;
+  }
   function openParent(parent: t.JSXElement) {
     const tag = parent.openingElement.name;
     if (!t.isJSXIdentifier(tag) || /^[A-Z]/.test(tag.name) || ['img', 'input', 'br', 'hr', 'meta', 'link', 'area', 'base', 'embed', 'param', 'source', 'track', 'wbr'].includes(tag.name)) {
@@ -185,6 +218,9 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     const attributes = Object.keys(styles).length ? [t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(
       Object.entries(styles).map(([key, value]) => t.objectProperty(t.identifier(key), t.stringLiteral(value))))))] : [];
     openParent(target);
+    if (!change.detached && (change.parentX !== undefined || change.parentY !== undefined) && containingBlock(target)) {
+      change = { ...change, x: change.parentX, y: change.parentY };
+    }
     const inserted = t.jsxElement(t.jsxOpeningElement(t.jsxIdentifier(tag), attributes), t.jsxClosingElement(t.jsxIdentifier(tag)), text ? [t.jsxText('New text')] : [], false);
     if (change.detached) {
       setWorkspace(inserted);

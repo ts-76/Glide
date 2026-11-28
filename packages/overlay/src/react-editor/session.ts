@@ -12,7 +12,7 @@ import {
 } from './editor-model.js';
 
 type Point = { x: number; y: number };
-type ContainerHit = Point & { parentId: string };
+type ContainerHit = Point & { parentId: string; display?: string; own?: Point };
 type StructureResult = (layers: Layer[]) => Layer | undefined;
 type HistoryAction = 'undo' | 'redo';
 type AnnotationPoint = { x: number; y: number; source?: string; label?: string };
@@ -39,7 +39,6 @@ export function createEditorSession(config: EditorConfig, location: Location) {
   }>();
   const landingQueries = new Map<string, (placement?: CanvasPlacement) => void>();
   const containerQueries = new Map<string, (hit?: ContainerHit) => void>();
-  let displayRead: { instanceId: string; finish(display?: string): void } | undefined;
   let clipboard: string | undefined;
   // Select the result of a structural edit once the preview shows the edited tree.
   let restoreStructure: { pick: StructureResult; before: string; expires: number } | undefined;
@@ -390,10 +389,6 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       }
     } else if (data.type === 'glide:overlay' && typeof data.instanceId === 'string') {
       if (data.isHover) {
-        if (displayRead?.instanceId === data.instanceId) {
-          displayRead?.finish(data.computedStyles?.display);
-          return;
-        }
         if (snapshot.hovered !== data.instanceId) update({ hovered: data.instanceId });
         return;
       }
@@ -947,47 +942,41 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     });
   }
 
-  function containerDisplay(layer: Layer) {
-    if (layer.instanceId === snapshot.selection?.instanceId && snapshot.selection.styles.display) {
-      return Promise.resolve(snapshot.selection.styles.display);
-    }
-    displayRead?.finish();
-    return new Promise<string | undefined>(resolve => {
-      const timer = setTimeout(() => finish(), 1200);
-      function finish(display?: string) {
-        clearTimeout(timer);
-        displayRead = undefined;
-        sendToPreview({ type: 'glide:hover-element-exit' });
-        resolve(display);
-      }
-      displayRead = { instanceId: layer.instanceId, finish };
-      sendToPreview({ type: 'glide:hover-element-by-id', id: layer.id, instanceId: layer.instanceId });
-    });
-  }
-
   async function insertOnCanvas(tool: InsertTool, start: Point, end: Point, draw: boolean, absolute: boolean) {
-    if (!canInsert(snapshot) || snapshot.insertTool !== tool || insertGesture || restoringStructure()) return;
+    if (!canInsert(snapshot) || snapshot.insertTool !== tool || insertGesture) return;
     const gesture = {};
     insertGesture = gesture;
-    const { layers: previewLayers, previewPath } = snapshot;
-    const isCurrent = () => insertGesture === gesture && canInsert(snapshot)
-      && snapshot.layers === previewLayers && snapshot.previewPath === previewPath;
+    const { previewPath } = snapshot;
+    // The preview may re-render while the bridge answers; the container is looked up again by its source.
+    const isCurrent = () => insertGesture === gesture && canInsert(snapshot) && snapshot.previewPath === previewPath;
     reportActionError(null);
     try {
-      const hit = await containerAt(start);
+      // Drawing right after an insert or an Undo waits for the preview to render it instead of failing.
+      const settle = Date.now() + 5000;
+      while (isCurrent() && (restoringStructure() || restoredFiles.size) && Date.now() < settle) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!isCurrent()) return;
+      let hit = await containerAt(start);
+      if (!hit && isCurrent()) {
+        // The iframe can reload between the gesture and the hit test, while the edit controls stay mounted.
+        await new Promise(resolve => setTimeout(resolve, 250));
+        if (isCurrent()) hit = await containerAt(start);
+      }
       if (!isCurrent()) return;
       const source = hit && liveSource(hit.parentId);
       const ref = source && sourceRef(source);
       if (!hit || !source || !ref || !/\.[jt]sx?$/.test(ref.file) || restoredFiles.has(ref.file)) {
         throw new Error('Choose an authored JSX container to insert a layer.');
       }
-      const [parent, ...repeated] = findLayers(snapshot.layers, source, true);
-      if (!parent || repeated.length) throw new Error('Choose a container with its own source.');
+      const ownSource = () => findLayers(snapshot.layers, source, true).length === 1;
+      if (!ownSource()) throw new Error('Choose a container with its own source.');
       const expectedDigest = await layerRevision(ref.file);
       if (!isCurrent()) return;
-      const display = absolute ? undefined : await containerDisplay(parent);
-      if (!isCurrent()) return;
-      if (!expectedDigest || expectedDigest !== digests.get(canonical(ref.file))) throw new Error('The source changed. Try drawing again.');
+      if (!expectedDigest || expectedDigest !== digests.get(canonical(ref.file)) || !ownSource()) {
+        throw new Error('The source changed. Try drawing again.');
+      }
+      const display = absolute ? undefined : hit.display;
       if (!absolute && !display) throw new Error('Glide could not read the container layout. Try drawing again.');
       const dx = draw ? end.x - start.x : 0;
       const dy = draw ? end.y - start.y : 0;
@@ -996,6 +985,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         type: 'insert', elementType: tool,
         ...(draw && { width: Math.max(1, Math.round(Math.abs(dx))), height: Math.max(1, Math.round(Math.abs(dy))) }),
         ...(!flow && { x: Math.round(hit.x + Math.min(0, dx)), y: Math.round(hit.y + Math.min(0, dy)) }),
+        // The same point inside the container, used when the writer can make it the containing block.
+        ...(!flow && hit.own && Number.isFinite(hit.own.x) && Number.isFinite(hit.own.y)
+          && { parentX: Math.round(hit.own.x + Math.min(0, dx)), parentY: Math.round(hit.own.y + Math.min(0, dy)) }),
       };
       await submit({ type: 'edit', ...ref, expectedDigest, change }, remaps => {
         const anchor = mapping.remap(source, remaps);
@@ -1137,7 +1129,6 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         landingQueries.forEach(complete => complete());
         inspectorReads.forEach(request => request.finish());
         containerQueries.forEach(complete => complete());
-        displayRead?.finish();
         setInsertTool(null);
         update({ connection: 'disconnected' });
         finish('Glide disconnected before confirming the save. Reload the editor to check the current source.');
@@ -1154,7 +1145,6 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         landingQueries.forEach(complete => complete());
         inspectorReads.forEach(request => request.finish());
         containerQueries.forEach(complete => complete());
-        displayRead?.finish();
         setInsertTool(null);
         finish('The editor closed before the save was confirmed.');
       };

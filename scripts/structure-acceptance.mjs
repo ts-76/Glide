@@ -190,8 +190,60 @@ try {
   await menu.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await waitForSource(code => code.includes('<section><span>A</span></section>'), 'Delete from the neighbour menu');
   await undoOnce();
+
+  // A frame drawn in a flex container stays in flow; a layer drawn inside the selected frame nests in it,
+  // and the frame becomes its containing block in the same write.
+  async function drag(from, to) {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 3 });
+    await page.mouse.up();
+  }
+  // Place a new frame immediately after Undo.
+  await page.getByRole('button', { name: 'Frame', exact: true }).click();
+  await page.getByLabel('Place frame on canvas', { exact: true }).waitFor();
+  const flexBox = await frame.locator('article').boundingBox();
+  await drag({ x: flexBox.x + 10, y: flexBox.y + 10 }, { x: flexBox.x + 160, y: flexBox.y + 110 });
+  await waitForSource(code => /<article[^>]*>\s*<div\s+style=\{\{[^}]*transparent/.test(code), 'frame insert');
+  const drawnFrame = frame.locator('article > div');
+  await assertSelected('article > div');
+  await sourceReady(drawnFrame);
+  const afterFrame = await readFile(filename, 'utf8');
+  const frameBox = await drawnFrame.boundingBox();
+  await drawnFrame.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    const cover = document.createElement('div');
+    Object.assign(cover.style, {
+      position: 'fixed', zIndex: '999999', left: `${rect.left}px`, top: `${rect.top}px`,
+      width: `${rect.width}px`, height: `${rect.height}px`,
+    });
+    document.body.append(cover);
+    if (document.elementFromPoint(rect.left + 1, rect.top + 1) !== cover) throw new Error('Expected the overlay to cover the frame');
+  });
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await page.getByLabel('Place rectangle on canvas', { exact: true }).waitFor();
+  await drag({ x: frameBox.x + 20, y: frameBox.y + 20 }, { x: frameBox.x + 70, y: frameBox.y + 60 });
+  await waitForSource(code => /<article[^>]*>\s*<div\s+style=\{\{[^}]*position: "relative"\s*\}\}>\s*<div/.test(code), 'rectangle inside the frame');
+  await assertSelected('article > div > div');
+  assert.equal(await frame.locator('article > div > div').evaluate(element => element.offsetParent === element.parentElement), true);
+  await undo.click();
+  await waitForSource(code => code === afterFrame, 'one Undo of the nested insert');
+  await frame.locator('article > div > div').waitFor({ state: 'detached' });
+  await drawnFrame.click({ position: { x: 10, y: 10 } });
+  await sourceReady(drawnFrame);
+  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await page.getByLabel('Place text on canvas', { exact: true }).waitFor();
+  const textBox = await drawnFrame.boundingBox();
+  await drag({ x: textBox.x + 20, y: textBox.y + 20 }, { x: textBox.x + 70, y: textBox.y + 50 });
+  await assertSelected('article > div > span');
+  await waitForSource(code => /<span[^>]*>New text<\/span>/.test(code), 'text inside the frame');
+  await undo.click();
+  await waitForSource(code => code === afterFrame, 'one Undo of the text insert');
+  await frame.locator('article > div > span').waitFor({ state: 'detached' });
+  await undoOnce();
+
   assert.deepEqual(pageErrors, []);
-  console.log('PASS: structural actions, selection recovery, insert tool, and one-step source Undo');
+  console.log('PASS: structural actions, nested frame insert and one-step source Undo');
 } finally {
   await browser?.close();
   await glide?.stop();

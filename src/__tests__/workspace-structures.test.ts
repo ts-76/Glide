@@ -128,3 +128,29 @@ test('rejects duplicate workspace identity and moving live nodes with workspace-
   expect((await f.run('<aside', { type: 'workspace-position', x: -200, y: 0 })).error).toContain('detached');
   expect(f.read()).toBe(source);
 });
+
+test('drawing in a static container makes it the containing block and places the layer inside it', async () => {
+  const f = fixture('const App = () => <main style={{ position: "relative" }}><section style={{ width: "300px" }} /><aside /></main>;');
+  const result = await f.run('<section', { type: 'insert', elementType: 'rectangle', width: 40, height: 30, x: 210, y: 140, parentX: 10, parentY: 20 });
+  expect(result.success, result.error).toBe(true);
+  expect(f.read()).toMatch(/<section\s+style=\{\{\s*width: "300px",\s*position: "relative"\s*\}\}>/);
+  expect(f.read()).toMatch(/position: "absolute",\s*left: "10px",\s*top: "20px"/);
+});
+
+test('a container without a style gets one, and an authored static position becomes relative', async () => {
+  const bare = fixture();
+  expect((await bare.run('<section', { type: 'insert', elementType: 'frame', x: 50, y: 60, parentX: 5, parentY: 6 })).success).toBe(true);
+  expect(bare.read()).toMatch(/<section\s+style=\{\{\s*position: "relative"\s*\}\}>/);
+  expect(bare.read()).toMatch(/left: "5px",\s*top: "6px"/);
+  const authored = fixture('const App = () => <main><section style={{ position: "static" }} /></main>;');
+  expect((await authored.run('<section', { type: 'insert', elementType: 'frame', x: 50, y: 60, parentX: 5, parentY: 6 })).success).toBe(true);
+  expect(authored.read()).toMatch(/<section\s+style=\{\{\s*position: "relative"\s*\}\}>/);
+});
+
+test('a container whose style cannot take a position keeps the offsets in the outer containing block', async () => {
+  const f = fixture('const App = ({ styles }) => <main><section style={styles} /></main>;');
+  const result = await f.run('<section', { type: 'insert', elementType: 'rectangle', x: 210, y: 140, parentX: 10, parentY: 20 });
+  expect(result.success, result.error).toBe(true);
+  expect(f.read()).toContain('<section style={styles}>');
+  expect(f.read()).toMatch(/left: "210px",\s*top: "140px"/);
+});
