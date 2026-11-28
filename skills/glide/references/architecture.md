@@ -10,7 +10,7 @@ This document describes how Glide connects the canvas to the source files.
 |:---|:---|:---|
 | Vite plugin | Stamps elements with `data-gl-source`, injects the bridge, serves the editor at `/__glide/` | `packages/vite-plugin` |
 | Bridge | Script in the app page. Reports selection, geometry and styles to the editor | `packages/vite-plugin`, `packages/server` |
-| Editor | The canvas UI, served as one HTML page | `packages/overlay/src/editor-html.ts` |
+| Editor | The canvas UI, a React app served at `/` (or `/__glide/`) | `packages/overlay/src/react-editor/` |
 | Server | WebSocket hub, file watcher, transactions, history | `packages/server` |
 | Writers | Source edits for JSX and for templates | `packages/ast-writer`, `packages/adapters/*` |
 

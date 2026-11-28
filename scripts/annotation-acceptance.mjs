@@ -77,7 +77,7 @@ try {
   page.setDefaultTimeout(10000);
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
-  await page.goto(origin + '/?editor=react');
+  await page.goto(origin);
   const frame = page.frameLocator('iframe[title="App preview"]');
   const heading = frame.getByRole('heading', { name: 'Fixture heading' });
   await heading.waitFor();

@@ -62,10 +62,10 @@ test('attached to a dev server, Glide serves only its own paths and leaves the a
   const { origin } = await devServer();
   const editor = await get(origin + '/__glide/');
   expect(editor.status).toBe(200);
-  expect(editor.body).toContain("window.location.host + \"/__glide/ws\"");
-  expect(editor.body).toContain('var appBase = "";');
+  expect(editor.body).toContain('"hosted":true');
+  expect(editor.body).toContain('"previewUrl":"/"');
   expect((await get(origin + '/__glide')).status).toBe(200);
-  expect((await get(origin + '/__glide_assets__/lucide.js')).status).toBe(200);
+  expect((await get(origin + '/__glide_assets__/unknown.js')).status).toBe(404);
   expect(await get(origin + '/')).toEqual({ status: 200, body: 'app' });
   expect(await get(origin + '/src/App.tsx')).toEqual({ status: 200, body: 'app' });
   expect((await get(origin + '/__glide/unknown')).status).toBe(404);
@@ -74,7 +74,7 @@ test('attached to a dev server, Glide serves only its own paths and leaves the a
 
 test('the editor socket shares the dev server with its HMR socket and still needs the session token', async () => {
   const { origin } = await devServer();
-  const token = (await get(origin + '/__glide/')).body.match(/type: 'hello', token: "([a-f0-9]+)"/)![1];
+  const token = (await get(origin + '/__glide/')).body.match(/"token":"([a-f0-9]+)"/)![1];
   const hmr = await open(origin.replace('http', 'ws') + '/', origin);
   expect(await hmr.first).toBe('hmr-connected');
   const editor = await open(origin.replace('http', 'ws') + '/__glide/ws', origin);
@@ -138,7 +138,7 @@ test('the editor lives on the loopback IP, so scripts in the app on "localhost" 
   expect(byName.body).not.toContain('token');
   // The page that holds the token cannot be embedded as a cross-origin resource.
   const page = await get(origin + '/__glide/');
-  const token = page.body.match(/type: 'hello', token: "([a-f0-9]+)"/)![1];
+  const token = page.body.match(/"token":"([a-f0-9]+)"/)![1];
   // A script in the app has the app's origin. It gets no editor socket on either host, even with the token.
   await expect(open(origin.replace('http', 'ws') + '/__glide/ws', app)).rejects.toThrow();
   await expect(open(app.replace('http', 'ws') + '/__glide/ws', app)).rejects.toThrow();
@@ -147,6 +147,6 @@ test('the editor lives on the loopback IP, so scripts in the app on "localhost" 
   editor.send(JSON.stringify({ type: 'hello', token }));
   expect(JSON.parse(await editor.first)).toMatchObject({ type: 'authenticated', success: true });
   editor.close();
-  // The preview loads the app from the other origin.
-  expect(page.body).toContain("appBase = window.location.protocol + '//localhost'");
+  // The editor moves the hosted preview to "localhost" (see hosted-acceptance).
+  expect(page.body).toContain('"hosted":true');
 });

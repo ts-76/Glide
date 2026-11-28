@@ -4,7 +4,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
-import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { computeNodeHash, updateClassName, updateJSXStyleProp, updateJSXText } from '../../packages/ast-writer/src/writer.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
@@ -59,34 +58,4 @@ test('maps untouched siblings and ancestors through consecutive disk transaction
   expect(result).toContain('\r\n');
   const rootRemap = first.selectionRemaps.find(item => item.oldSourceId === 'App.tsx:2:2')!;
   expect(rootRemap.newHash).not.toBe(rootRemap.oldHash);
-});
-
-test('the served editor executes the typed mapper and consumes successful transaction remaps', () => {
-  const html = getEditorHTML();
-  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
-  expect(() => new vm.Script(script)).not.toThrow();
-  const initializer = script.slice(script.indexOf('const sourceMapping ='), script.indexOf('let currentFile ='));
-  const handler = script.slice(script.indexOf('function applyTransactionMappings('), script.indexOf('function isSourceMatch('));
-  const context = vm.createContext({});
-  vm.runInContext(`${initializer}
-    let currentFile = 'App.tsx';
-    let selectedSources = ['App.tsx:1:1:aaaaaaaa'];
-    let selectedRects = [];
-    let selectedElement = { source: selectedSources[0] };
-    let glideClipboard = { source: selectedSources[0] };
-    const fileDigests = new Map();
-    const normalizePathSlash = value => value.split(String.fromCharCode(92)).join('/');
-    const parseSource = value => sourceMapping.parse(value, currentFile);
-    const _styleTimers = new Map(), _pendingEdits = [];
-    function trackStaleStamps() {}
-    ${handler}
-    const message = { success: true, changedFiles: [], selectionRemaps: [{ oldSourceId: 'App.tsx:1:1', oldHash: 'aaaaaaaa',
-      newHash: 'bbbbbbbb', newDigest: 'digest-two', newCoordinates: { line: 3, column: 4 } }] };
-    applyTransactionMappings({ ...message, success: false });
-    if (selectedElement.source !== 'App.tsx:1:1:aaaaaaaa') throw new Error('Failed transaction changed selection');
-    applyTransactionMappings(message);
-    if (selectedElement.source !== 'App.tsx:3:4:bbbbbbbb' || selectedSources[0] !== selectedElement.source
-      || glideClipboard.source !== selectedElement.source || fileDigests.get('App.tsx') !== 'digest-two') {
-      throw new Error('Served transaction handler did not update selection and revision');
-    }`, context);
 });

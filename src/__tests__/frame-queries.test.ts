@@ -2,7 +2,6 @@ import { expect, test } from 'vitest';
 import vm from 'node:vm';
 import { createFrameQueries } from '../../packages/core/src/frame-queries.js';
 import { buildBridgeScript } from '../../packages/vite-plugin/src/index.js';
-import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 
 const attributes = { source: 'data-gl-source', selected: 'data-glide-selected', hover: 'data-glide-hover' };
 
@@ -34,7 +33,6 @@ test('the function is self-contained, so it runs in the editor page and in the b
   const source = createFrameQueries.toString();
   const run = vm.runInNewContext(`(${source})`)(page(), attributes);
   expect(run('first-container', {})).toEqual({ parentId: 'App.tsx:3:5' });
-  expect(getEditorHTML()).toMatch(/case ["']container-at["']/);
   expect(buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 4)).toMatch(/case ["']container-at["']/);
 });
 

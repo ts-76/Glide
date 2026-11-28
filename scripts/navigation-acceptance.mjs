@@ -50,7 +50,7 @@ document.body.append(<main style="min-height:2400px">
   page.setDefaultTimeout(10000);
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
-  await page.goto(`http://127.0.0.1:${port}/?editor=react`);
+  await page.goto(`http://127.0.0.1:${port}`);
   const iframe = page.locator('iframe[title="App preview"]');
   const frame = iframe.contentFrame();
   const heading = frame.getByRole('heading', { name: 'Fixture heading' });

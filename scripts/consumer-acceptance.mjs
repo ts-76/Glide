@@ -73,26 +73,12 @@ try {
   document.body.append(<button title="Fixture title" style={{ width: '160px', height: '60px' }}>Consumer button</button>);
   document.body.append(<main style={{ position: 'relative', width: '600px', height: '300px', marginTop: '140px' }}></main>);
 `);
-  fs.writeFileSync(path.join(project, 'Nested.tsx'), `function h(tag, attrs, ...children) {
-    const el = document.createElement(tag);
-    for (const [key, value] of Object.entries(attrs || {})) el.setAttribute(key, value);
-    el.append(...children);
-    return el;
-  }
-  document.body.append(<section><h2><span>Nested title</span></h2><p>Nested paragraph</p></section>);
-  document.body.append(<footer style="margin-top: 1400px"><div><p>Distant descendant</p></div></footer>);
-  ['First nested instance', 'Second nested instance', 'Third nested instance'].forEach(label => document.body.append(<aside><div><h3>{label}</h3></div></aside>));
-`);
   const { createServer, build, preview } = await import(pathToFileURL(requireConsumer.resolve('vite')));
   const { glideSourceStamping } = await import(pathToFileURL(requireConsumer.resolve('@srivarsank/glide/vite-plugin')));
   // Serve one page without Vite's HTML transform to exercise Glide's standalone bridge.
   const standalonePage = {
     name: 'standalone-selection-fixture',
     configureServer(server) {
-      server.middlewares.use('/nested-selection', (_request, answer) => {
-        answer.setHeader('Content-Type', 'text/html');
-        answer.end('<!doctype html><html><head></head><body><script type="module" src="/Nested.tsx"></script></body></html>');
-      });
       server.middlewares.use('/linked-preview', (_request, answer) => {
         answer.setHeader('Content-Type', 'text/html');
         answer.end('<!doctype html><html><head></head><body><a href="/">Return to app</a></body></html>');
@@ -128,17 +114,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   const outbound = [];
   const errors = [];
-  let propsRequests = 0;
-  let onPropsReply;
   page.on('pageerror', error => errors.push(error.message));
-  page.on('websocket', socket => {
-    socket.on('framesent', ({ payload }) => {
-      if (String(payload).includes('"type":"inspect-props"')) propsRequests++;
-    });
-    socket.on('framereceived', ({ payload }) => {
-      if (String(payload).includes('"type":"source-props"') && String(payload).includes('"success":true')) onPropsReply?.();
-    });
-  });
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (!['127.0.0.1', 'localhost'].includes(url.hostname)) { outbound.push(url.href); return route.abort(); }
@@ -150,10 +126,8 @@ try {
     socket.on('framereceived', ({ payload }) => { if (String(payload).includes('"type":"connected"')) resolve(true); });
   }));
   await page.goto(origin);
-  await page.locator('#mode-btn-live').click();
-  await page.waitForFunction(() => document.querySelectorAll('svg.lucide').length > 10);
-  await page.evaluate(() => document.fonts.ready);
-  const frame = page.frameLocator('#app-iframe');
+  await page.locator('.connection-label[data-state="ready"]').waitFor();
+  const frame = page.frameLocator('iframe[title="App preview"]');
   await frame.locator('main').waitFor();
   const previewIsolation = await frame.locator('main').evaluate(() => {
     let canReadEditor = false;
@@ -166,354 +140,21 @@ try {
     'Preview HMR socket must reach the dev server through the proxy');
   assert.equal(await frame.locator('main').evaluate(el => getComputedStyle(el).opacity), '1', 'Design mode must not freeze entrance animations at opacity zero');
   assert.equal(await frame.locator('main').evaluate(el => getComputedStyle(el).animationName), 'none');
-  await page.locator('#btn-help-floating').click();
-  await page.locator('#editor-shortcut-dialog').waitFor({ state: 'visible' });
-  await page.getByRole('button', { name: 'Close shortcuts' }).click();
-  for (const screenWidth of [1280, 1600]) {
-    await page.setViewportSize({ width: screenWidth, height: 1000 });
-    const headerSize = await page.locator('header').evaluate(el => ({width: el.clientWidth, scroll: el.scrollWidth, children: [...el.children].map(child => ({class: child.className, width: child.getBoundingClientRect().width, right: child.getBoundingClientRect().right}))}));
-    assert.ok(headerSize.scroll <= headerSize.width + 1, `Editor header must fit at ${screenWidth}px: ${JSON.stringify(headerSize)}`);
-    await page.locator('#zoom-label').click();
-    await page.locator('[data-canvas-zoom="0.5"]').click();
-    assert.equal(await page.locator('#zoom-label').textContent(), '50%');
-    await page.locator('#zoom-label').click();
-    await page.locator('[data-canvas-zoom="1"]').click();
-  }
-  await frame.getByRole('button', { name: 'Consumer button' }).click();
-  // Selection reaches the editor by postMessage after the click resolves.
-  const selectedSource = await (await page.waitForFunction(() => selectedElement?.source)).jsonValue();
-  await page.locator('#zoom-label').click();
-  await page.locator('[data-canvas-zoom="selection"]').click();
-  assert.equal(await page.evaluate(() => selectedElement.source), selectedSource, 'Zoom menu must retain selection');
-  const fitButton = await frame.getByRole('button', { name: 'Consumer button' }).boundingBox();
-  const fitCanvas = await page.locator('#canvas-container').boundingBox();
-  assert.ok(Math.abs(fitButton.x + fitButton.width / 2 - fitCanvas.x - fitCanvas.width / 2) < 2, 'Fit selection centers the selected element');
-  await page.locator('#zoom-fit').click();
-  if (process.env.GLIDE_ACCEPTANCE_SCREENSHOT) await page.screenshot({ path: process.env.GLIDE_ACCEPTANCE_SCREENSHOT });
-  console.log('PASS: polished shell at 1280/1600, shortcut help, zoom presets, fit selection');
-  await page.locator('#edit-representation').selectOption('inline');
-  const width = page.locator('#prop-w');
-  const authoredTitle = await page.locator('#source-props').getByRole('textbox', { name: 'title' }).elementHandle();
-  const initialTop = await page.evaluate(() => selectedRect.y);
-  const propsBeforeScroll = propsRequests;
-  await width.fill('221');
-  for (const position of [12, 24, 36, 0]) {
-    await frame.locator('main').evaluate((_, y) => new Promise(resolve => {
-      window.addEventListener('scroll', () => requestAnimationFrame(() => resolve()), { once: true });
-      window.scrollTo(0, y);
-    }), position);
-    await page.waitForFunction(top => selectedRect && Math.abs(selectedRect.y - top) < 1, initialTop - position);
-  }
-  assert.equal(await width.inputValue(), '221', 'Scrolling must preserve the focused input');
-  assert.equal(propsRequests, propsBeforeScroll, 'Layout refreshes must reuse the authored props for the same source revision');
-  assert.equal(await authoredTitle.evaluate(input => input.isConnected), true, 'Scrolling must keep the authored props mounted');
-
-  const refreshedProps = new Promise(resolve => { onPropsReply = resolve; });
-  await width.fill('240');
-  await width.press('Enter');
-  await page.waitForFunction(() => document.querySelector('#prop-w')?.value === '240');
-  await waitForSource(project, code => code.includes('240'));
-  let propsReplyTimeout;
-  try {
-    await Promise.race([refreshedProps, new Promise((_, reject) => {
-      propsReplyTimeout = setTimeout(() => reject(new Error('Instant save did not refresh authored props')), 10000);
-    })]);
-  } finally {
-    clearTimeout(propsReplyTimeout);
-    onPropsReply = undefined;
-  }
-  assert.equal(await authoredTitle.evaluate(input => input.isConnected), true, 'Instant save must keep unchanged authored props mounted');
   assert.deepEqual(outbound, [], 'Editor must not request remote assets');
   assert.deepEqual(errors, [], 'Served editor must run without browser errors');
-  for (const asset of ['lucide.js', ...[300, 400, 500, 600, 700].map(w => `inter-${w}.woff2`)]) {
-    const response = await fetch(`${origin}/__glide_assets__/${asset}`);
-    assert.equal(response.status, 200, asset);
-    assert.ok((await response.arrayBuffer()).byteLength > 1000);
-  }
-  console.log('PASS: installed CLI, offline editor icons/fonts, browser edit persisted to source');
-
-  // Real pointer gestures must persist without a CSS/JSON position sidecar.
-  await page.reload();
-  const button = frame.getByRole('button', { name: 'Consumer button' });
-  await button.click();
-  const bounds = await button.boundingBox();
-  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(bounds.x + bounds.width / 2 + 32, bounds.y + bounds.height / 2 + 24, { steps: 6 });
-  await page.mouse.up();
-  await waitForSource(project, code => /left:/.test(code) && /top:/.test(code));
-  await page.reload();
-  await button.click();
-  const handle = page.locator('#selection-group rect[width="8"]').nth(2);
-  await handle.waitFor({ state: 'visible' });
-  const handleBounds = await handle.boundingBox();
-  assert.ok(handleBounds, 'Resize handle must be visible');
-  await page.mouse.move(handleBounds.x + 4, handleBounds.y + 4);
-  await page.mouse.down();
-  await page.mouse.move(handleBounds.x + 44, handleBounds.y + 24, { steps: 6 });
-  await page.mouse.up();
-  await waitForSource(project, code => !/width:\s*['"]240px['"]/.test(code));
-  await page.reload();
-  const measure = el => {
-    const style = getComputedStyle(el);
-    return Object.fromEntries(['width', 'height', 'left', 'top', 'position'].map(key => [key, style[key]]));
-  };
-  const edited = await button.evaluate(measure);
-  assert.ok(parseFloat(edited.width) > 240 && parseFloat(edited.height) > 60, 'Resize must alter rendered size');
-  assert.equal(edited.position, 'relative');
-  assert.equal(fs.existsSync(path.join(project, 'glide-positions.json')), false);
-  assert.equal(await frame.locator('#__glide_positions__').count(), 0);
-
-  // Exercise the selector fallback panel with an uninstrumented runtime node.
-  await button.evaluate(el => {
-    const node = document.createElement('button');
-    node.textContent = 'Unmapped runtime node';
-    node.style.cssText = 'display:block;margin-top:120px';
-    document.body.appendChild(node);
-  });
-  await frame.getByRole('button', { name: 'Unmapped runtime node' }).click();
-  console.log('Fallback selection:', await page.evaluate(() => ({
-    selected: typeof selectedElement === 'undefined' ? null : selectedElement,
-    pending: typeof isPendingPositionUpdate === 'undefined' ? null : isPendingPositionUpdate,
-    banner: document.getElementById('source-mapping-error')?.outerHTML,
-  })));
-  await page.locator('#source-mapping-error').waitFor({ state: 'visible' });
-  assert.equal(await page.locator('#props-content').evaluate(el => el.inert), true);
-  await button.click();
-  await page.locator('#source-mapping-error').waitFor({ state: 'hidden' });
-
-  // Draw through the real canvas gesture and verify both source and runtime geometry.
-  await page.reload();
-  await frame.locator('main').waitFor();
-  await page.waitForFunction(() => typeof currentFile === 'string' && fileDigests.size > 0);
-  const iframeBounds = await page.locator('#app-iframe').boundingBox();
-  const scale = iframeBounds.width / 800;
-  const mainBounds = await frame.locator('main').boundingBox();
-  await page.evaluate(() => setTool('rect'));
-  await page.mouse.move(mainBounds.x + 40 * scale, mainBounds.y + 40 * scale);
-  await page.mouse.down();
-  await page.mouse.move(mainBounds.x + 160 * scale, mainBounds.y + 120 * scale, { steps: 8 });
-  await page.mouse.up();
-  await waitForSource(project, code => /backgroundColor:/.test(code));
-  const shape = frame.locator('main > div');
-  await shape.waitFor();
-  const shapeStyle = await shape.evaluate(measure);
-  assert.equal(shapeStyle.position, 'absolute');
-  assert.ok(Math.abs(parseFloat(shapeStyle.left) - 40) <= 1);
-  assert.ok(Math.abs(parseFloat(shapeStyle.top) - 40) <= 1);
-  assert.ok(Math.abs(parseFloat(shapeStyle.width) - 120) <= 1);
-  await shape.click();
-  await page.locator('#btn-move-to-canvas').click();
-  await waitForSource(project, code => /false &&/.test(code));
-  await page.locator('[data-workspace-id]').waitFor();
-  await shape.waitFor({ state: 'detached' });
-  await page.reload();
-  await page.locator('[data-workspace-id]').waitFor();
-  assert.equal(await frame.locator('main > div').count(), 0);
-  await page.locator('#workspace-layers').getByRole('button', { name: 'Restore', exact: true }).click();
-  await waitForSource(project, code => !/data-gl-workspace-id/.test(code));
-  await shape.waitFor();
-  assert.deepEqual(await shape.evaluate(measure), shapeStyle);
-  await page.locator('#btn-interaction-preview').click();
-  await frame.locator('html:not([data-glide-design-mode])').waitFor();
-  await page.locator('#btn-interaction-preview').click();
-  await frame.locator('html[data-glide-design-mode]').waitFor();
-  assert.equal(await page.locator('#app-iframe').evaluate(el => el.clientHeight), 600);
-  console.log('PASS: drawn coordinates, source-backed detach/reload/restore, preview mode, fixed viewport');
-
-  await page.evaluate(() => { zoomCanvasTo(0.5); setTool('text'); });
-  const zoomedFrame = await page.locator('#app-iframe').boundingBox();
-  await page.mouse.click(zoomedFrame.x - 70, zoomedFrame.y + 30);
-  await waitForSource(project, code => /false &&/.test(code) && /New text/.test(code));
-  const outside = page.locator('[data-workspace-id]');
-  await outside.waitFor();
-  assert.equal(await frame.getByText('New text', { exact: true }).count(), 0);
-  const textInput = page.getByRole('textbox', { name: 'Canvas object text', exact: true });
-  await textInput.fill('Canvas note');
-  await textInput.press('Tab');
-  await waitForSource(project, code => /Canvas note/.test(code));
-  await outside.filter({ hasText: 'Canvas note' }).waitFor();
-  const destination = frame.locator('main');
-  let lastPreviewNavigation = Date.now();
-  const recordPreviewNavigation = previewFrame => { if (previewFrame.parentFrame()) lastPreviewNavigation = Date.now(); };
-  page.on('framenavigated', recordPreviewNavigation);
-  let destinationBounds = null;
-  try {
-    const deadline = Date.now() + 5000;
-    while (!destinationBounds && Date.now() < deadline) {
-      await page.waitForTimeout(100);
-      const navigation = lastPreviewNavigation;
-      if (Date.now() - navigation < 350) continue;
-      const bounds = await destination.boundingBox({ timeout: 1000 });
-      if (navigation === lastPreviewNavigation) destinationBounds = bounds;
-    }
-  } finally {
-    page.off('framenavigated', recordPreviewNavigation);
-  }
-  const outsideBounds = await outside.boundingBox();
-  assert.ok(outsideBounds && destinationBounds, 'Canvas note and drag destination must be visible after the preview reload');
-  await page.mouse.move(outsideBounds.x + 5, outsideBounds.y + 5);
-  await page.mouse.down();
-  await page.mouse.move(destinationBounds.x + 180, destinationBounds.y + 90, { steps: 10 });
-  await page.mouse.up();
-  await waitForSource(project, code => !/data-gl-workspace-id/.test(code));
-  const note = frame.getByText('Canvas note', { exact: true });
-  await note.waitFor();
-  await note.click();
-  await page.waitForFunction(() => selectedElement && selectedElement.source && selectedSources.length === 1);
-  await page.evaluate(() => triggerDelete());
-  await waitForSource(project, code => !/Canvas note/.test(code));
-  await note.waitFor({ state: 'detached' });
-  let idleReloads = 0;
-  const countReload = f => { if (f.parentFrame()) idleReloads++; };
-  page.on('framenavigated', countReload);
-  await page.waitForTimeout(750);
-  page.off('framenavigated', countReload);
-  assert.equal(idleReloads, 0, 'Idle editor must not continuously reload');
-  console.log('PASS: outside text creation/edit, drag into frame, source deletion, and idle refresh stability');
-
-  // A final runtime bound must not be dropped while persistence is pending.
-  await shape.click();
-  await page.evaluate(() => { isPendingPositionUpdate = true; });
-  await shape.evaluate(el => { el.style.top = '75px'; });
-  const shapeTop = await shape.evaluate(el => el.getBoundingClientRect().top);
-  await page.waitForFunction(top => selectedRect && Math.abs(selectedRect.y - top) < 1, shapeTop);
-  const outline = await page.locator('#selection-group rect').first().boundingBox();
-  const actualShape = await shape.boundingBox();
-  assert.ok(Math.abs(outline.y - actualShape.y) < 2, 'Selection outline must track the runtime element while a save is pending');
-  await page.evaluate(() => { isPendingPositionUpdate = false; });
-  await shape.evaluate((el, top) => { el.style.top = top; }, shapeStyle.top);
-
-  const activeFile = await page.evaluate(() => currentFile);
-  await shape.evaluate(el => {
-    const source = el.getAttribute('data-gl-source');
-    for (let i = 0; i < 20; i++) {
-      window.parent.postMessage({ type: 'glide:element-hovered', source: 'Other.tsx:1:1' }, '*');
-      window.parent.postMessage({ type: 'glide:element-selected', source }, '*');
-    }
-  });
-  await page.waitForTimeout(250);
-  assert.equal(await page.evaluate(() => currentFile), activeFile, 'Hover must not switch the source tree');
-  console.log('PASS: selection alignment during persistence and stable source tree during cross-file hover');
-
-  await page.evaluate(() => loadApp('/nested-selection'));
-  const nestedTitle = frame.getByText('Nested title', { exact: true });
-  const nestedParagraph = frame.getByText('Nested paragraph', { exact: true });
-  const expectTag = tag => page.waitForFunction(tagName => document.getElementById('selected-tag').textContent === tagName, tag);
-  await nestedTitle.click();
-  await expectTag('<span>');
-  const nestedSource = await nestedTitle.getAttribute('data-gl-source');
-  const titleLayer = page.locator('.layer-item[data-source="' + nestedSource + '"]');
-  const sectionSource = await frame.locator('section').getAttribute('data-gl-source');
-  await page.locator('.layer-item[data-source="' + sectionSource + '"]').click();
-  await expectTag('<section>');
-  await nestedTitle.hover();
-  await titleLayer.and(page.locator('.layer-item.hovered')).waitFor();
-  await nestedTitle.click();
-  await expectTag('<span>');
-  await titleLayer.and(page.locator('.layer-item.active')).waitFor();
-  await nestedTitle.dblclick();
-  await frame.locator('h2 > span[contenteditable="plaintext-only"]').waitFor();
-  await nestedTitle.press('Escape');
-  const paragraphSource = await nestedParagraph.getAttribute('data-gl-source');
-  const paragraphLayer = page.locator('.layer-item[data-source="' + paragraphSource + '"]');
-  await paragraphLayer.click({ modifiers: ['Shift'] });
-  await expectTag('<p>');
-  assert.equal(await nestedTitle.getAttribute('data-glide-selected'), '', 'Shift-selecting a layer keeps the existing canvas selection');
-  await paragraphLayer.click({ modifiers: ['Shift'] });
-  await expectTag('<span>');
-  assert.equal(await page.locator('#prop-text-content').inputValue(), 'Nested title');
-  assert.deepEqual(await page.locator('.layer-item.active').evaluateAll(items => items.map(item => item.dataset.source)), [nestedSource]);
-  assert.equal(await nestedParagraph.getAttribute('data-glide-selected'), null);
-  const toggleProperties = page.locator('#toggle-right-sidebar');
-  await toggleProperties.click();
-  assert.equal(await page.locator('#glide-properties.collapsed').count(), 1);
-  await toggleProperties.click();
-  assert.equal(await page.locator('#glide-properties.collapsed').count(), 0);
-  assert.equal(await page.locator('#selected-tag').textContent(), '<span>');
-
-  const heading = frame.locator('h2');
-  const headingSource = await heading.getAttribute('data-gl-source');
-  await page.locator('.layer-item[data-source="' + headingSource + '"] .layer-caret').click();
-  assert.equal(await titleLayer.count(), 0);
-  await heading.evaluate(el => {
-    el.style.marginTop = '60px';
-    window.dispatchEvent(new Event('resize'));
-  });
-  const newTop = await nestedTitle.evaluate(el => el.getBoundingClientRect().top);
-  await page.waitForFunction(top => Math.abs(selectedRect?.y - top) < 1, newTop);
-  assert.equal(await titleLayer.count(), 0, 'A layout refresh leaves a manually collapsed ancestor closed');
-  await nestedTitle.click();
-  await titleLayer.and(page.locator('.layer-item.active')).waitFor();
-
-  const distant = frame.getByText('Distant descendant', { exact: true });
-  const distantSource = await distant.getAttribute('data-gl-source');
-  assert.ok(await distant.evaluate(el => el.getBoundingClientRect().top > window.innerHeight));
-  await page.locator('.layer-item[data-source="' + distantSource + '"]').click();
-  await expectTag('<p>');
-  assert.ok(await distant.evaluate(el => {
-    const rect = el.getBoundingClientRect();
-    return el.hasAttribute('data-glide-selected') && rect.top >= 0 && rect.bottom <= window.innerHeight + 1;
-  }), 'Selecting a deep layer brings it into view in the preview');
-
-  const secondInstance = frame.getByText('Second nested instance', { exact: true });
-  await secondInstance.hover();
-  await page.locator('.layer-item.hovered .layer-name-text').filter({ hasText: 'Second nested instance' }).waitFor();
-  await secondInstance.click();
-  await expectTag('<h3>');
-  const instanceSource = await secondInstance.getAttribute('data-gl-source');
-  const instanceRows = page.locator('.layer-item[data-source="' + instanceSource + '"]');
-  await instanceRows.nth(2).waitFor();
-  assert.deepEqual(await instanceRows.locator('.layer-name-text').allTextContents(), [
-    'First nested instance', 'Second nested instance', 'Third nested instance',
-  ]);
-  assert.equal(await instanceRows.nth(1).evaluate(row => row.classList.contains('active')), true);
-  const thirdInstance = frame.getByText('Third nested instance', { exact: true });
-  await instanceRows.nth(2).click();
-  await frame.locator('h3[data-glide-selected]').filter({ hasText: 'Third nested instance' }).waitFor();
-  assert.equal(await secondInstance.getAttribute('data-glide-selected'), null);
-  assert.equal(await page.locator('#prop-text-content').inputValue(), 'Third nested instance');
-  await instanceRows.nth(1).click({ modifiers: ['Shift'] });
-  await frame.locator('h3[data-glide-selected]').filter({ hasText: 'Second nested instance' }).waitFor();
-  assert.equal(await thirdInstance.getAttribute('data-glide-selected'), '');
-  await page.waitForFunction(() => selectedRects.length === 2);
-  await instanceRows.nth(2).click({ modifiers: ['Shift'] });
-  await page.waitForFunction(() => selectedRects.length === 1);
-  assert.equal(await page.locator('#prop-text-content').inputValue(), 'Second nested instance');
-  await thirdInstance.evaluate(el => el.closest('aside').remove());
-  await secondInstance.evaluate(el => el.closest('aside').remove());
-  await page.waitForFunction(source => Array.from(document.querySelectorAll('.layer-item'))
-    .filter(row => row.dataset.source === source).length === 1, instanceSource);
-  assert.deepEqual(await instanceRows.locator('.layer-name-text').allTextContents(), ['First nested instance']);
-
-  await page.locator('#canvas-container').evaluate(canvas => canvas.click());
-  await expectTag('');
-  await frame.locator('[data-glide-selected]').waitFor({ state: 'detached' });
-  console.log('PASS: hover-to-click selection, DOM instances, layer reveal and scrolling, and properties after selection changes');
-
-  await page.reload();
-  await frame.locator('main').waitFor();
-  fs.appendFileSync(path.join(project, 'App.tsx'), `\n['First instance', 'Second instance'].forEach(label => document.body.append(<p className="repeated">{label}</p>));\n`);
-  const repeated = frame.locator('.repeated');
-  await repeated.nth(1).waitFor();
-  await repeated.nth(1).click();
-  await page.waitForFunction(() => document.getElementById('source-mapping-error').textContent.includes('all 2 rendered instances'));
-  await repeated.nth(1).evaluate(el => window.postMessage({ type: 'glide:select-element-by-id', id: el.getAttribute('data-gl-source') }, '*'));
-  await page.waitForTimeout(100);
-  assert.ok(await repeated.nth(1).evaluate(el => el.hasAttribute('data-glide-selected')), 'Source selection must retain the selected repeated DOM instance');
-  console.log('PASS: shared-template warning and repeated instance selection');
+  console.log('PASS: installed CLI serves the editor offline, with an isolated preview and HMR through the proxy');
 
   await build({ root: project, configFile: false, esbuild: { jsxFactory: 'h' }, plugins: [], logLevel: 'error' });
   production = await preview({ root: project, configFile: false, plugins: [], preview: { host: '127.0.0.1', port: 0 } });
   await page.goto(`http://127.0.0.1:${production.httpServer.address().port}`);
   const productionButton = page.getByRole('button', { name: 'Consumer button' });
-  assert.deepEqual(await productionButton.evaluate(measure), edited, 'Layout must survive a production build without Glide');
+  await productionButton.waitFor();
   assert.equal(await productionButton.getAttribute('data-gl-source'), null);
   assert.deepEqual(outbound, []);
   assert.deepEqual(errors, []);
-  console.log('PASS: pointer drag/resize, unmapped panel feedback, and production layout without Glide');
+  console.log('PASS: production build renders without Glide');
 
-  await page.goto(origin + '/?editor=react');
+  await page.goto(origin);
   await page.locator('.connection-label[data-state="ready"]').waitFor();
   const reactFrame = page.frameLocator('iframe[title="App preview"]');
   const reactButton = reactFrame.getByRole('button', { name: 'Consumer button' });

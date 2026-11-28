@@ -214,7 +214,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 ## Design annotations
 
-Open the React editor with `?editor=react` and switch the right panel to **Annotations**. Pin a note to the canvas or add it to a selected layer. Select the drafts you want to collect and press **Send to agent**.
+Open the editor and switch the right panel to **Annotations**. Pin a note to the canvas or add it to a selected layer. Select the drafts you want to collect and press **Send to agent**.
 
 Set a stable, randomly generated `GLIDE_MCP_TOKEN` when launching the editor. Connect the agent to the Streamable HTTP endpoint at `/__glide/mcp` with that value as its Bearer token. The workspace can use one editor instance with this token to manage its webhook subscriptions.
 

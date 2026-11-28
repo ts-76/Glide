@@ -1,7 +1,7 @@
 import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type InspectorRule, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
-import type { ReactEditorConfig } from '../react-editor-html.js';
+import type { EditorConfig } from '../editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
 import { createStagedChanges, type StagedEdit } from './staged.js';
 import { sizeStyles, type SizeAxis, type SizeMode } from './sizing.js';
@@ -119,7 +119,7 @@ function layerPath(layers: Layer[], id: string): Layer[] | null {
   return null;
 }
 
-export function createEditorSession(config: ReactEditorConfig, location: Location) {
+export function createEditorSession(config: EditorConfig, location: Location) {
   const preview = new URL(config.previewUrl, location.origin);
   if (config.hosted && ['127.0.0.1', '[::1]'].includes(preview.hostname)) preview.hostname = 'localhost';
   const socketUrl = new URL(config.hosted ? '/__glide/ws' : '/', location.href);

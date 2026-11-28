@@ -46,8 +46,6 @@ file and test counts; the Vitest include pattern is `src/__tests__/**/*.test.ts`
 - `bridge.test.ts` — The two injected bridge scripts parse and run.
 - `frame-queries.test.ts` — Page queries shared by the editor and the bridge.
 - `mutation-transport.test.ts` — Serialized mutation queue, transaction tracking, and ACK remapping.
-- `overlay.test.ts` — Contents of the served editor page and its stylesheet.
-- `canvas-selection-regressions.test.ts` — Uninstrumented runtime node feedback and inspector guarding.
 - `source-mapping.test.ts` — `data-gl-source` parsing and coordinate remapping after AST writes.
 - `staged-edits.test.ts` — Staging buffer, review workflow, and multi-element batches.
 - `window-messages.test.ts` — Safe window message schemas and origin verification.
@@ -58,5 +56,5 @@ file and test counts; the Vitest include pattern is `src/__tests__/**/*.test.ts`
 - `index.test.ts` — Root exports, versions, and public library contract.
 - `plugin.test.ts` — Vite plugin injection, dev bridge script, and absence of legacy position sidecars.
 - `installer.test.ts` — CLI skill installation and bootstrap logic.
-- `scripts/check-editor-artifact.mjs` — Served editor script parsing and VM transport verification.
+- `scripts/check-editor-artifact.mjs` — The served editor page loads the bundled React editor, which parses.
 - `scripts/consumer-acceptance.mjs` — Headless Chromium real-browser end-to-end acceptance from packaged tarball.

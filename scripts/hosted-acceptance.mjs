@@ -52,79 +52,24 @@ try {
   page.on('pageerror', error => errors.push(error.message));
 
   // Opened by name, the editor moves to the loopback IP; the preview stays on "localhost".
+  const preview = page.locator('iframe[title="App preview"]');
   for (let attempt = 0; attempt < 20; attempt++) {
     await page.goto(`http://localhost:${port}/__glide/`);
-    if (page.url().includes('/__glide/') && await page.locator('#app-iframe').count()) break;
+    if (page.url().includes('/__glide/') && await preview.count()) break;
     await new Promise(r => setTimeout(r, 250));
   }
   assert.equal(new URL(page.url()).origin, `http://127.0.0.1:${port}`);
-  await page.locator('#mode-btn-live').click();
-  const frame = page.frameLocator('#app-iframe');
+  await page.locator('.connection-label[data-state="ready"]').waitFor();
+  const frame = page.frameLocator('iframe[title="App preview"]');
   await frame.locator('main').waitFor();
-  assert.equal(new URL(await page.locator('#app-iframe').getAttribute('src'), page.url()).origin, `http://localhost:${port}`);
-  assert.equal(await page.evaluate(() => { try { return !!document.getElementById('app-iframe').contentDocument; } catch { return false; } }), false,
+  assert.equal(new URL(await preview.getAttribute('src'), page.url()).origin, `http://localhost:${port}`);
+  assert.equal(await preview.evaluate(element => { try { return !!element.contentDocument; } catch { return false; } }), false,
     'the editor must not be able to read the preview document either: the origins differ');
   console.log('PASS: editor on 127.0.0.1, preview on localhost');
 
-  const hostedItems = frame.locator('ol > li');
-  const itemSource = await hostedItems.first().getAttribute('data-gl-source');
-  const itemRows = page.locator('.layer-item[data-source="' + itemSource + '"]');
-  await itemRows.nth(2).waitFor();
-  assert.deepEqual(await itemRows.locator('.layer-name-text').allTextContents(), [
-    'First hosted item', 'Second hosted item', 'Third hosted item',
-  ]);
-  await itemRows.nth(2).click();
-  await frame.locator('ol > li[data-glide-selected]').filter({ hasText: 'Third hosted item' }).waitFor();
-  assert.equal(await hostedItems.first().getAttribute('data-glide-selected'), null);
-  await hostedItems.nth(1).hover();
-  await itemRows.nth(1).and(page.locator('.layer-item.hovered')).waitFor();
-  await hostedItems.nth(1).click();
-  await itemRows.nth(1).and(page.locator('.layer-item.active')).waitFor();
-  await frame.locator('ol > li[data-glide-selected]').filter({ hasText: 'Second hosted item' }).waitFor();
-  console.log('PASS: repeated DOM layers select individual instances in the hosted preview');
-
-  // Selection and an edit still work across the two origins.
-  await frame.getByRole('button', { name: 'Hosted button' }).click();
-  await page.waitForFunction(() => typeof selectedElement !== 'undefined' && selectedElement && selectedElement.source);
-  const note = frame.getByText('Hosted note', { exact: true });
-  await note.click({ modifiers: ['Shift'] });
-  await page.waitForFunction(() => selectedSources.length === 2 && document.getElementById('selected-tag').textContent === '<span>');
-  await note.click({ modifiers: ['Shift'] });
-  await page.waitForFunction(() => selectedSources.length === 1 && document.getElementById('selected-tag').textContent === '<button>');
-  assert.equal(await page.locator('#edit-representation').inputValue(), 'inline', 'a project without Tailwind writes inline styles by default');
-  await page.waitForFunction(() => !/Reading/.test(document.getElementById('source-props').textContent));
-  assert.doesNotMatch(await page.locator('#source-props').textContent(), /STALE_DIGEST/, 'props load on the first selection in a file');
-  await page.locator('#prop-w').fill('240');
-  await page.locator('#prop-w').press('Enter');
-  await waitForSource(code => code.includes('240'), 'width edit');
-  console.log('PASS: select and edit across origins');
-
-  // The context menu opens at the pointer when the canvas is zoomed.
-  await page.locator('#zoom-label').click();
-  await page.locator('[data-canvas-zoom="0.5"]').click();
-  // The width save reloads the page (no HMR here) whenever the polling watcher notices it, which on
-  // Linux can be now; a right-click during the reload has no bridge to answer it, so click again.
-  let target;
-  for (let attempt = 1; ; attempt++) {
-    target = await frame.getByRole('button', { name: 'Hosted button' }).boundingBox();
-    await page.mouse.click(target.x + 10, target.y + 10, { button: 'right' });
-    try { await page.locator('#glide-context-menu').waitFor({ state: 'visible', timeout: 3000 }); break; }
-    catch (error) { if (attempt === 5) throw error; }
-  }
-  const menu = await page.locator('#glide-context-menu').boundingBox();
-  assert.ok(Math.abs(menu.x - target.x - 10) < 3 && Math.abs(menu.y - target.y - 10) < 3, `menu at ${menu.x},${menu.y}, pointer at ${target.x + 10},${target.y + 10}`);
-  await page.keyboard.press('Escape');
-  await page.locator('#zoom-fit').click();
-
-  // A PNG export draws the markup through an SVG image; the page has an <input>, which XML must close.
-  const download = page.waitForEvent('download', { timeout: 10000 });
-  await page.evaluate(() => triggerExport('PNG', '1x'));
-  assert.match((await download).suggestedFilename(), /\.png$/);
-  console.log('PASS: context menu at the pointer under zoom, PNG export');
-
   // Drawing asks the page for the container through the bridge.
-  await frame.locator('main').waitFor();
-  await page.evaluate(() => setTool('rect'));
+  await page.keyboard.press('r');
+  await page.getByLabel('Place rectangle on canvas', { exact: true }).waitFor();
   const box = await frame.locator('main').boundingBox();
   await page.mouse.move(box.x + 40, box.y + 40);
   await page.mouse.down();
@@ -154,7 +99,7 @@ try {
   assert.deepEqual(attack, { parentDocument: false, ownOrigin: null, editorOrigin: null, socketEditorHost: 'refused', socketAppHost: 'refused' });
   console.log('PASS: app scripts cannot read the editor page, fetch the token, or open the editor socket');
 
-  await page.goto(`http://localhost:${port}/__glide/?editor=react`);
+  await page.goto(`http://localhost:${port}/__glide/`);
   await page.locator('.connection-label[data-state="ready"]').waitFor();
   assert.equal(new URL(page.url()).origin, `http://127.0.0.1:${port}`);
   const reactPreview = page.locator('iframe[title="App preview"]');

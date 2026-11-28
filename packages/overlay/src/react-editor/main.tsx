@@ -31,7 +31,7 @@ import { StagedControls } from './staged-controls.js';
 import { createEditorSession, type EditorSession, type EditorSnapshot, type Layer } from './session.js';
 import { AnnotationCanvas, AnnotationPanel, AnnotationReview, useAnnotations } from './annotations.js';
 import type { Annotation, AnnotationAnchor } from '@srivarsank/core';
-import type { ReactEditorConfig } from '../react-editor-html.js';
+import type { EditorConfig } from '../editor-html.js';
 
 type Snapshot = EditorSnapshot;
 type Panel = 'layers' | 'properties';
@@ -193,7 +193,7 @@ const moveModes = [
 
 function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
   editor: EditorSession;
-  viewport: ReactEditorConfig['viewport'];
+  viewport: EditorConfig['viewport'];
   snapshot: Snapshot;
   annotations?: AnnotationCanvasProps;
   onViewportChange?: (size: { width: number; height: number }) => void;
@@ -368,7 +368,7 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
   );
 }
 
-function Editor({ editor, config }: { editor: EditorSession; config: ReactEditorConfig }) {
+function Editor({ editor, config }: { editor: EditorSession; config: EditorConfig }) {
   const snapshot = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
   const compact = useSyncExternalStore(subscribeToLayout, isCompactLayout);
   const [compactPanel, setCompactPanel] = useState<Panel | null>(null);
@@ -568,7 +568,7 @@ function Editor({ editor, config }: { editor: EditorSession; config: ReactEditor
   );
 }
 
-const config = JSON.parse(document.getElementById('editor-config')!.textContent!) as ReactEditorConfig;
+const config = JSON.parse(document.getElementById('editor-config')!.textContent!) as EditorConfig;
 const editor = createEditorSession(config, location);
 const stop = editor.start();
 window.addEventListener('pagehide', event => {

@@ -67,7 +67,7 @@ try {
   page.setDefaultTimeout(10000);
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
-  await page.goto(`http://127.0.0.1:${port}/?editor=react`);
+  await page.goto(`http://127.0.0.1:${port}`);
 
   const frame = page.frameLocator('iframe[title="App preview"]');
   const undo = page.getByRole('button', { name: 'Undo', exact: true });

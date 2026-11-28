@@ -5,7 +5,7 @@ import type { Duplex } from 'stream';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { homedir } from 'node:os';
-import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
+import { getEditorHTML } from '@srivarsank/overlay';
 import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createFrameQueries, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, getAnnotationPoint, installCanvasGestureForwarding, canvasNavigationKey, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
@@ -1156,8 +1156,7 @@ export class GlideServer {
               'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store',
               'Cross-Origin-Resource-Policy': 'same-origin' });
             const previewOrigin = !this.hosted && this.isolated() ? `http://localhost:${port}` : undefined;
-            const render = requestUrl.searchParams.get('editor') === 'react' ? getReactEditorHTML : getEditorHTML;
-            res.end(render(this.config, this.sessionToken, { hosted: !!this.hosted, previewOrigin,
+            res.end(getEditorHTML(this.config, this.sessionToken, { hosted: !!this.hosted, previewOrigin,
               annotationsUrl: annotationListener ? '/__glide/api/annotations' : undefined }));
             return;
           }

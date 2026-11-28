@@ -8,8 +8,8 @@ behavior when an older specification disagrees.
 ## Working references
 
 - [Installation](INSTALL.md): integrating the published package into an app.
-- [UI navigation](ui-navigation-guide.md) and [Figma concepts](FIGMA_GUIDE.md):
-  editor usage references; verify details against the current editor.
+- [Figma concepts](FIGMA_GUIDE.md): editor usage reference; verify details
+  against the current editor.
 - [Bundled skills](../skills/): installation and source-editing guidance shipped
   with the package.
 - [Test suite](../src/__tests__/README.md): test locations and coverage areas.

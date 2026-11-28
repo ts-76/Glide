@@ -1,7 +1,6 @@
 import { expect, test } from 'vitest';
 import { createMutationTransport } from '../../packages/overlay/src/mutation-transport.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
-import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import * as vm from 'node:vm';
 
 function fixture() {
@@ -85,35 +84,4 @@ test('does not attach a fresh digest to a queued reference with a mismatched nod
   expect(f.sent).toHaveLength(1);
   expect(f.transport.pending()).toBe(0);
   expect(f.errors[0]).toContain('remapped safely');
-});
-
-test('the served transport releases a cancelled Apply without discarding staged changes', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
-  const start = script.indexOf('if (!sourceTransport) sourceTransport =');
-  const initializer = script.slice(start, script.indexOf('socket.send =', start));
-  const context = vm.createContext({ createSourceMapping });
-  vm.runInContext(`
-    let sourceTransport = null;
-    const sourceMapping = createSourceMapping();
-    const sent = [], errors = [];
-    const socket = { sendRaw: value => sent.push(JSON.parse(value)) };
-    const fileDigests = new Map([['App.tsx', 'before']]);
-    const normalizePathSlash = value => value;
-    let currentFile = 'App.tsx';
-    const crypto = { randomUUID: () => 'live' };
-    const showToast = (kind, value) => errors.push(value);
-    let pendingBatch = { batchId: 'staged' };
-    const stagedEdits = new Map([['target', 'unsaved']]);
-    let refreshed = false;
-    const updateStagingBarUI = () => { refreshed = true; };
-    ${initializer}
-    sourceTransport.connected();
-    const edit = { file: 'App.tsx', line: 1, column: 1, change: { type: 'text', value: 'New' } };
-    sourceTransport.send(JSON.stringify({ type: 'edit', ...edit }));
-    sourceTransport.send(JSON.stringify({ type: 'batch-edit', batchId: 'staged', edits: [edit] }));
-    sourceTransport.accept({ type: 'status', transactionId: 'edit:live', success: false });
-    if (pendingBatch !== null || !refreshed || stagedEdits.get('target') !== 'unsaved' || sent.length !== 1) {
-      throw new Error('Served Apply state was not preserved and released');
-    }
-  `, context);
 });

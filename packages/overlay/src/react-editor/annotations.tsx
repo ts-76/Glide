@@ -3,7 +3,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Icon } from '@astryxdesign/core/Icon';
 import { Check, MessageSquarePlus, MessagesSquare, Send, SquareMousePointer } from 'lucide-react';
 import type { Annotation, AnnotationAnchor, SourcePreviewFile } from '@srivarsank/core';
-import type { ReactEditorConfig } from '../react-editor-html.js';
+import type { EditorConfig } from '../editor-html.js';
 import { SourceDiff } from './staged-controls.js';
 import './annotations.css';
 
@@ -33,7 +33,7 @@ const labels: Record<Annotation['status'], string> = {
   applied: 'Applied',
 };
 
-export function useAnnotations(config: ReactEditorConfig, visible: boolean) {
+export function useAnnotations(config: EditorConfig, visible: boolean) {
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [loadError, setLoadError] = useState<string>();
   const [focus, setFocus] = useState<string>();
