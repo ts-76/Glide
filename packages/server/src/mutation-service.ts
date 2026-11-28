@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { inspectInlineStyles, transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
-import { loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type SourcePreviewResult, type TailwindTheme } from '@srivarsank/core';
+import { loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AnnotationFileChange, type SourcePreviewResult, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import postcss from 'postcss';
 import type { HistoryStore } from './history-manager.js';
@@ -102,6 +102,44 @@ export class MutationService {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
     });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private replacementOperations(changes: AnnotationFileChange[]) {
+    if (!changes.length || changes.length > MAX_STAGED_FILES
+        || changes.reduce((size, change) => size + Buffer.byteLength(change.content), 0) > PREVIEW_SOURCE_BYTES) {
+      throw new Error('PREVIEW_LIMIT: Review fewer or smaller source files.');
+    }
+    const files = new Set<string>();
+    return changes.map((change, index): MutationOperation => {
+      const filePath = this.resolveFile(change.file);
+      if (files.has(filePath)) throw new Error('INVALID_OPERATION: A source file may appear only once.');
+      files.add(filePath);
+      return { operationId: String(index + 1), filePath, expectedDigest: change.expectedDigest,
+        line: 1, column: 1, change: { type: 'replace-source' } };
+    });
+  }
+
+  previewReplacements(changes: AnnotationFileChange[]): Promise<SourcePreviewResult> {
+    const run = this.queue.then((): SourcePreviewResult => {
+      try {
+        const { buffers } = this.prepare(this.replacementOperations(changes), changes.map(change => change.content), true);
+        return { success: true, files: sourcePreview([...buffers.values()].map(buffer => ({
+          ...buffer, file: path.relative(this.projectRoot, buffer.file).replace(/\\/g, '/'),
+        }))) };
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  applyReplacements(transactionId: string, changes: AnnotationFileChange[]) {
+    const run = this.queue.then(() => this.apply(transactionId, this.replacementOperations(changes), {
+      contents: changes.map(change => change.content), signature: contentDigest(JSON.stringify(changes)),
+    }));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -252,7 +290,7 @@ export class MutationService {
   }
 
   private apply(transactionId: string, operations: MutationOperation[], restoration?: {
-    contents: string[]; confirm: () => void; signature: string;
+    contents: string[]; confirm?: () => void; signature: string;
   }): MutationResult {
     const failure = (error: string): MutationResult => ({
       transactionId, success: false, error, changedFiles: [], selectionRemaps: [],
@@ -291,7 +329,7 @@ export class MutationService {
         buffer.temporary = undefined;
         written.push(buffer);
       }
-      if (restoration) restoration.confirm();
+      if (restoration?.confirm) restoration.confirm();
       else if (written.length) this.options.onPersist?.(written.map(({ file, before, after }) => ({ file, before, after })), operations);
       const result: MutationResult = {
         transactionId, success: true,
