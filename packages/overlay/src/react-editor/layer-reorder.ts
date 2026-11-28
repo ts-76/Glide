@@ -1,7 +1,8 @@
 import type { CanvasLanding } from '@srivarsank/core';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { createSourceMapping, type SourceReference } from '../source-mapping.js';
-import type { EditorSession, Layer, LayerDropPosition, LayerMove } from './session.js';
+import type { EditorSession } from './session.js';
+import type { Layer, LayerDropPosition, LayerMove } from './editor-model.js';
 
 const { parse } = createSourceMapping();
 

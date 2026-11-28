@@ -1,5 +1,5 @@
 import type { CanvasAbsoluteBasis } from '@srivarsank/core';
-import type { Selection } from './session.js';
+import type { Selection } from './editor-model.js';
 
 export interface CanvasGuide {
   axis: 'x' | 'y';

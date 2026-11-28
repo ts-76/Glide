@@ -1,6 +1,7 @@
 import { Frame } from 'lucide-react';
 import { Icon } from '@astryxdesign/core/Icon';
-import type { EditorSession, Selection } from './session.js';
+import type { EditorSession } from './session.js';
+import type { Selection } from './editor-model.js';
 import { ValueRow, type FieldContext } from './inspector-fields.js';
 
 export function BatchInspector({ editor, selection, ids, disabled }: {

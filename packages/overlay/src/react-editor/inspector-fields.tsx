@@ -6,7 +6,8 @@ import { Selector } from '@astryxdesign/core/Selector';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { parseColor } from '@srivarsank/core';
 import { RotateCcw } from 'lucide-react';
-import type { EditorSession, Selection, StyleProperty } from './session.js';
+import type { EditorSession } from './session.js';
+import type { Selection, StyleProperty } from './editor-model.js';
 
 export interface FieldContext {
   editor: EditorSession;

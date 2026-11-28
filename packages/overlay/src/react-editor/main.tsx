@@ -28,7 +28,8 @@ import { MAX_CANVAS_ZOOM, MIN_CANVAS_ZOOM, useCanvasNavigation } from './canvas-
 import type { MoveMode } from './canvas-move.js';
 import { RulerGuides, type Guide } from './ruler-guides.js';
 import { StagedControls } from './staged-controls.js';
-import { createEditorSession, type EditorSession, type EditorSnapshot, type Layer } from './session.js';
+import { createEditorSession, type EditorSession } from './session.js';
+import type { EditorSnapshot, Layer } from './editor-model.js';
 import { AnnotationCanvas, AnnotationPanel, AnnotationReview, useAnnotations } from './annotations.js';
 import type { Annotation, AnnotationAnchor } from '@srivarsank/core';
 import type { EditorConfig } from '../editor-html.js';

@@ -1,6 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import type { EditorSession, EditorSnapshot, StructureAction } from './session.js';
+import type { EditorSession } from './session.js';
+import type { EditorSnapshot, StructureAction } from './editor-model.js';
 import './context-menu.css';
 
 const items: { action: StructureAction; label: string; key: string; separated?: boolean }[] = [

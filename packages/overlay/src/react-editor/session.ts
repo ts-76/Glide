@@ -1,123 +1,24 @@
-import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type InspectorRule, type EditorShortcut, type PreviewSizing, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
+import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type InspectorRule, type EditorShortcut, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { EditorConfig } from '../editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
 import { createStagedChanges, type StagedEdit } from './staged.js';
 import { sizeStyles, type SizeAxis, type SizeMode } from './sizing.js';
+import {
+  canEditCanvasSelection, canInsert, insertTools, layerPath, layerShape, structureActions,
+  type CssDestination, type EditorSnapshot, type InsertTool, type InspectorSource, type Layer, type LayerDropPosition,
+  type LayerMove, type Selection, type StructureAction, type StyleProperty,
+} from './editor-model.js';
 
-export type StyleProperty = 'width' | 'height' | 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft'
-  | 'marginTop' | 'marginRight' | 'marginBottom' | 'marginLeft'
-  | 'display' | 'flexDirection' | 'flexWrap' | 'justifyContent' | 'alignItems' | 'rowGap' | 'columnGap'
-  | 'flexGrow' | 'flexShrink' | 'flexBasis'
-  | 'gridTemplateColumns' | 'gridTemplateRows' | 'gridAutoFlow' | 'minWidth' | 'maxWidth' | 'minHeight' | 'maxHeight'
-  | 'alignSelf' | 'overflow' | 'borderColor' | 'borderWidth' | 'borderStyle'
-  | 'borderTopLeftRadius' | 'borderTopRightRadius' | 'borderBottomRightRadius' | 'borderBottomLeftRadius'
-  | 'boxShadow' | 'backgroundImage' | 'fontFamily' | 'letterSpacing' | 'fontStyle' | 'textDecorationLine'
-  | 'translate' | 'position' | 'top' | 'right' | 'bottom' | 'left' | 'fontSize' | 'fontWeight' | 'lineHeight' | 'textAlign' | 'color' | 'backgroundColor' | 'borderRadius' | 'opacity';
-
-export interface Layer {
-  id: string;
-  instanceId: string;
-  name: string;
-  text?: string;
-  className?: string;
-  autoLayout?: boolean;
-  children: Layer[];
-}
-
-export interface Selection {
-  instanceId: string;
-  source: string;
-  previewSource: string;
-  styles: Partial<Record<StyleProperty, string>>;
-  sizing: PreviewSizing;
-  size: Record<SizeAxis, number>;
-  rect: { x: number; y: number; width: number; height: number } | null;
-  tag: string;
-  text?: string;
-  textEditable: boolean;
-  sharedInstances: number;
-}
-
-export interface EditorSnapshot {
-  insertTool: InsertTool | null;
-  contextMenu: { x: number; y: number; instanceId?: string } | null;
-  connection: 'connecting' | 'ready' | 'disconnected';
-  layers: Layer[];
-  selection: Selection | null;
-  selectedIds: string[];
-  selectedStyles: Record<string, Selection['styles']>;
-  hovered: string | null;
-  previewReady: boolean;
-  previewPath: string;
-  previewScroll: { x: number; y: number };
-  title: string;
-  interacting: boolean;
-  sourceReady: boolean;
-  removableAutoLayout: boolean;
-  canUndo: boolean;
-  canRedo: boolean;
-  saving: boolean;
-  stagedMode: boolean;
-  hasDraft: boolean;
-  error: string | null;
-  actionError: string | null;
-}
-
-const structureActions = ['delete', 'duplicate', 'group', 'ungroup', 'copy', 'paste'] as const;
-const insertTools = ['frame', 'rectangle', 'text'] as const;
-export type StructureAction = typeof structureActions[number];
-export type InsertTool = typeof insertTools[number];
 type Point = { x: number; y: number };
 type ContainerHit = Point & { parentId: string };
 type StructureResult = (layers: Layer[]) => Layer | undefined;
-
-export function canInsert(snapshot: EditorSnapshot) {
-  return snapshot.previewReady && snapshot.connection === 'ready' && !snapshot.saving && !snapshot.interacting && !snapshot.hasDraft;
-}
-
 type HistoryAction = 'undo' | 'redo';
-export interface InspectorSource {
-  file: string;
-  digest: string;
-  declarations: Record<string, string>;
-  textEditable?: boolean;
-}
-
-export interface CssDestination {
-  rule: InspectorRule;
-  source: InspectorSource;
-}
-
 type AnnotationPoint = { x: number; y: number; source?: string; label?: string };
 type InspectorResponse = { rules?: InspectorRule[]; styles?: InspectorSource; point?: AnnotationPoint };
-
 type ChangedFile = { path: string; newDigest: string };
 type Applied = (remaps: SelectionRemap[], files: ChangedFile[]) => void;
-export type LayerDropPosition = 'before' | 'after' | 'inside';
-export interface LayerMove {
-  id: string;
-  source: string;
-  layers: Layer[];
-  revision: Promise<string | undefined>;
-}
-
-export function canEditCanvasSelection(snapshot: EditorSnapshot, target: Selection | null): target is Selection {
-  return !!target && snapshot.previewReady && snapshot.connection === 'ready'
-    && snapshot.sourceReady && !snapshot.saving && !snapshot.interacting
-    && snapshot.selectedIds.length === 1 && snapshot.selection?.sharedInstances === 1
-    && snapshot.selection.instanceId === target.instanceId && snapshot.selection.source === target.source;
-}
-
-function layerPath(layers: Layer[], id: string): Layer[] | null {
-  for (const layer of layers) {
-    if (layer.instanceId === id) return [layer];
-    const branch = layerPath(layer.children, id);
-    if (branch) return [layer, ...branch];
-  }
-  return null;
-}
 
 export function createEditorSession(config: EditorConfig, location: Location) {
   const preview = new URL(config.previewUrl, location.origin);
@@ -960,10 +861,6 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       if (!copied || !canReparentLayer(copied.name, layer.name)) return;
     }
     return { selection, layer, parent, sources };
-  }
-
-  function layerShape(layers: Layer[]): string {
-    return layers.map(layer => layer.name + '(' + layerShape(layer.children) + ')').join(',');
   }
 
   function restoringStructure() {

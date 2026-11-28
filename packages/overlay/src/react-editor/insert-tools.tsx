@@ -1,7 +1,8 @@
 import { Icon } from '@astryxdesign/core/Icon';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { Frame, Square, Type } from 'lucide-react';
-import { canInsert, type EditorSession, type EditorSnapshot, type InsertTool } from './session.js';
+import type { EditorSession } from './session.js';
+import { canInsert, type EditorSnapshot, type InsertTool } from './editor-model.js';
 
 const tools = [
   { tool: 'frame', label: 'Frame', shortcut: 'F', icon: Frame },

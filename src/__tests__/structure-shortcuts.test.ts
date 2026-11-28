@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { editorShortcut } from '../../packages/core/src/window-messages.js';
-import { createEditorSession, type Layer } from '../../packages/overlay/src/react-editor/session.js';
+import { createEditorSession } from '../../packages/overlay/src/react-editor/session.js';
+import type { Layer } from '../../packages/overlay/src/react-editor/editor-model.js';
 
 beforeEach(() => vi.stubGlobal('Element', class {}));
 afterEach(() => vi.unstubAllGlobals());

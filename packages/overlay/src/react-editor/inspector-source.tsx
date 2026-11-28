@@ -2,7 +2,8 @@ import { startTransition, useActionState, useEffect, useState } from 'react';
 import { Selector } from '@astryxdesign/core/Selector';
 import { camelToKebab, type InspectorRule } from '@srivarsank/core';
 import type { FieldContext } from './inspector-fields.js';
-import type { CssDestination, EditorSession, Selection } from './session.js';
+import type { EditorSession } from './session.js';
+import type { CssDestination, Selection } from './editor-model.js';
 
 export function inspectorSelectionKey(selection: Selection) {
   return selection.sharedInstances > 1 ? selection.instanceId

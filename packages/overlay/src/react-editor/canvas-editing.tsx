@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { CanvasAbsoluteBasis, CanvasBox, CanvasLanding, WorkbenchDrag } from '@srivarsank/core';
 import { absoluteMoveStyles, moveLayer, parseTranslate, type CanvasGuide, type MoveMode, type Point } from './canvas-move.js';
-import { canEditCanvasSelection, canInsert, type EditorSession, type InsertTool, type LayerMove, type Selection, type StyleProperty } from './session.js';
+import type { EditorSession } from './session.js';
+import { canEditCanvasSelection, canInsert, type InsertTool, type LayerMove, type Selection, type StyleProperty } from './editor-model.js';
 import { chooseCanvasLanding, layerMoveTargets } from './layer-reorder.js';
 import { sizeStyles } from './sizing.js';
 import { ContextMenu } from './context-menu.js';

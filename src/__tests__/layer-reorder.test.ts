@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { findLayerDrop, layerMoveTargets } from '../../packages/overlay/src/react-editor/layer-reorder.js';
-import type { Layer } from '../../packages/overlay/src/react-editor/session.js';
+import type { Layer } from '../../packages/overlay/src/react-editor/editor-model.js';
 
 function layer(instanceId: string, name: string, line: number, children: Layer[] = [], file = 'App.tsx'): Layer {
   return { id: `${file}:${line}:1`, instanceId, name, children };
