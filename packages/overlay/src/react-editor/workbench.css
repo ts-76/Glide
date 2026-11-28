@@ -56,14 +56,6 @@ body { margin: 0; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.classic-link {
-  padding-inline: 4px;
-  font-size: 12px;
-  color: var(--editor-muted);
-  text-decoration: none;
-  white-space: nowrap;
-}
-.classic-link:hover { color: var(--color-text-primary); text-decoration: underline; }
 .connection-label {
   display: inline-flex;
   align-items: center;
@@ -535,7 +527,6 @@ body { margin: 0; }
 }
 .workbench[data-compact='true'] .layers-panel { inset-inline-start: 0; }
 .workbench[data-compact='true'] .properties-panel { inset-inline-end: 0; }
-.workbench[data-compact='true'] .classic-link { display: none; }
 
 @media (max-width: 450px) {
   .workbench-header:has(.staged-count) .document-tab,

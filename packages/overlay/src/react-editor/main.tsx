@@ -498,9 +498,7 @@ function Editor({ editor, config }: { editor: EditorSession; config: EditorConfi
               </span>
               <span className="connection-label" data-state={snapshot.connection} role="status">{name}</span>
               <StagedControls controller={editor.staged} disabled={snapshot.connection !== 'ready' || snapshot.saving} />
-              {snapshot.connection === 'disconnected'
-                ? <Button size="sm" label="Reload" onClick={() => location.reload()} />
-                : <a className="classic-link" href={location.pathname}>Classic editor</a>}
+              {snapshot.connection === 'disconnected' && <Button size="sm" label="Reload" onClick={() => location.reload()} />}
               <IconButton label={appearance === 'light' ? 'Dark appearance' : 'Light appearance'}
                 tooltip="Toggle appearance" size="sm" variant="ghost"
                 icon={<Icon icon={appearance === 'light' ? Moon : Sun} size="sm" />}
