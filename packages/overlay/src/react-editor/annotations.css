@@ -1,26 +1,33 @@
 .annotation-tabs {
   display: flex;
   flex: none;
-  gap: 14px;
-  border-block-end: 1px solid var(--editor-border);
-  padding-inline: 12px;
+  align-items: center;
+  gap: 2px;
+  min-block-size: 40px;
+  padding-inline: 8px 12px;
 }
 
 .annotation-tab {
-  min-height: 38px;
+  min-block-size: 26px;
   border: 0;
-  border-block-end: 2px solid transparent;
-  padding: 0 2px;
+  border-radius: 6px;
+  padding: 0 8px;
   background: transparent;
   color: var(--editor-muted);
   font: inherit;
+  font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
 }
 
+.annotation-tab:hover { color: var(--color-text-primary); }
+
 .annotation-tab[aria-selected='true'] {
-  border-block-end-color: var(--color-accent);
+  background: var(--panel-field, var(--editor-hover));
   color: var(--color-text-primary);
 }
+
+.annotation-tabs .save-hint { margin-inline-start: auto; }
 
 .annotation-tabpanel:not([hidden]),
 .annotation-panel {
@@ -35,12 +42,29 @@
 }
 
 .annotation-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 6px;
+  border-block-start: 1px solid var(--editor-border);
   border-block-end: 1px solid var(--editor-border);
 }
+
+.annotation-toolbar button { inline-size: 100%; padding-inline: 8px; font-size: 12px; }
+
+.annotation-footer button { font-size: 12px; }
+
+.annotation-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 40px 24px;
+  color: var(--editor-muted);
+  text-align: center;
+}
+
+.annotation-empty p { max-inline-size: 28ch; margin: 0; color: var(--editor-muted); font-size: 12px; line-height: 1.5; text-wrap: pretty; }
+
+.annotation-empty svg { color: var(--editor-muted); }
 
 .annotation-composer {
   display: grid;
@@ -50,17 +74,20 @@
 
 .annotation-composer label {
   overflow-wrap: anywhere;
+  font-size: 11px;
   font-weight: 600;
 }
+
+.annotation-composer textarea:focus { border-color: var(--color-accent); background: var(--editor-panel); outline: none; }
 
 .annotation-composer textarea {
   box-sizing: border-box;
   width: 100%;
   min-block-size: 72px;
   padding: 8px;
-  border: 1px solid var(--editor-border);
-  border-radius: var(--radius-inner);
-  background: var(--editor-panel);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--panel-field, var(--editor-panel));
   color: var(--color-text-primary);
   font: inherit;
   resize: vertical;

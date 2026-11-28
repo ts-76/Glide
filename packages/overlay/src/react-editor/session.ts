@@ -40,7 +40,7 @@ export interface Selection {
   sharedInstances: number;
 }
 
-interface EditorSnapshot {
+export interface EditorSnapshot {
   connection: 'connecting' | 'ready' | 'disconnected';
   layers: Layer[];
   selection: Selection | null;

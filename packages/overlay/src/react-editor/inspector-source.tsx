@@ -110,12 +110,14 @@ export function useInspectorSource(
 
   const sourceControl = ready && selection ? (
     <section className="inspector-section" aria-label="Style source">
-      <h3>Style source</h3>
-      <Selector label="Edit styles in" isLabelHidden width="100%" size="sm" value={preferred}
-        options={[{ value: 'inline', label: 'Selected layer · Inline' }, ...rules.map((rule, index) => ({
-          value: String(index), label: formatRule(rule),
-        }))]} onChange={next => { if (next) startTransition(() => choose(next)); }}
-        isDisabled={disabled || pending} isLoading={pending} />
+      <div className="inspector-row">
+        <span>Edit in</span>
+        <Selector label="Edit styles in" isLabelHidden width="100%" size="sm" value={preferred}
+          options={[{ value: 'inline', label: 'This layer (inline)' }, ...rules.map((rule, index) => ({
+            value: String(index), label: formatRule(rule),
+          }))]} onChange={next => { if (next) startTransition(() => choose(next)); }}
+          isDisabled={disabled || pending} isLoading={pending} />
+      </div>
       {scoped && <p className="panel-message">
         All elements matching this rule are affected.{stagedMode && ' The canvas updates after Apply.'}
       </p>}

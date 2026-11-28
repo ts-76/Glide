@@ -20,18 +20,18 @@ import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/theme.css';
 import './workbench.css';
 import './viewport-controls.css';
-import { Inspector } from './inspector.js';
+import { Inspector, SaveHint } from './inspector.js';
 import { layerMoveTargets, useLayerReorder } from './layer-reorder.js';
 import { CanvasEditing } from './canvas-editing.js';
 import type { MoveMode } from './canvas-move.js';
 import { RulerGuides, type Guide } from './ruler-guides.js';
 import { StagedControls } from './staged-controls.js';
-import { createEditorSession, type EditorSession, type Layer } from './session.js';
+import { createEditorSession, type EditorSession, type EditorSnapshot, type Layer } from './session.js';
 import { AnnotationCanvas, AnnotationPanel, AnnotationReview, useAnnotations } from './annotations.js';
 import type { Annotation, AnnotationAnchor } from '@srivarsank/core';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 
-type Snapshot = ReturnType<EditorSession['getSnapshot']>;
+type Snapshot = EditorSnapshot;
 type Panel = 'layers' | 'properties';
 type RightTab = 'properties' | 'annotations';
 type AnnotationCanvasProps = Pick<Parameters<typeof AnnotationCanvas>[0], 'notes' | 'placing' | 'onPlace' | 'onSelect' | 'center'>;
@@ -253,7 +253,7 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
   return (
     <LayoutContent className="canvas canvas-with-viewport" padding={0} isScrollable={false} role="main" label="Canvas">
       <div className="viewport-controls" role="group" aria-label="Preview viewport">
-        <Selector label="Viewport" isLabelHidden size="sm" width={114}
+        <Selector label="Viewport" isLabelHidden size="sm" width={104}
           options={viewportPresets} value={preset.value} onChange={changePreset} />
         {preset.value === 'custom' && (
           <TextInput label="Viewport width" isLabelHidden size="sm" width={100} inputMode="numeric"
@@ -270,7 +270,7 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
             status={widthError ? { type: 'error', message: `Enter ${minCustomWidth}–${maxCustomWidth} px.` } : undefined}
             statusVariant="tooltip" />
         )}
-        <Selector label="Move mode" isLabelHidden size="sm" width={132} options={moveModes} value={moveMode}
+        <Selector label="Move mode" isLabelHidden size="sm" width={120} options={moveModes} value={moveMode}
           onChange={mode => setMoveMode(mode === 'absolute' ? 'absolute' : 'auto')} />
         <IconButton label="Rulers and guides" tooltip="Toggle rulers and guides" size="sm" variant="ghost"
           isDisabled={snapshot.interacting} aria-pressed={showRulers}
@@ -519,10 +519,11 @@ function Editor({ editor, config }: { editor: EditorSession; config: ReactEditor
                       document.getElementById(`right-tab-${next}`)?.focus();
                     }}>{tab === 'properties' ? 'Properties' : 'Annotations'}</button>
                 ))}
+                {rightTab === 'properties' && <SaveHint snapshot={snapshot} />}
               </div>
               <div className="annotation-tabpanel" role="tabpanel" id="right-content-properties"
                 aria-labelledby="right-tab-properties" hidden={rightTab !== 'properties'}>
-                <Inspector editor={editor} snapshot={snapshot} />
+                <Inspector editor={editor} snapshot={snapshot} hasHeader={false} />
               </div>
               <div className="annotation-tabpanel" role="tabpanel" id="right-content-annotations"
                 aria-labelledby="right-tab-annotations" hidden={rightTab !== 'annotations'}>

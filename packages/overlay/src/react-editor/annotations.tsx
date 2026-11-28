@@ -1,7 +1,7 @@
 import { startTransition, useActionState, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { Icon } from '@astryxdesign/core/Icon';
-import { Check, MessageSquarePlus } from 'lucide-react';
+import { Check, MessageSquarePlus, MessagesSquare, Send, SquareMousePointer } from 'lucide-react';
 import type { Annotation, AnnotationAnchor, SourcePreviewFile } from '@srivarsank/core';
 import type { ReactEditorConfig } from '../react-editor-html.js';
 import { SourceDiff } from './staged-controls.js';
@@ -42,7 +42,17 @@ export function useAnnotations(config: ReactEditorConfig, visible: boolean) {
   const [checked, setChecked] = useState<ReadonlySet<string> | null>(null);
   const version = useRef(0);
   const dispatching = useRef(false);
+  const received = useRef('');
   const url = config.annotationsUrl;
+
+  // The panel polls every 1.5s. Keep the same list when nothing changed so an
+  // idle poll does not re-render the whole editor.
+  function receive(list: Annotation[]) {
+    const body = JSON.stringify(list);
+    if (body === received.current) return;
+    received.current = body;
+    setAnnotations(list);
+  }
 
   async function request(command?: Command, signal?: AbortSignal): Promise<Reply> {
     if (!url) throw new Error('Annotations are unavailable in this editor.');
@@ -67,7 +77,7 @@ export function useAnnotations(config: ReactEditorConfig, visible: boolean) {
     version.current++;
     try {
       const result = await request(command);
-      setAnnotations(result.annotations);
+      receive(result.annotations);
       setLoadError(undefined);
       if (command.action === 'create' || command.action === 'edit') {
         setComposer(undefined);
@@ -105,7 +115,7 @@ export function useAnnotations(config: ReactEditorConfig, visible: boolean) {
       try {
         const result = await request(undefined, controller.signal);
         if (!controller.signal.aborted && current === version.current) {
-          setAnnotations(result.annotations);
+          receive(result.annotations);
           setLoadError(undefined);
         }
       } catch (error) {
@@ -169,8 +179,9 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
       <div className="annotation-toolbar">
         <Button label={placing ? 'Cancel pin' : 'Add pin'} size="sm" variant="secondary"
           icon={<Icon icon={MessageSquarePlus} size="sm" />} onClick={onPlace} isDisabled={!canPlace || pending || !!composer} />
-        {onAddToSelection && <Button label="Annotate layer" size="sm" variant="ghost"
-          onClick={onAddToSelection} isDisabled={pending || !!composer || placing} />}
+        <Button label="Annotate layer" size="sm" variant="secondary"
+          icon={<Icon icon={SquareMousePointer} size="sm" />} onClick={() => onAddToSelection?.()}
+          isDisabled={!onAddToSelection || pending || !!composer || placing} />
       </div>
       {composer && (
         <form className="annotation-composer" onSubmit={event => {
@@ -193,9 +204,10 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
         </form>
       )}
       <div className="annotation-list" ref={list}>
-        {!annotations.length && !composer && <p className="panel-message">
-          {placing ? 'Click the canvas to place a pin.' : 'Add a pin to leave a note on the canvas.'}
-        </p>}
+        {!annotations.length && !composer && <div className="annotation-empty">
+          <Icon icon={MessagesSquare} size="md" />
+          <p>{placing ? 'Click the canvas to place a pin.' : 'Pin a note to the canvas or a selected layer, then send the notes to your agent together.'}</p>
+        </div>}
         {annotations.map((note, index) => (
           <article key={note.id} className="annotation-item" data-annotation-id={note.id} data-active={note.id === notes.focus}>
             {note.status === 'draft' && <label className="annotation-select">
@@ -240,6 +252,7 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
       {notes.error && <p className="annotation-error" role="alert">{notes.error}</p>}
       <footer className="annotation-footer">
         <Button label={`Send to agent (${selected.length})`} size="sm" width="100%"
+          icon={<Icon icon={Send} size="sm" />}
           onClick={() => notes.send({ action: 'submit', ids: selected })}
           isDisabled={!selected.length || pending || !!composer || placing} />
       </footer>

@@ -1,17 +1,17 @@
-import { Fragment, startTransition, useActionState, useOptimistic, useState } from 'react';
+import { Fragment, memo, startTransition, useActionState, useOptimistic, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { Icon } from '@astryxdesign/core/Icon';
 import { Selector } from '@astryxdesign/core/Selector';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Frame, MousePointer2 } from 'lucide-react';
-import type { EditorSession } from './session.js';
+import type { EditorSession, EditorSnapshot } from './session.js';
 import { BatchInspector } from './inspector-batch.js';
 import { MetricRow, StyleInput, StyleSelect, useStyleAction, ValueRow, type FieldContext } from './inspector-fields.js';
 import { inspectorSelectionKey, useInspectorSource } from './inspector-source.js';
 import { sizeMode, type SizeAxis, type SizeMode } from './sizing.js';
 
-type Snapshot = ReturnType<EditorSession['getSnapshot']>;
+type Snapshot = EditorSnapshot;
 
 const paddingFields = [['paddingTop', 'Top padding', 'T'], ['paddingRight', 'Right padding', 'R'],
   ['paddingBottom', 'Bottom padding', 'B'], ['paddingLeft', 'Left padding', 'L']] as const;
@@ -252,7 +252,26 @@ function ShadowBuilder(context: FieldContext) {
   );
 }
 
-export function Inspector({ editor, snapshot }: { editor: EditorSession; snapshot: Snapshot }) {
+export function SaveHint({ snapshot }: { snapshot: Snapshot }) {
+  return snapshot.sourceReady
+    ? <span className="save-hint"><kbd>Enter</kbd> to {snapshot.stagedMode ? 'stage' : 'save'}</span>
+    : null;
+}
+
+type InspectorProps = { editor: EditorSession; snapshot: Snapshot; hasHeader?: boolean };
+
+// Hover and preview scrolling change the snapshot many times a second, but the
+// inspector never reads them. Skip those renders of the whole property form.
+const ignoredSnapshotKeys = new Set<keyof Snapshot>(['hovered', 'previewScroll']);
+function sameInspectorProps(previous: InspectorProps, next: InspectorProps) {
+  if (previous.editor !== next.editor || previous.hasHeader !== next.hasHeader) return false;
+  return (Object.keys(next.snapshot) as (keyof Snapshot)[])
+    .every(key => ignoredSnapshotKeys.has(key) || Object.is(previous.snapshot[key], next.snapshot[key]));
+}
+
+export const Inspector = memo(InspectorView, sameInspectorProps);
+
+function InspectorView({ editor, snapshot, hasHeader = true }: InspectorProps) {
   const { selection } = snapshot;
   const baseDisabled = snapshot.connection !== 'ready' || snapshot.saving || snapshot.interacting;
   const disabled = baseDisabled || !snapshot.sourceReady
@@ -267,10 +286,10 @@ export function Inspector({ editor, snapshot }: { editor: EditorSession; snapsho
   const isGrid = !!display?.includes('grid');
   return (
     <>
-      <div className="panel-header">
+      {hasHeader && <div className="panel-header">
         <h2>Properties</h2>
-        {snapshot.sourceReady && <span className="save-hint"><kbd>Enter</kbd> to {snapshot.stagedMode ? 'stage' : 'save'}</span>}
-      </div>
+        <SaveHint snapshot={snapshot} />
+      </div>}
       {snapshot.selectedIds.length > 1 ? (
         selection ? <BatchInspector key={snapshot.selectedIds.slice().sort().join(',')} editor={editor} selection={selection} ids={snapshot.selectedIds} disabled={baseDisabled} />
           : <div className="inspector-empty">

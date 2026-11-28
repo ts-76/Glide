@@ -58,8 +58,12 @@ export function useStyleAction({ editor, selection, property, styleAccess }: Fie
 
 const decimal = /^-?(?:\d+\.?\d*|\.\d+)$/;
 
+const longPixels = /^(-?\d+\.\d{3,})px$/;
+
 function inputValue(value: string, format: FieldFormat) {
   if (format === 'percent' && decimal.test(value)) return String(Math.round(Number(value) * 10000) / 100);
+  const pixels = format === 'length' && longPixels.exec(value);
+  if (pixels) return Math.round(Number(pixels[1]) * 100) / 100 + 'px';
   return value;
 }
 
