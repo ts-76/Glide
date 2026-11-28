@@ -11,20 +11,6 @@ import { transformJSXBatch } from '../../packages/ast-writer/src/index.js';
 import { DEFAULT_CONFIG, loadTailwindTheme } from '../../packages/core/src/index.js';
 
 describe('served scripts', () => {
-  // A template literal drops the backslash of an escape it does not know: `/\d+/` reaches the browser as `/d+/`.
-  test.each([
-    ['packages/server/src/ws-server.ts', 'return `<script data-glide-bridge="1">', '<\\/script>`'],
-  ])('no backslash escape in the %s template is silently dropped', (file, start, end) => {
-    const lines = fs.readFileSync(file, 'utf8').split('\n');
-    const from = lines.findIndex(line => line.trim() === start.trim());
-    const to = lines.findIndex((line, index) => index > from && line === end);
-    expect(from).toBeGreaterThan(-1);
-    expect(to).toBeGreaterThan(from);
-    const dropped = lines.slice(from, to).flatMap((line, index) =>
-      [...line.matchAll(/(\\+)([sdwSDWbB.()+*?^|/[\]{}-])/g)].filter(m => m[1].length % 2 === 1).map(() => `${from + index + 1}: ${line.trim()}`));
-    expect(dropped).toEqual([]);
-  });
-
   const bridges: [string, () => string][] = [
     ['vite bridge', () => buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5)],
     ['server bridge', () => buildGlideBridgeInlineScript(DEFAULT_CONFIG).replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '')],

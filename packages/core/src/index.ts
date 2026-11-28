@@ -31,3 +31,4 @@ export { inspectorRules, type InspectorRule } from './inspector-rules.js';
 export type { Annotation, AnnotationAnchor, AnnotationStatus, AnnotationBatch, AnnotationFileChange, AnnotationResult } from './annotations.js';
 export { getAnnotationPoint } from './annotation-anchor.js';
 export * from './canvas-gestures.js';
+export { buildBridgeScript } from './preview-bridge.js';

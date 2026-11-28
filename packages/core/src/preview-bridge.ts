@@ -1,4 +1,28 @@
 // @ts-nocheck
+import { trustedWindowMessage, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper } from './window-messages.js';
+import { createFrameQueries } from './frame-queries.js';
+import { createElementInstances } from './element-instances.js';
+import { createPreviewOverrides } from './staged-edits.js';
+import { createWorkbenchDrag } from './workbench-drag.js';
+import { canvasLandings, canvasAbsoluteBasis } from './canvas-placement.js';
+import { inspectorRules } from './inspector-rules.js';
+import { getAnnotationPoint } from './annotation-anchor.js';
+import { installCanvasGestureForwarding, canvasNavigationKey } from './canvas-gestures.js';
+
+/**
+ * The bridge script for the app page in the editor iframe. The Vite plugin puts it in the page
+ * head, and the server proxy injects it into pages it serves; both send the same code.
+ * __GLIDE_*_ATTR__ placeholders become the configured attribute names.
+ */
+export function buildBridgeScript(sourceAttr: string, hoverAttr: string, selectedAttr: string, snapThresholdPx: number): string {
+  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()}, ${createElementInstances.toString()}, ${editorShortcut.toString()}, ${previewSizing.toString()}, ${isPreviewAutoLayoutWrapper.toString()}, ${createPreviewOverrides.toString()}, ${createWorkbenchDrag.toString()}, ${canvasLandings.toString()}, ${canvasAbsoluteBasis.toString()}, ${inspectorRules.toString()}, ${getAnnotationPoint.toString()}, ${installCanvasGestureForwarding.toString()}, ${canvasNavigationKey.toString()});`;
+  // Replacer functions insert the names literally; a replacement string would expand `$&`.
+  return '\n' + call
+    .replace(/__GLIDE_SOURCE_ATTR__/g, () => sourceAttr)
+    .replace(/__GLIDE_HOVER_ATTR__/g, () => hoverAttr)
+    .replace(/__GLIDE_SELECTED_ATTR__/g, () => selectedAttr) + '\n';
+}
+
 /**
  * Runs in the user's page inside the editor iframe, never in Node. buildBridgeScript sends this
  * function's source text, so the body must not use imports or anything declared outside it.
