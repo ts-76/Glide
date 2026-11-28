@@ -41,6 +41,8 @@ export interface Selection {
 }
 
 export interface EditorSnapshot {
+  insertTool: InsertTool | null;
+  contextMenu: { x: number; y: number; instanceId?: string } | null;
   connection: 'connecting' | 'ready' | 'disconnected';
   layers: Layer[];
   selection: Selection | null;
@@ -61,6 +63,18 @@ export interface EditorSnapshot {
   hasDraft: boolean;
   error: string | null;
   actionError: string | null;
+}
+
+const structureActions = ['delete', 'duplicate', 'group', 'ungroup', 'copy', 'paste'] as const;
+const insertTools = ['frame', 'rectangle', 'text'] as const;
+export type StructureAction = typeof structureActions[number];
+export type InsertTool = typeof insertTools[number];
+type Point = { x: number; y: number };
+type ContainerHit = Point & { parentId: string };
+type StructureResult = (layers: Layer[]) => Layer | undefined;
+
+export function canInsert(snapshot: EditorSnapshot) {
+  return snapshot.previewReady && snapshot.connection === 'ready' && !snapshot.saving && !snapshot.interacting && !snapshot.hasDraft;
 }
 
 type HistoryAction = 'undo' | 'redo';
@@ -123,6 +137,12 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     channel: 'preview' | 'server';
   }>();
   const landingQueries = new Map<string, (placement?: CanvasPlacement) => void>();
+  const containerQueries = new Map<string, (hit?: ContainerHit) => void>();
+  let displayRead: { instanceId: string; finish(display?: string): void } | undefined;
+  let clipboard: string | undefined;
+  // Select the result of a structural edit once the preview shows the edited tree.
+  let restoreStructure: { pick: StructureResult; before: string; expires: number } | undefined;
+  let insertGesture: object | undefined;
   let frame: HTMLIFrameElement | null = null;
   let socket: WebSocket | null = null;
   let remapsWaitingForRender: SelectionRemap[][] = [];
@@ -142,7 +162,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   let snapshot: EditorSnapshot = {
-    connection: 'connecting', layers: [], selection: null, selectedIds: [], selectedStyles: {}, hovered: null,
+    insertTool: null, contextMenu: null, connection: 'connecting', layers: [], selection: null, selectedIds: [], selectedStyles: {}, hovered: null,
     previewReady: false, previewPath: '/', previewScroll: { x: 0, y: 0 }, title: 'Live preview', interacting: false,
     sourceReady: false, removableAutoLayout: false, canUndo: false, canRedo: false,
     saving: false, stagedMode: false, hasDraft: false, error: null, actionError: null,
@@ -217,7 +237,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   });
 
   function setInteractionMode(enabled: boolean) {
-    update({ interacting: enabled, hovered: null });
+    setInsertTool(null);
+    update({ interacting: enabled, hovered: null, contextMenu: null });
     sendToPreview({ type: 'glide:set-interaction-mode', enabled });
   }
   const normalize = (file: string) => file.replaceAll('\\', '/');
@@ -343,6 +364,11 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         if (remaps.length) remapsWaitingForRender.push(remaps);
         const selection = snapshot.selection;
         if (selection) update({ selection: { ...selection, source: mapping.remap(selection.source, remaps) } });
+        if (clipboard) {
+          const ref = sourceRef(clipboard);
+          clipboard = ref && message.deletedSourceIds?.includes(`${ref.file}:${ref.line}:${ref.column}`)
+            ? undefined : mapping.remap(clipboard, remaps);
+        }
         pending.applied(remaps, files);
         refreshMapping();
       }
@@ -376,6 +402,11 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       receiveInspector('preview', data);
       return;
     }
+    if (data.type === 'glide:query-result') {
+      const hit = data.result;
+      containerQueries.get(data.id)?.(typeof hit?.parentId === 'string' && Number.isFinite(hit.x) && Number.isFinite(hit.y) ? hit : undefined);
+      return;
+    }
     if (pending && (pending.history || held.length || (data.type === 'glide:dom-tree' && data.rendered))
         && ['glide:ready', 'glide:dom-tree', 'glide:overlay', 'glide:clear-selection'].includes(data.type)) {
       held.push(event);
@@ -388,7 +419,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       restoreIndex = selected && !selectAfterRender ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
         .findIndex(layer => layer.instanceId === selected.instanceId)) : undefined;
       update({
-        previewReady: true, hovered: null, sourceReady: false, selectedIds: [],
+        previewReady: true, hovered: null, sourceReady: false, selectedIds: [], contextMenu: null,
         title: (typeof data.title === 'string' && data.title.trim().slice(0, 120)) || 'Live preview',
       });
       sendToPreview({ type: 'glide:enable-editor-shortcuts' });
@@ -416,6 +447,15 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
           const matches = findLayers(data.tree, source);
           return matches.length === 1 ? matches[0].instanceId : matches.find(layer => layer.instanceId === knownInstance)?.instanceId;
         });
+      }
+      if (data.rendered && restoreStructure && Date.now() > restoreStructure.expires) restoreStructure = undefined;
+      // Vite's reload reports an empty tree, and a render of the old tree can arrive first. Its sources
+      // may already equal remapped ones (after Delete, B takes A's old column), so wait for a changed tree.
+      if (data.rendered && restoreStructure && data.tree.length && layerShape(data.tree) !== restoreStructure.before) {
+        const layer = restoreStructure.pick(data.tree);
+        restoreStructure = undefined;
+        if (layer) sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId });
+        return;
       }
       if (data.rendered && selectAfterRender) {
         const anchor = findLayers(data.tree, selectAfterRender.source)[0];
@@ -447,6 +487,10 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
       }
     } else if (data.type === 'glide:overlay' && typeof data.instanceId === 'string') {
       if (data.isHover) {
+        if (displayRead?.instanceId === data.instanceId) {
+          displayRead?.finish(data.computedStyles?.display);
+          return;
+        }
         if (snapshot.hovered !== data.instanceId) update({ hovered: data.instanceId });
         return;
       }
@@ -470,11 +514,12 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         textEditable: data.textEditable === true,
         sharedInstances: findLayers(snapshot.layers, source, true).length,
       }, selectedIds, selectedStyles: { ...snapshot.selectedStyles, [data.instanceId]: data.computedStyles },
+        ...(snapshot.contextMenu && !data.refresh && snapshot.contextMenu.instanceId !== data.instanceId ? { contextMenu: null } : {}),
         error: null, ...(data.refresh ? {} : { actionError: null }) });
       refreshMapping();
     } else if (data.type === 'glide:clear-selection') {
       restoreIndex = undefined;
-      update({ selection: null, selectedIds: [], sourceReady: false, removableAutoLayout: false, actionError: null });
+      update({ selection: null, selectedIds: [], sourceReady: false, removableAutoLayout: false, contextMenu: null, actionError: null });
     } else if (data.type === 'glide:element-deselected') {
       const selectedIds = snapshot.selectedIds.filter(id => id !== data.instanceId);
       const wasPrimary = snapshot.selection?.instanceId === data.instanceId;
@@ -495,7 +540,21 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         void saveCanvasText(data);
       }
     } else if (data.type === 'glide:editor-shortcut') {
-      if (data.action === 'auto-layout' || data.action === 'undo' || data.action === 'redo') runShortcut(data.action);
+      if (typeof data.action === 'string' && canRunShortcut(data.action)) runShortcut(data.action);
+    } else if (data.type === 'glide:contextmenu' && !snapshot.interacting && !snapshot.insertTool
+        && typeof data.source === 'string' && Number.isFinite(data.clientX) && Number.isFinite(data.clientY)) {
+      const rect = frame?.getBoundingClientRect();
+      const width = frame?.offsetWidth;
+      if (!rect || !width) return;
+      const scale = rect.width / width;
+      const source = liveSource(data.source);
+      const candidates = findLayers(snapshot.layers, source, true);
+      const selected = candidates.find(layer => snapshot.selectedIds.includes(layer.instanceId))
+        ?? (candidates.length === 1 ? layerPath(snapshot.layers, candidates[0].instanceId)?.reverse().find(
+          layer => snapshot.selectedIds.includes(layer.instanceId)) : undefined);
+      if (selected || candidates.length === 1) {
+        openContextMenu({ x: rect.left + data.clientX * scale, y: rect.top + data.clientY * scale }, selected ?? candidates[0]);
+      }
     } else if (data.type === 'glide:element-hover-exit') update({ hovered: null });
   }
 
@@ -749,6 +808,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
 
   async function changeHistory(action: HistoryAction) {
     if (!canRunShortcut(action)) return;
+    if (snapshot.insertTool) setInsertTool(null);
     layerSelection = undefined;
     update({ actionError: null });
     try {
@@ -759,6 +819,7 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         remapsWaitingForRender = [];
         restoreIndex = undefined;
         selectAfterRender = undefined;
+        restoreStructure = undefined;
         update({ selection: null, selectedIds: [], hovered: null, sourceReady: false, removableAutoLayout: false });
         sendToPreview({ type: 'glide:clear-selection' });
       }, true);
@@ -836,14 +897,220 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     }
   }
 
-  function canRunShortcut(action: EditorShortcut) {
-    if (snapshot.connection !== 'ready' || snapshot.interacting || snapshot.saving || snapshot.hasDraft) return false;
-    return action === 'auto-layout' ? snapshot.sourceReady : action === 'undo' ? snapshot.canUndo : snapshot.canRedo;
+  function openContextMenu(point: Point, layer?: Layer) {
+    if (snapshot.interacting || snapshot.insertTool) return;
+    if (layer && !snapshot.selectedIds.includes(layer.instanceId)) {
+      sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId });
+    }
+    update({ contextMenu: { ...point, instanceId: layer?.instanceId } });
+  }
+
+  function closeContextMenu() {
+    if (snapshot.contextMenu) update({ contextMenu: null });
+  }
+
+  function setInsertTool(tool: InsertTool | null) {
+    if (tool && !canInsert(snapshot)) return;
+    if (tool !== snapshot.insertTool || !tool) insertGesture = undefined;
+    update({ insertTool: tool, contextMenu: null });
+  }
+
+  function structureTargets(action: StructureAction) {
+    const { selection, selectedIds, layers, contextMenu } = snapshot;
+    if (!canInsert(snapshot) || !snapshot.sourceReady || !selection || snapshot.insertTool || restoringStructure()
+        || (contextMenu?.instanceId && !selectedIds.includes(contextMenu.instanceId))) return;
+    if (action === 'group' ? selectedIds.length < 2 : selectedIds.length !== 1) return;
+    const paths = selectedIds.map(id => layerPath(layers, id));
+    const path = paths.find(path => path?.at(-1)?.instanceId === selection.instanceId);
+    if (!path) return;
+    const layer = path.at(-1)!;
+    const parent = path.at(-2);
+    const ref = sourceRef(selection.source);
+    if (!ref || !/\.[jt]sx?$/.test(ref.file)) return;
+    const sources = paths.flatMap(path => path ? [liveSource(path.at(-1)!.id)] : []);
+    if (sources.length !== selectedIds.length || sources.some(source =>
+      sourceRef(source)?.file !== ref.file || findLayers(layers, source, true).length !== 1)) return;
+
+    if (action === 'group') {
+      if (!parent || paths.some(path => path?.at(-2) !== parent)) return;
+      const indices = selectedIds.map(id => parent.children.findIndex(child => child.instanceId === id));
+      if (Math.max(...indices) - Math.min(...indices) + 1 !== indices.length) return;
+    }
+    if (action === 'ungroup' && (layer.name !== 'div' || layer.autoLayout || layer.className || !layer.children.length)) return;
+    if (action === 'paste') {
+      // Paste lands inside the selection, so use the same container rule as reparenting in Layers.
+      const copied = clipboard && sourceRef(clipboard)?.file === ref.file
+        ? findLayers(layers, clipboard, true).find(layer => liveSource(layer.id) === clipboard) : undefined;
+      if (!copied || !canReparentLayer(copied.name, layer.name)) return;
+    }
+    return { selection, layer, parent, sources };
+  }
+
+  function layerShape(layers: Layer[]): string {
+    return layers.map(layer => layer.name + '(' + layerShape(layer.children) + ')').join(',');
+  }
+
+  function restoringStructure() {
+    return !!restoreStructure && Date.now() <= restoreStructure.expires;
+  }
+
+  function selectStructureResult(pick: StructureResult) {
+    restoreIndex = undefined;
+    selectAfterRender = undefined;
+    // Applied runs before the held renders of the edited file, so the snapshot is still the old tree.
+    restoreStructure = { pick, before: layerShape(snapshot.layers), expires: Date.now() + 5000 };
+    layerSelection = undefined;
+    update({ selection: null, selectedIds: [], sourceReady: false, removableAutoLayout: false, hovered: null });
+    sendToPreview({ type: 'glide:clear-selection' });
+  }
+
+  // The writer remaps every surviving JSX node. A new sibling or child has no surviving coordinate.
+  function newStructureLayer(nodes: Layer[], source: string, remaps: SelectionRemap[]) {
+    const file = sourceRef(source)?.file;
+    const survived = new Set(remaps.filter(remap => sourceRef(remap.oldSourceId)?.file === file)
+      .map(({ newCoordinates }) => `${newCoordinates.line}:${newCoordinates.column}`));
+    return nodes.find(layer => {
+      const ref = sourceRef(layer.id);
+      return ref && ref.file === file && !survived.has(`${ref.line}:${ref.column}`);
+    });
+  }
+
+  async function runStructureAction(action: StructureAction) {
+    const targets = structureTargets(action);
+    if (!targets) return;
+    const { selection, layer, parent, sources } = targets;
+    const source = selection.source;
+    const siblings = parent?.children ?? snapshot.layers;
+    const index = siblings.indexOf(layer);
+    const fallback = (action === 'ungroup' ? layer.children : [])
+      .concat(siblings.slice(index + 1), siblings.slice(0, index).reverse(), parent ? [parent] : []);
+    const fallbackSources = fallback.map(layer => liveSource(layer.id));
+    if (action === 'copy') clipboard = source;
+    update({ actionError: null, contextMenu: null });
+    if (action === 'copy') return;
+    const change = action === 'group' ? { type: action, sources }
+      : { type: action, source: action === 'paste' ? clipboard : source };
+    try {
+      await mutate(selection, change, remaps => {
+        const anchor = mapping.remap(source, remaps);
+        selectStructureResult(layers => {
+          const selected = findLayers(layers, anchor)[0];
+          if (action === 'paste') return newStructureLayer(selected?.children ?? [], anchor, remaps) ?? selected;
+          const path = selected && layerPath(layers, selected.instanceId);
+          if (action === 'group') return path?.at(-2);
+          if (action === 'duplicate') {
+            const siblings = path?.at(-2)?.children ?? layers;
+            return newStructureLayer(siblings.slice(selected ? siblings.indexOf(selected) + 1 : 0), anchor, remaps) ?? selected;
+          }
+          for (const fallbackSource of fallbackSources) {
+            const layer = findLayers(layers, mapping.remap(fallbackSource, remaps))[0];
+            if (layer) return layer;
+          }
+        });
+      });
+    } catch (error) {
+      structureError(error);
+    }
+  }
+
+  function structureError(error: unknown) {
+    reportActionError((error instanceof Error ? error.message : 'Glide could not change the layer structure.').replace(/^[A-Z_]+: /, ''));
+  }
+
+  function containerAt(point: Point) {
+    return new Promise<ContainerHit | undefined>(resolve => {
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => finish(), 3000);
+      function finish(hit?: ContainerHit) {
+        clearTimeout(timer);
+        containerQueries.delete(id);
+        resolve(hit);
+      }
+      containerQueries.set(id, finish);
+      sendToPreview({ type: 'glide:query', id, query: 'container-at', payload: point });
+    });
+  }
+
+  function containerDisplay(layer: Layer) {
+    if (layer.instanceId === snapshot.selection?.instanceId && snapshot.selection.styles.display) {
+      return Promise.resolve(snapshot.selection.styles.display);
+    }
+    displayRead?.finish();
+    return new Promise<string | undefined>(resolve => {
+      const timer = setTimeout(() => finish(), 1200);
+      function finish(display?: string) {
+        clearTimeout(timer);
+        displayRead = undefined;
+        sendToPreview({ type: 'glide:hover-element-exit' });
+        resolve(display);
+      }
+      displayRead = { instanceId: layer.instanceId, finish };
+      sendToPreview({ type: 'glide:hover-element-by-id', id: layer.id, instanceId: layer.instanceId });
+    });
+  }
+
+  async function insertOnCanvas(tool: InsertTool, start: Point, end: Point, draw: boolean, absolute: boolean) {
+    if (!canInsert(snapshot) || snapshot.insertTool !== tool || insertGesture || restoringStructure()) return;
+    const gesture = {};
+    insertGesture = gesture;
+    const { layers: previewLayers, previewPath } = snapshot;
+    const isCurrent = () => insertGesture === gesture && canInsert(snapshot)
+      && snapshot.layers === previewLayers && snapshot.previewPath === previewPath;
+    reportActionError(null);
+    try {
+      const hit = await containerAt(start);
+      if (!isCurrent()) return;
+      const source = hit && liveSource(hit.parentId);
+      const ref = source && sourceRef(source);
+      if (!hit || !source || !ref || !/\.[jt]sx?$/.test(ref.file) || restoredFiles.has(ref.file)) {
+        throw new Error('Choose an authored JSX container to insert a layer.');
+      }
+      const [parent, ...repeated] = findLayers(snapshot.layers, source, true);
+      if (!parent || repeated.length) throw new Error('Choose a container with its own source.');
+      const expectedDigest = await layerRevision(ref.file);
+      if (!isCurrent()) return;
+      const display = absolute ? undefined : await containerDisplay(parent);
+      if (!isCurrent()) return;
+      if (!expectedDigest || expectedDigest !== digests.get(canonical(ref.file))) throw new Error('The source changed. Try drawing again.');
+      if (!absolute && !display) throw new Error('Glide could not read the container layout. Try drawing again.');
+      const dx = draw ? end.x - start.x : 0;
+      const dy = draw ? end.y - start.y : 0;
+      const flow = display === 'flex' || display === 'inline-flex';
+      const change = {
+        type: 'insert', elementType: tool,
+        ...(draw && { width: Math.max(1, Math.round(Math.abs(dx))), height: Math.max(1, Math.round(Math.abs(dy))) }),
+        ...(!flow && { x: Math.round(hit.x + Math.min(0, dx)), y: Math.round(hit.y + Math.min(0, dy)) }),
+      };
+      await submit({ type: 'edit', ...ref, expectedDigest, change }, remaps => {
+        const anchor = mapping.remap(source, remaps);
+        selectStructureResult(layers => {
+          const container = findLayers(layers, anchor)[0];
+          return newStructureLayer(container?.children ?? [], anchor, remaps) ?? container;
+        });
+      });
+    } catch (error) {
+      if (insertGesture === gesture) structureError(error);
+    } finally {
+      if (insertGesture === gesture) setInsertTool(null);
+    }
+  }
+
+  function canRunShortcut(action: string): action is EditorShortcut {
+    if (action === 'cancel-tool') return !!snapshot.insertTool || !!snapshot.contextMenu;
+    if (!canInsert(snapshot)) return false;
+    if (insertTools.includes(action as InsertTool)) return true;
+    if (structureActions.includes(action as StructureAction)) return !!structureTargets(action as StructureAction);
+    if (action === 'auto-layout') return snapshot.sourceReady;
+    if (action === 'undo') return snapshot.canUndo;
+    return action === 'redo' && snapshot.canRedo;
   }
 
   function runShortcut(action: EditorShortcut) {
     if (action === 'auto-layout') void addAutoLayout();
-    else void changeHistory(action);
+    else if (action === 'undo' || action === 'redo') void changeHistory(action);
+    else if (action === 'cancel-tool') setInsertTool(null);
+    else if (insertTools.includes(action as InsertTool)) setInsertTool(action as InsertTool);
+    else void runStructureAction(action as StructureAction);
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -890,6 +1157,12 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
     getSnapshot: () => snapshot,
     setInteractionMode,
     addAutoLayout,
+    openContextMenu,
+    closeContextMenu,
+    setInsertTool,
+    insertOnCanvas,
+    canRunStructureAction: (action: StructureAction) => !!structureTargets(action),
+    runStructureAction,
     removeAutoLayout,
     changeHistory,
     reportActionError,
@@ -944,6 +1217,9 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         sourcePreviews.forEach(request => request.finish());
         landingQueries.forEach(complete => complete());
         inspectorReads.forEach(request => request.finish());
+        containerQueries.forEach(complete => complete());
+        displayRead?.finish();
+        setInsertTool(null);
         update({ connection: 'disconnected' });
         finish('Glide disconnected before confirming the save. Reload the editor to check the current source.');
       };
@@ -958,6 +1234,9 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
         sourcePreviews.forEach(request => request.finish());
         landingQueries.forEach(complete => complete());
         inspectorReads.forEach(request => request.finish());
+        containerQueries.forEach(complete => complete());
+        displayRead?.finish();
+        setInsertTool(null);
         finish('The editor closed before the save was confirmed.');
       };
     },

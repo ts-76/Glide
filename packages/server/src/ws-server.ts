@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { homedir } from 'node:os';
 import { getEditorHTML, getReactEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, getAnnotationPoint, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
+import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, trustedWindowMessage, createFrameQueries, createElementInstances, loadTailwindTheme, editorShortcut, isPreviewAutoLayoutWrapper, previewSizing, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, getAnnotationPoint, installCanvasGestureForwarding, canvasNavigationKey, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
@@ -461,6 +461,18 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
     initBridge();
   }
 
+  function getEditorUrl() {
+    return (window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer;
+  }
+
+  (${installCanvasGestureForwarding.toString()})(window, {
+    enabled: function() { return editorShortcuts && !interactionMode; },
+    editorUrl: getEditorUrl,
+    selectedAttribute: ${JSON.stringify(selectedAttr)},
+    navigationKey: (${canvasNavigationKey.toString()}),
+    trustedMessage: (${trustedWindowMessage.toString()}),
+  });
+
   window.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && workbenchDrag.cancel()) {
       e.preventDefault();
@@ -473,10 +485,18 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   });
   // Parent can also request a fresh tree at any time (e.g. after iframe reload)
   window.addEventListener('message', function(e) {
-    var editorUrl = (window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer;
-    if (!(${trustedWindowMessage.toString()})(e, window.parent, editorUrl)) return;
+    if (!(${trustedWindowMessage.toString()})(e, window.parent, getEditorUrl())) return;
     if (!e.data || !e.data.type) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
+    // Same frame queries as the Vite bridge (insert tools ask for the container under a point).
+    if (e.data.type === 'glide:query') {
+      var answer = null;
+      try {
+        answer = (${createFrameQueries.toString()})(window, { source: ${JSON.stringify(sourceAttr)}, selected: ${JSON.stringify(selectedAttr)}, hover: ${JSON.stringify(hoverAttr)} })(e.data.query, e.data.payload);
+      } catch (_) {}
+      window.parent.postMessage({ type: 'glide:query-result', id: e.data.id, result: answer }, '*');
+      return;
+    }
     if (e.data.type === 'glide:workbench-select-point') {
       if (!interactionMode && Number.isFinite(e.data.x) && Number.isFinite(e.data.y)) {
         var hit = resolveElementAtPoint(e.data.x, e.data.y);

@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, getAnnotationPoint) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createElementInstances, editorShortcut, previewSizing, isPreviewAutoLayoutWrapper, createPreviewOverrides, createWorkbenchDrag, canvasLandings, canvasAbsoluteBasis, inspectorRules, getAnnotationPoint, installCanvasGestureForwarding, canvasNavigationKey) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -1486,6 +1486,18 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
+  function getEditorUrl() {
+    return (window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer;
+  }
+
+  installCanvasGestureForwarding(window, {
+    enabled: function() { return editorShortcuts && !interactionMode; },
+    editorUrl: getEditorUrl,
+    selectedAttribute: '__GLIDE_SELECTED_ATTR__',
+    navigationKey: canvasNavigationKey,
+    trustedMessage: trustedWindowMessage,
+  });
+
   window.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && workbenchDrag.cancel()) {
       e.preventDefault();
@@ -1509,8 +1521,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   window.addEventListener('message', function(e) {
     // The editor may have another origin than this page. The referrer names it only until
     // the page navigates; ancestorOrigins names the embedding page for the whole session.
-    var editorUrl = (window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer;
-    if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
+    if (!trustedWindowMessage(e, window.parent, getEditorUrl())) return;
     if (!e.data) return;
     if (e.data.type === 'glide:enable-editor-shortcuts') editorShortcuts = true;
     if (e.data.type === 'glide:workbench-select-point') {

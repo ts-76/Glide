@@ -4,3 +4,4 @@ export { camelToKebab } from './style-utils.js';
 export { parseColor } from './tailwind-tokens.js';
 
 export type { Annotation, AnnotationAnchor, AnnotationStatus, AnnotationBatch, AnnotationFileChange, AnnotationResult } from './annotations.js';
+export * from './canvas-gestures.js';

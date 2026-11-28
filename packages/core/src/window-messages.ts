@@ -10,7 +10,9 @@ export function trustedWindowMessage(event: { source: unknown; origin: string; d
     && typeof data.type === 'string' && data.type.startsWith('glide:') && data.type.length <= 80;
 }
 
-export type EditorShortcut = 'auto-layout' | 'undo' | 'redo';
+export type EditorShortcut = 'auto-layout' | 'undo' | 'redo'
+  | 'delete' | 'duplicate' | 'group' | 'ungroup' | 'copy' | 'paste'
+  | 'frame' | 'rectangle' | 'text' | 'cancel-tool';
 
 /** Serialized into the preview bridge as well as used by the React editor. */
 export function editorShortcut(event: KeyboardEvent): EditorShortcut | undefined {
@@ -20,7 +22,19 @@ export function editorShortcut(event: KeyboardEvent): EditorShortcut | undefined
   const key = event.key.toLowerCase();
   if (!event.ctrlKey && !event.metaKey) {
     if (event.shiftKey && key === 'a') return 'auto-layout';
+    if (event.shiftKey) return;
+    if (key === 'delete' || key === 'backspace') return 'delete';
+    if (key === 'f') return 'frame';
+    if (key === 'r') return 'rectangle';
+    if (key === 't') return 'text';
+    if (key === 'escape') return 'cancel-tool';
   } else {
+    if (key === 'g') return event.shiftKey ? 'ungroup' : 'group';
+    if (!event.shiftKey) {
+      if (key === 'd') return 'duplicate';
+      if (key === 'c') return 'copy';
+      if (key === 'v') return 'paste';
+    }
     if (key === 'z') return event.shiftKey ? 'redo' : 'undo';
     if (key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey) return 'redo';
   }

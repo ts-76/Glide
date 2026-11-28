@@ -13,3 +13,29 @@
   border-block-end: 1px solid var(--editor-border);
   background: var(--editor-panel);
 }
+
+.canvas-with-viewport .canvas-scroll {
+  overflow-anchor: none;
+  scrollbar-width: none;
+}
+
+.canvas-with-viewport .canvas-stage {
+  /* Leave enough scroll range to keep an anchor fixed while the board shrinks. */
+  min-width: calc(100% + 2 * var(--canvas-gutter-x, 0px));
+  min-height: calc(100% + 2 * var(--canvas-gutter-y, 0px));
+  padding: calc(24px + var(--canvas-gutter-y, 0px)) calc(24px + var(--canvas-gutter-x, 0px))
+    calc(83px + var(--canvas-gutter-y, 0px));
+}
+
+.canvas-scroll[data-pan='true'] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.canvas-scroll[data-pan='true'] .artboard-group,
+.canvas-scroll[data-pan='true'] .artboard-group * {
+  pointer-events: none;
+}
+
+.canvas-scroll[data-panning='true'] { cursor: grabbing; }

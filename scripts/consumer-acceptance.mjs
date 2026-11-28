@@ -546,8 +546,8 @@ try {
   await page.getByRole('option', { name: 'Flex', exact: true }).click();
   await waitForSource(project, code => /display:\s*['"]flex['"]/.test(code));
   await reactFrame.locator('button[style*="display: flex"]').waitFor();
-  await page.getByRole('combobox', { name: 'Direction', exact: true }).click();
-  await page.getByRole('option', { name: 'Vertical', exact: true }).click();
+  await page.getByRole('group', { name: 'Direction', exact: true })
+    .getByRole('button', { name: 'Vertical', exact: true }).click();
   await reactFrame.locator('button[style*="flex-direction: column"]').waitFor();
   for (const [label, value, style] of [
     ['Row gap', '12', 'row-gap: 12px'],
@@ -914,10 +914,18 @@ document.body.append(<section className="legacy-layout-fixture">
   const scene = page.locator('.canvas-scroll');
   const topZero = page.locator('.guide-rail[data-axis="x"] .ruler-tick[data-zero]');
   for (let step = 0; step < 5; step++) await tools.getByRole('button', { name: 'Zoom in' }).click();
+  // Zoom buttons keep the canvas centre in place, so bring the artboard origin back into view first.
+  await scene.evaluate(element => {
+    const view = element.getBoundingClientRect();
+    const board = element.querySelector('.artboard-frame').getBoundingClientRect();
+    element.scrollLeft += board.left - view.left - 48;
+    element.scrollTop += board.top - view.top - 48;
+  });
+  await topZero.waitFor();
   const zeroBeforePan = await topZero.boundingBox();
   const rulerBeforePan = await leftRuler.boundingBox();
   assert.ok(zeroBeforePan && rulerBeforePan);
-  await scene.evaluate(element => { element.scrollLeft = 16; });
+  await scene.evaluate(element => { element.scrollLeft += 16; });
   await page.waitForFunction(x => {
     const tick = document.querySelector('.guide-rail[data-axis="x"] .ruler-tick[data-zero]');
     return tick && Math.abs(tick.getBoundingClientRect().x - x) <= 1;

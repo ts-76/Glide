@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { CanvasAbsoluteBasis, CanvasBox, CanvasLanding, WorkbenchDrag } from '@srivarsank/core';
 import { absoluteMoveStyles, moveLayer, parseTranslate, type CanvasGuide, type MoveMode, type Point } from './canvas-move.js';
-import { canEditCanvasSelection, type EditorSession, type LayerMove, type Selection, type StyleProperty } from './session.js';
+import { canEditCanvasSelection, canInsert, type EditorSession, type InsertTool, type LayerMove, type Selection, type StyleProperty } from './session.js';
 import { chooseCanvasLanding, layerMoveTargets } from './layer-reorder.js';
 import { sizeStyles } from './sizing.js';
+import { ContextMenu } from './context-menu.js';
 import './canvas-editing.css';
 
 const handles = [
@@ -64,6 +65,54 @@ const arrowOffsets = {
   ArrowDown: { x: 0, y: 1 },
 } as const;
 
+function InsertCanvas({ editor, tool, scale, moveMode }: {
+  editor: EditorSession; tool: InsertTool; scale: number; moveMode: MoveMode;
+}) {
+  const gesture = useRef<{ id: number; start: Point } | null>(null);
+  const [box, setBox] = useState<CanvasBox | null>(null);
+
+  function bounds(start: Point, end: Point) {
+    return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+      width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y) };
+  }
+
+  function cancel() {
+    gesture.current = null;
+    setBox(null);
+  }
+
+  return <div className="glide-canvas-insert" aria-label={`Place ${tool} on canvas`}
+    onPointerDown={event => {
+      if (!event.isPrimary || event.button !== 0 || gesture.current) return;
+      const start = editor.canvasPoint(event.clientX, event.clientY, scale);
+      if (!start) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      gesture.current = { id: event.pointerId, start };
+    }}
+    onPointerMove={event => {
+      const active = gesture.current;
+      if (active?.id !== event.pointerId) return;
+      const end = editor.canvasPoint(event.clientX, event.clientY, scale);
+      if (end) setBox(bounds(active.start, end));
+    }}
+    onPointerUp={event => {
+      const active = gesture.current;
+      if (active?.id !== event.pointerId) return;
+      const end = editor.canvasPoint(event.clientX, event.clientY, scale);
+      cancel();
+      if (!end) return;
+      const draw = Math.hypot(end.x - active.start.x, end.y - active.start.y) * scale >= 4;
+      void editor.insertOnCanvas(tool, active.start, end, draw, moveMode === 'absolute');
+    }}
+    onPointerCancel={cancel} onLostPointerCapture={cancel}
+    onContextMenu={event => event.preventDefault()}>
+    {box && <div className="glide-canvas-insert-box" style={{
+      left: box.x * scale, top: box.y * scale, width: box.width * scale, height: box.height * scale,
+    }} />}
+  </div>;
+}
+
 export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMode, guides = noGuides }: {
   editor: EditorSession;
   snapshot: ReturnType<EditorSession['getSnapshot']>;
@@ -78,7 +127,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
   const targets = useMemo(() => layerMoveTargets(snapshot.layers), [snapshot.layers]);
   const [landing, setLanding] = useState<CanvasLanding | null>(null);
   const [alignment, setAlignment] = useState<Partial<Point>>({});
-  const canEdit = canEditCanvasSelection(snapshot, selection);
+  const canEdit = !snapshot.insertTool && canEditCanvasSelection(snapshot, selection);
   const rect = selection?.rect;
   const hasHandles = snapshot.sourceReady && selection?.sharedInstances === 1;
   const translate = parseTranslate(selection?.styles.translate);
@@ -305,7 +354,10 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     void save(selection, styles);
   }
 
-  if (!rect || rect.width <= 0 || rect.height <= 0 || snapshot.interacting || snapshot.selectedIds.length !== 1) return null;
+  const menu = <ContextMenu editor={editor} snapshot={snapshot} />;
+  if (snapshot.insertTool) return canInsert(snapshot) && <InsertCanvas
+    key={`${snapshot.insertTool}:${scale}:${moveMode}`} editor={editor} tool={snapshot.insertTool} scale={scale} moveMode={moveMode} />;
+  if (!rect || rect.width <= 0 || rect.height <= 0 || snapshot.interacting || snapshot.selectedIds.length !== 1) return menu;
   const above = rect.y * scale;
   const below = (viewportHeight - rect.y - rect.height) * scale;
   const dimensionsPlacement = below >= 32 ? 'below' : above >= 52 ? 'above' : 'inside';
@@ -323,11 +375,15 @@ export function CanvasEditing({ editor, snapshot, scale, viewportHeight, moveMod
     left: x * scale, top: y * scale, width: width * scale, height: height * scale,
   });
   return <>
+    {menu}
     {landing && <div className="canvas-drop-frame" data-insertion={!!landing.insertion} style={layerBox(landing.rect)} aria-hidden="true" />}
     {landing?.insertion && <div className="canvas-drop-line" data-axis={landing.insertion.axis} style={layerBox(landing.insertion.line)} aria-hidden="true" />}
     {!landing?.insertion && alignment.x !== undefined && <div className="glide-canvas-snap-guide" data-axis="x" style={{ left: alignment.x * scale }} />}
     {!landing?.insertion && alignment.y !== undefined && <div className="glide-canvas-snap-guide" data-axis="y" style={{ top: alignment.y * scale }} />}
-    <div className="glide-canvas-resize" style={{
+    <div className="glide-canvas-resize" onContextMenu={event => {
+      event.preventDefault();
+      editor.openContextMenu({ x: event.clientX, y: event.clientY });
+    }} style={{
       left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale,
     }}>
       <span className="canvas-selection-size" data-placement={dimensionsPlacement} aria-hidden="true">{dimensions}</span>

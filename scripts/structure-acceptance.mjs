@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer as createPortReservation } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+import { GlideServer } from '../dist/index.js';
+import { glideSourceStamping } from '../dist/vite-plugin.js';
+
+const root = await realpath(await mkdtemp(join(tmpdir(), 'glide-structure-')));
+const filename = join(root, 'App.tsx');
+const original = `function h(tag, attributes, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes || {})) {
+    if (name === "style") Object.assign(element.style, value);
+    else element.setAttribute(name, value);
+  }
+  element.append(...children);
+  return element;
+}
+
+document.body.append(
+  <main style={{ position: "relative", minHeight: "550px" }}>
+    <section><span>A</span><span>B</span></section>
+    <aside><div><strong>Grouped child</strong></div></aside>
+    <article style={{ minHeight: "200px", display: "flex" }} />
+  </main>
+);
+`;
+let vite;
+let glide;
+let browser;
+
+async function reservePort() {
+  const reservation = createPortReservation();
+  await new Promise((resolve, reject) => reservation.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const { port } = reservation.address();
+  await new Promise(resolve => reservation.close(resolve));
+  return port;
+}
+
+async function waitForSource(matches, description) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (matches(await readFile(filename, 'utf8'))) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail(`Source did not reflect ${description}`);
+}
+
+try {
+  await writeFile(join(root, 'index.html'), '<!doctype html><html><head></head><body><script type="module" src="/App.tsx"></script></body></html>');
+  await writeFile(filename, original);
+  vite = await createViteServer({
+    root, configFile: false, esbuild: { jsxFactory: 'h' },
+    plugins: [glideSourceStamping({ editor: false })],
+    server: { host: '127.0.0.1', port: 0, watch: { usePolling: true } },
+  });
+  await vite.listen();
+  const port = await reservePort();
+  glide = new GlideServer(port, vite.httpServer.address().port, undefined, root);
+  await glide.start();
+
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
+  page.setDefaultTimeout(10000);
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.goto(`http://127.0.0.1:${port}/?editor=react`);
+
+  const frame = page.frameLocator('iframe[title="App preview"]');
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  const menu = page.getByRole('menu', { name: 'Layer actions' });
+  const a = frame.getByText('A', { exact: true });
+  const b = frame.getByText('B', { exact: true });
+  const selected = '[data-glide-selected]';
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+
+  async function assertSelected(selector) {
+    await frame.locator(selector).and(frame.locator(selected)).waitFor();
+  }
+
+  // Shortcuts act once the selected layer's source mapping has loaded, as in the panel.
+  async function sourceReady(target) {
+    await target.and(frame.locator(selected)).waitFor();
+    // The preview marks the element first; the editor's selection follows by message.
+    const source = await target.getAttribute('data-gl-source');
+    await page.waitForFunction(value => document.querySelector('.selection-source')?.getAttribute('title')?.startsWith(value), source);
+    await page.getByText('Loading source mapping…').waitFor({ state: 'detached' });
+  }
+
+  async function undoOnce() {
+    await undo.click();
+    await waitForSource(code => code === original, 'one Undo');
+    // The preview re-renders after the file reverts: wait for extra nodes to leave first.
+    await frame.locator('section > span:nth-child(3)').waitFor({ state: 'detached' });
+    await frame.locator('section > span + span').waitFor();
+    await frame.locator('aside > div > strong').waitFor();
+    await frame.locator('article > *').waitFor({ state: 'detached' });
+  }
+
+  await a.click();
+  await sourceReady(a);
+  await page.keyboard.press('Delete');
+  await waitForSource(code => !code.includes('>A</span>'), 'Delete shortcut');
+  await a.waitFor({ state: 'detached' });
+  await assertSelected('section > span');
+  assert.equal(await frame.locator(selected).textContent(), 'B');
+  await undoOnce();
+
+  await a.click({ button: 'right' });
+  const duplicate = menu.getByRole('menuitem', { name: 'Duplicate', exact: true });
+  await duplicate.click();
+  await waitForSource(code => (code.match(/>A<\/span>/g) || []).length === 2, 'Duplicate menu action');
+  await assertSelected('section > span:nth-child(2)');
+  await undoOnce();
+
+  await a.click();
+  await sourceReady(a);
+  await b.click({ modifiers: ['Shift'] });
+  await page.getByText('2 layers selected').waitFor();
+  await page.keyboard.press(`${mod}+g`);
+  await waitForSource(code => /<section>\s*<div>\s*<span>A<\/span>\s*<span>B<\/span>/.test(code), 'Group shortcut');
+  await assertSelected('section > div');
+  await undoOnce();
+
+  const plainGroup = frame.locator('aside > div');
+  await plainGroup.click({ position: { x: 220, y: 5 } });
+  await sourceReady(plainGroup);
+  await page.keyboard.press(`${mod}+Shift+g`);
+  await waitForSource(code => /<aside>\s*<strong>Grouped child<\/strong>/.test(code), 'Ungroup shortcut');
+  await assertSelected('aside > strong');
+  await undoOnce();
+
+  await a.click();
+  await sourceReady(a);
+  await page.keyboard.press(`${mod}+c`);
+  assert.equal(await readFile(filename, 'utf8'), original);
+  assert.equal(await undo.isEnabled(), false);
+  await frame.locator('article').click();
+  await sourceReady(frame.locator('article'));
+  await page.keyboard.press(`${mod}+v`);
+  await waitForSource(code => /<article[^>]*>\s*<span>A<\/span>/.test(code), 'Copy and Paste shortcuts');
+  await assertSelected('article > span');
+  await undoOnce();
+
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  const insert = page.getByLabel('Place rectangle on canvas', { exact: true });
+  await insert.waitFor();
+  await page.keyboard.press('Escape');
+  await insert.waitFor({ state: 'detached' });
+  assert.equal(await readFile(filename, 'utf8'), original);
+
+  await page.keyboard.press('r');
+  await insert.waitFor();
+  const bounds = await frame.locator('article').boundingBox();
+  assert.ok(bounds);
+  await page.mouse.move(bounds.x + 8, bounds.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 68, bounds.y + 48, { steps: 3 });
+  await page.mouse.up();
+  await waitForSource(code => /<article[^>]*>\s*<div[^>]*backgroundColor[^>]*>/.test(code), 'rectangle insert');
+  await assertSelected('article > div');
+  await insert.waitFor({ state: 'detached' });
+  assert.equal(await frame.locator('article > div').evaluate(element => element.style.position), '');
+  await undoOnce();
+  assert.deepEqual(pageErrors, []);
+  console.log('PASS: structural actions, selection recovery, insert tool, and one-step source Undo');
+} finally {
+  await browser?.close();
+  await glide?.stop();
+  await vite?.close();
+  await rm(root, { recursive: true, force: true });
+}

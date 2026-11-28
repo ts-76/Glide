@@ -1,0 +1,41 @@
+.glide-structure-menu {
+  position: fixed;
+  z-index: 100;
+  min-inline-size: 164px;
+  padding: 4px;
+  border: 1px solid var(--editor-border);
+  border-radius: 6px;
+  background: var(--editor-panel);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 15%);
+  font-size: 12px;
+}
+
+.glide-structure-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+
+.glide-structure-menu button[aria-disabled='false']:is(:hover, :focus-visible) {
+  background: var(--panel-field, var(--editor-hover));
+}
+.glide-structure-menu button[aria-disabled='true'],
+.glide-structure-shortcut { color: var(--editor-muted); }
+.glide-structure-separator {
+  block-size: 1px;
+  margin: 4px -4px;
+  background: var(--editor-border);
+}
+
+/* Menus show the active item with a fill, not the panel's focus ring. */
+.workbench .glide-structure-menu button:focus-visible { outline: none; }
+.glide-structure-shortcut { font-variant-numeric: tabular-nums; letter-spacing: .02em; }

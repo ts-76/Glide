@@ -119,3 +119,19 @@
 .canvas-drop-line { border-radius: 2px; background: var(--canvas-selection); }
 .canvas-drop-line[data-axis='x'] { min-width: 3px; transform: translateX(-50%); }
 .canvas-drop-line[data-axis='y'] { min-height: 3px; transform: translateY(-50%); }
+
+.glide-canvas-insert {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.glide-canvas-insert-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--canvas-selection);
+  background: color-mix(in srgb, var(--canvas-selection) 12%, transparent);
+  pointer-events: none;
+}

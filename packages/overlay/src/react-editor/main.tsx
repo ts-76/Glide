@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
@@ -12,7 +12,7 @@ import { Toolbar } from '@astryxdesign/core/Toolbar';
 import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import {
-  Box, ChevronRight, File, Frame, GripVertical, Heading, Image, LayoutList, Link2, List, ListOrdered, Maximize,
+  Box, ChevronRight, File, Frame, GripVertical, Hand, Heading, Image, LayoutList, Link2, List, ListOrdered, Maximize,
   Minus, Moon, MousePointer2, PanelLeft, PanelRight, Play, Plus, Redo2, Ruler, Search, Sun, Type, Undo2,
 } from 'lucide-react';
 import '@astryxdesign/core/reset.css';
@@ -23,6 +23,8 @@ import './viewport-controls.css';
 import { Inspector, SaveHint } from './inspector.js';
 import { layerMoveTargets, useLayerReorder } from './layer-reorder.js';
 import { CanvasEditing } from './canvas-editing.js';
+import { InsertToolButtons } from './insert-tools.js';
+import { MAX_CANVAS_ZOOM, MIN_CANVAS_ZOOM, useCanvasNavigation } from './canvas-navigation.js';
 import type { MoveMode } from './canvas-move.js';
 import { RulerGuides, type Guide } from './ruler-guides.js';
 import { StagedControls } from './staged-controls.js';
@@ -125,6 +127,10 @@ function Layers({ editor, snapshot, revealed }: { editor: EditorSession; snapsho
                 data-dragged={reorder.dragged === layer.instanceId}
                 data-drop={reorder.drop?.id === layer.instanceId ? reorder.drop.position : undefined}
                 data-section={depth < 3 && sectionTag.test(layer.name)} data-graphic={graphicTag.test(layer.name)}
+                onContextMenu={event => {
+                  event.preventDefault();
+                  editor.openContextMenu({ x: event.clientX, y: event.clientY }, layer);
+                }}
                 onPointerEnter={() => { if (!reorder.dragged) editor.hover(layer); }}
                 onPointerLeave={() => { if (!reorder.dragged) editor.hover(); }}>
                 {layer.children.length ? (
@@ -194,12 +200,12 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
 }) {
   const scene = useRef<HTMLDivElement>(null);
   const artboard = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null);
   const [sceneSize, setSceneSize] = useState<{ width: number; height: number } | null>(null);
   const [preset, setPreset] = useState(viewportPresets[0]);
   const [customWidth, setCustomWidth] = useState<number | null>(null);
   const [widthDraft, setWidthDraft] = useState<string | null>(null);
   const [widthError, setWidthError] = useState(false);
-  const [zoom, setZoom] = useState<number | null>(null);
   const [rulers, setRulers] = useState(true);
   const [moveMode, setMoveMode] = useState<MoveMode>('auto');
   const [guides, setGuides] = useState<Guide[]>([]);
@@ -210,7 +216,17 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
   const fitScale = sceneSize
     ? Math.min(1, Math.max(0.1, Math.min((sceneSize.width - 48) / width, (sceneSize.height - 132) / viewport.height)))
     : 1;
-  const scale = zoom ?? fitScale;
+  const navigation = useCanvasNavigation({
+    scene, artboard, frame, sceneSize, fitScale, previewUrl: editor.previewUrl,
+    interacting: snapshot.interacting, placing: !!snapshot.insertTool,
+    selection: snapshot.selection?.rect, multiple: snapshot.selectedIds.length > 1,
+    select: () => editor.setInteractionMode(false),
+  });
+  const { scale } = navigation;
+  const attachFrame = useCallback((element: HTMLIFrameElement | null) => {
+    frame.current = element;
+    editor.attachFrame(element);
+  }, [editor]);
 
   useEffect(() => {
     onViewportChange?.({ width, height: viewport.height });
@@ -277,8 +293,12 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
           icon={<Icon icon={Ruler} size="sm" />} onClick={() => setRulers(previous => !previous)} />
       </div>
       <div className="canvas-view" data-rulers={showRulers}>
-        <div className="canvas-scroll" ref={scene}>
-          <div className="canvas-stage">
+        <div className="canvas-scroll" ref={scene} data-pan={navigation.canPan} data-panning={navigation.dragging}
+          onPointerDownCapture={navigation.startPan} onPointerMove={navigation.movePan}
+          onPointerUp={navigation.endPan} onPointerCancel={navigation.endPan} onLostPointerCapture={navigation.endPan}>
+          <div className="canvas-stage" style={sceneSize ? {
+            '--canvas-gutter-x': `${sceneSize.width}px`, '--canvas-gutter-y': `${sceneSize.height}px`,
+          } as CSSProperties : undefined}>
             <div className="artboard-group" style={{ width: width * scale }}>
               <div className="artboard-label">
                 <span>{snapshot.title}</span>
@@ -287,7 +307,7 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
               <div className="artboard-frame" ref={artboard}>
                 <Card className="artboard" padding={0} elevation="med" variant="transparent"
                   height={viewport.height * scale} width="100%">
-                  <iframe ref={editor.attachFrame} src={editor.previewUrl} title="App preview"
+                  <iframe ref={attachFrame} src={editor.previewUrl} title="App preview"
                     style={{ width, height: viewport.height, transform: `scale(${scale})` }} />
                   <CanvasEditing editor={editor} snapshot={snapshot} scale={scale} viewportHeight={viewport.height} moveMode={moveMode}
                     guides={showRulers ? activeGuides : undefined} />
@@ -317,9 +337,15 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
               isDisabled={!snapshot.canRedo || snapshot.saving || snapshot.interacting || snapshot.hasDraft || snapshot.connection !== 'ready'}
               icon={<Icon icon={Redo2} size="sm" />} onClick={() => void editor.changeHistory('redo')} />
             <span className="tool-divider" aria-hidden="true" />
-            <IconButton label="Select" tooltip="Select layers" variant="ghost"
-              isDisabled={!snapshot.previewReady} aria-pressed={!snapshot.interacting}
-              icon={<Icon icon={MousePointer2} size="sm" />} onClick={() => editor.setInteractionMode(false)} />
+            <IconButton label="Select" tooltip="Select layers (V)" variant="ghost" aria-keyshortcuts="V"
+              isDisabled={!snapshot.previewReady} aria-pressed={!snapshot.interacting && !navigation.hand && !snapshot.insertTool}
+              icon={<Icon icon={MousePointer2} size="sm" />} onClick={navigation.selectTool} />
+            <IconButton label="Hand tool" tooltip="Hand tool (H)" variant="ghost" aria-keyshortcuts="H"
+              isDisabled={!snapshot.previewReady} aria-pressed={!snapshot.interacting && navigation.hand}
+              icon={<Icon icon={Hand} size="sm" />} onClick={navigation.handTool} />
+            <span className="tool-divider" aria-hidden="true" />
+            <InsertToolButtons editor={editor} snapshot={snapshot} />
+            <span className="tool-divider" aria-hidden="true" />
             <IconButton label="Preview" tooltip="Interact with the live page" variant="ghost"
               isDisabled={!snapshot.previewReady} aria-pressed={snapshot.interacting}
               icon={<Icon icon={Play} size="sm" />} onClick={() => editor.setInteractionMode(true)} />
@@ -328,13 +354,13 @@ function Canvas({ editor, viewport, snapshot, annotations, onViewportChange }: {
               isDisabled={!snapshot.sourceReady || snapshot.saving || snapshot.interacting || snapshot.hasDraft}
               icon={<Icon icon={LayoutList} size="sm" />} onClick={() => void editor.addAutoLayout()} />
             <span className="tool-divider" aria-hidden="true" />
-            <IconButton label="Zoom out" tooltip="Zoom out" variant="ghost" isDisabled={scale <= 0.1}
-              icon={<Icon icon={Minus} size="sm" />} onClick={() => setZoom(Math.max(0.1, scale - 0.1))} />
+            <IconButton label="Zoom out" tooltip="Zoom out" variant="ghost" isDisabled={scale <= MIN_CANVAS_ZOOM}
+              icon={<Icon icon={Minus} size="sm" />} onClick={() => navigation.stepZoom(-1)} />
             <output aria-label="Zoom">{Math.round(scale * 100)}%</output>
-            <IconButton label="Zoom in" tooltip="Zoom in" variant="ghost" isDisabled={scale >= 2}
-              icon={<Icon icon={Plus} size="sm" />} onClick={() => setZoom(Math.min(2, scale + 0.1))} />
+            <IconButton label="Zoom in" tooltip="Zoom in" variant="ghost" isDisabled={scale >= MAX_CANVAS_ZOOM}
+              icon={<Icon icon={Plus} size="sm" />} onClick={() => navigation.stepZoom(1)} />
             <IconButton label="Fit" tooltip="Fit page to canvas" variant="ghost"
-              icon={<Icon icon={Maximize} size="sm" />} onClick={() => setZoom(null)} />
+              icon={<Icon icon={Maximize} size="sm" />} aria-keyshortcuts="Shift+1" onClick={navigation.fit} />
           </div>
         } />
       </Card>
