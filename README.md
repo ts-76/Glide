@@ -207,7 +207,6 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - **Stale-file checks.** Each transaction carries a SHA-256 digest of every file it touches. If a file changed since you selected the element, the edit is refused (`STALE_DIGEST`).
 - **All or nothing.** A transaction writes all of its files or none of them, each through a temp file and a rename.
 - **Class expressions.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals. It refuses an edit that a condition or a shared definition would override.
-- **Edit scopes.** For an element inside a component, you choose where a class goes: the component definition, one usage, or one `cva` variant.
 - **Instant or staged.** Write each edit as you make it, or stage many edits, preview them, and apply them in one transaction.
 - **Layout-safe drag and resize.** Results are written as layout styles. Elements in normal flow get `position: relative`, so flex and grid layout keeps working.
 - **Local only.** The server listens on `127.0.0.1`, checks the `Host` and `Origin` of each request, and accepts a socket only after a session token handshake.
@@ -224,12 +223,6 @@ The panel shows each result and lets you review and apply a proposed source diff
 
 ## Features
 
-<p align="center">
-  <img src=".github/assets/docs/editor-guide.png" alt="A labelled map of the Glide editor. Top bar: panel and history toggles, Preview and Move to canvas, Instant or Staged writes, canvas toggles for snapping, grid, rulers and branch mode, device presets and frame size, and zoom. Left: the URL and connection status, Pages, and Layers. Right: where edits go (breakpoint, state, format), authored props, align, position and layout, and appearance with the sections below it. Bottom: the selection on the canvas, the tools bar, and the status bar." width="100%">
-  <br>
-  <sub>Open the image for full size. The keyboard shortcuts are listed below the feature table.</sub>
-</p>
-
 <table>
 <tr>
 <th align="left" width="33%">On the canvas</th>
@@ -239,62 +232,51 @@ The panel shows each result and lets you review and apply a proposed source diff
 <tr>
 <td valign="top">
 
-- Select, drag, resize, zoom and pan on the live page
-- Snapping to siblings, centers and the pixel grid, with guides
-- Layers panel for each file's element tree
-- Properties for size, layout, spacing, type, fill, borders and shadows
-- Color picker with presets, hex input and the eyedropper
-- Device presets and custom canvas sizes
-- Frame, rectangle, ellipse and text tools
-- A pasteboard: move an element off the page and it stays in source without rendering
+- Select, move and resize on the live page, with guides from the rulers
+- Zoom at the pointer and pan the canvas, or use the page as a visitor in Preview
+- Layers panel with a filter, drag to reorder and move into another layer
+- Properties for size (Fixed, Hug, Fill, locked ratio), auto layout, position, spacing, type, fill, borders and shadows
+- Frame, rectangle and text tools
+- Device presets and custom frame widths
 
 </td>
 <td valign="top">
 
 - Class, inline style, text and layout edits in five file types
-- Tailwind edits per property, with breakpoint (`sm` to `2xl`) and state (`hover`, `focus` and others) targets
-- Style format: Auto, Tailwind or Inline
+- Edit an inline style or the CSS rule that sets the value
 - `cn`, `clsx`, `cva` and template-literal classes
-- Edit scopes for components and `cva` variants
-- Insert, delete, move, group and reparent in JSX
-- Jump from a component usage to its definition
+- Insert, delete, duplicate, copy and paste, group, ungroup and move in JSX
+- Double-click text on the canvas to edit it
 
 </td>
 <td valign="top">
 
-- Instant writes or staged edits
-- Undo and redo for the whole session, with a history panel
+- Instant writes, or staged edits reviewed as a source diff
+- Undo and redo for every write, structural edits included
 - Canvas updates when you edit code, without a reload
-- Branch mode for trying changes on a Git branch
-- Comments, reactions, and PNG or JPG export
+- Annotations sent to an AI agent over MCP
 - A component registry and skills for AI coding agents
 
 </td>
 </tr>
 </table>
 
-The color picker has 16 presets, hex input and the eyedropper. On some Chromium builds the browser's eyedropper does not close; type a hex value or choose a preset instead.
-
 <details>
 <summary><b>Keyboard shortcuts</b></summary>
 
 <br>
 
-`Ctrl` is `⌘` on macOS.
+`⌘` is `Ctrl` on Windows and Linux.
 
 | Tools | | Editing | | View | |
 |---|---|---|---|---|---|
-| `V` | Select | `Ctrl Z` | Undo | `Ctrl 0` | Fit to screen |
-| `H` | Hand | `Ctrl Shift Z` or `Ctrl Y` | Redo | `Ctrl 1` | Zoom to 100% |
-| `F` or `A` | Frame | `Ctrl C` / `Ctrl V` | Copy / paste | `[` / `]` | Toggle left / right panel |
-| `R` | Rectangle | `Ctrl D` | Duplicate | `\` | Toggle both panels |
-| `O` | Ellipse | `Delete` or `Backspace` | Delete | `Ctrl Alt H` | History panel |
-| `T` | Text | `Ctrl G` / `Ctrl Shift G` | Group / ungroup | `Ctrl E` | Export |
-| `C` | Comment | `]` / `[` | Bring to front / send to back | `Esc` | Cancel or deselect |
-| `E` | Reactions (`1` to `8` sends one) | `Ctrl ]` / `Ctrl [` | Forward / backward | | |
-| | | Arrow keys | Nudge 1 px (`Shift`: 10 px) | | |
-
-With an element selected, `[` and `]` arrange it; with nothing selected, they toggle the panels.
+| `V` | Select | `⌘ Z` | Undo | `⌘` + wheel or pinch | Zoom at the pointer |
+| `H` | Hand | `⌘ Shift Z` or `Ctrl Y` | Redo | `⌘ +` / `⌘ -` | Zoom in / out |
+| `F` | Frame | `⌘ C` / `⌘ V` | Copy / paste into the selection | `Shift 0` | Zoom to 100% |
+| `R` | Rectangle | `⌘ D` | Duplicate | `Shift 1` | Fit the frame |
+| `T` | Text | `⌘ G` / `⌘ Shift G` | Group / ungroup | `Shift 2` | Zoom to the selection |
+| `Esc` | Leave the tool | `Delete` or `Backspace` | Delete | `Space` + drag | Pan |
+| | | `Shift A` | Add auto layout | | |
 
 </details>
 
