@@ -4,6 +4,7 @@ import { Icon } from '@astryxdesign/core/Icon';
 import { Selector } from '@astryxdesign/core/Selector';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
+import { sectioningTags, textTags } from '@srivarsank/core';
 import { Frame, Link, MousePointer2, Unlink } from 'lucide-react';
 import type { EditorSession } from './session.js';
 import type { EditorSnapshot } from './editor-model.js';
@@ -123,6 +124,33 @@ function SizeControls(context: FieldContext) {
           title={reason || 'Constrain proportions'} onClick={() => setLockedRatio(ratio === null ? availableRatio : null)}>
           <LockIcon size={14} aria-hidden="true" />
         </button>
+      </div>
+    </div>
+  );
+}
+
+const tagOptions = [...sectioningTags, ...textTags].map(tag => ({ value: tag, label: tag }));
+
+/** The element's HTML tag. Layout and text elements can switch to another tag their content allows. */
+function TagRow({ editor, selection, disabled }: FieldContext) {
+  const [error, apply, pending] = useActionState(async (_: string | null, tag: string) => {
+    try {
+      await editor.writeTag(selection, tag);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Glide could not change the tag.';
+    }
+  }, null);
+  if (!/\.[jt]sx?:\d+:\d+(?::[a-f0-9]+)?$/i.test(selection.source)
+    || !tagOptions.some(option => option.value === selection.tag)) return null;
+  return (
+    <div className="inspector-row">
+      <span>Tag</span>
+      <div>
+        <Selector label="HTML tag" isLabelHidden size="sm" width="100%" options={tagOptions} value={selection.tag}
+          isDisabled={disabled || pending} isLoading={pending}
+          onChange={next => { if (next && next !== selection.tag) startTransition(() => apply(next)); }} />
+        {error && <p role="alert" className="field-error">{error}</p>}
       </div>
     </div>
   );
@@ -337,6 +365,8 @@ function InspectorView({ editor, snapshot, hasHeader = true }: InspectorProps) {
               <strong>{selection.text || selection.tag}</strong>
             </div>
             <span className="selection-source" title={selection.source}>{selection.source.split('/').pop()?.replace(/(:\d+:\d+):[a-f0-9]+$/i, '$1')}</span>
+            <TagRow {...context} disabled={context.disabled || snapshot.hasDraft || Boolean(snapshot.insertTool)
+              || selection.sharedInstances !== 1} />
             {selection.sharedInstances > 1 && (
               <p className="panel-message">{selection.sharedInstances} layers share this source. {snapshot.stagedMode ? 'Use Instant to edit them together.' : 'Changes apply to all of them.'}</p>
             )}

@@ -5,3 +5,4 @@ export { parseColor } from './tailwind-tokens.js';
 
 export type { Annotation, AnnotationAnchor, AnnotationStatus, AnnotationBatch, AnnotationFileChange, AnnotationResult } from './annotations.js';
 export * from './canvas-gestures.js';
+export { sectioningTags, textTags } from './html-tags.js';

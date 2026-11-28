@@ -151,3 +151,4 @@ test-site/
 # Local annotation data and subscription credentials
 .glide-annotations.json*
 .glide-annotation-subscriptions.json*
+.harness/dev/*/notes/

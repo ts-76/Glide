@@ -191,6 +191,8 @@ Edits you make in your code editor go around the same loop, from your files thro
 
 Glide refuses an edit that it cannot make exactly, such as one inside a dynamic `:class` binding or a `{...spread}`. The message gives the reason, and the file stays unchanged.
 
+For JSX and TSX, select a frame and draw inside it to add a child layer. Use **Properties → Tag** to give a frame or text layer an HTML tag such as `section`, `nav`, `p`, or `h2`. Glide checks the authored content and shows a reason when it cannot apply the change.
+
 ## Edits you can review
 
 <p align="center">

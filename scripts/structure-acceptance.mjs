@@ -242,8 +242,26 @@ try {
   await frame.locator('article > div > span').waitFor({ state: 'detached' });
   await undoOnce();
 
+  // Layout and text elements change their tag from Properties; the writer refuses a tag their content cannot take.
+  const tagField = page.getByRole('combobox', { name: 'HTML tag', exact: true });
+  const asideLayer = page.getByRole('button', { name: 'aside', exact: true });
+  await asideLayer.click();
+  await sourceReady(frame.locator('aside'));
+  await tagField.click();
+  await page.getByRole('option', { name: 'p', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: '<p> holds only text and inline elements' }).waitFor();
+  assert.equal(await readFile(filename, 'utf8'), original);
+  await plainGroup.click({ position: { x: 220, y: 5 } });
+  await sourceReady(plainGroup);
+  await tagField.click();
+  await page.getByRole('option', { name: 'section', exact: true }).click();
+  await waitForSource(code => code.includes('<aside><section><strong>Grouped child</strong></section></aside>'), 'tag change');
+  await assertSelected('aside > section');
+  await undo.click();
+  await waitForSource(code => code === original, 'one Undo of the tag change');
+  await frame.locator('aside > div > strong').waitFor();
   assert.deepEqual(pageErrors, []);
-  console.log('PASS: structural actions, nested frame insert and one-step source Undo');
+  console.log('PASS: structural actions, nested frame insert, HTML tag changes and one-step source Undo');
 } finally {
   await browser?.close();
   await glide?.stop();

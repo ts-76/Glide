@@ -657,6 +657,26 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     }
   }
 
+  /** Switch the selected element to another HTML tag; the writer checks what it holds and where it sits. */
+  async function writeTag(target: Selection, tag: string) {
+    if (!canInsert(snapshot) || snapshot.insertTool || restoringStructure()) {
+      throw new Error('Finish the current edit before changing the tag.');
+    }
+    const ref = sourceRef(target.source);
+    if (!ref || !/\.[jt]sx?$/.test(ref.file) || snapshot.selectedIds.length !== 1
+      || findLayers(snapshot.layers, target.source, true).length !== 1) {
+      throw new Error('Select a JSX element with its own editable source.');
+    }
+    const anchor = target.source;
+    try {
+      await mutate(target, { type: 'retag', tag }, remaps => {
+        selectAfterRender = { source: mapping.remap(anchor, remaps), parent: false };
+      });
+    } catch (error) {
+      throw new Error((error instanceof Error ? error.message : 'Glide could not change the tag.').replace(/^[A-Z_]+: /, ''));
+    }
+  }
+
   async function addAutoLayout() {
     const { selection, layers, selectedIds } = snapshot;
     if (!selection || !snapshot.sourceReady || snapshot.saving || snapshot.interacting || snapshot.hasDraft) return;
@@ -1032,6 +1052,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
 
   return {
     previewUrl: preview.href,
+    writeTag,
     async annotationPoint(point?: { x: number; y: number }, instanceId?: string) {
       return (await readInspector('preview', { type: 'glide:annotation-point', point, instanceId })).point;
     },

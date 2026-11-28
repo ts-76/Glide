@@ -1,5 +1,6 @@
 import * as t from '@babel/types';
-import traverseModule from '@babel/traverse';
+import traverseModule, { type NodePath } from '@babel/traverse';
+import { sectioningTags, textTags } from '@srivarsank/core';
 
 export interface StructuralChange {
   type: string;
@@ -21,13 +22,20 @@ export interface StructuralChange {
   detached?: boolean;
   workspaceId?: string;
   direction?: 'row' | 'column';
+  /** The new HTML element name for `retag`. */
+  tag?: string;
   flow?: { position?: boolean; translate?: boolean };
 }
 
-export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'auto-layout', 'ungroup', 'remove-auto-layout', 'reorder', 'reorder-sibling', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position']);
+export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'auto-layout', 'ungroup', 'remove-auto-layout', 'reorder', 'reorder-sibling', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position', 'retag']);
 
 const flowContainers = new Set(['article', 'aside', 'body', 'dd', 'div', 'fieldset', 'figcaption', 'figure',
   'footer', 'form', 'header', 'li', 'main', 'nav', 'section', 'td', 'th']);
+
+const inlineTags = new Set([...textTags.filter(tag => !/^(p|h\d)$/.test(tag)), 'a', 'b', 'i', 'u', 's', 'code', 'kbd', 'mark',
+  'abbr', 'cite', 'q', 'sub', 'sup', 'time', 'br', 'wbr', 'img', 'svg', 'data', 'var', 'samp', 'bdi', 'bdo', 'label']);
+const restrictedParents = new Set(['ol', 'ul', 'menu', 'dl', 'table', 'thead', 'tbody', 'tfoot', 'tr',
+  'colgroup', 'select', 'optgroup', 'option', 'picture', 'svg', 'math']);
 
 const traverse = (traverseModule as any).default || traverseModule;
 const workspaceAttributes = ['data-gl-workspace-id', 'data-gl-workspace-x', 'data-gl-workspace-y'];
@@ -139,6 +147,72 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       object.properties.push(...properties);
     }
   }
+  /** Rename an HTML element when its children and its parent allow the new element. */
+  function retag(node: t.JSXElement, tag: string | undefined) {
+    const allowed = [...sectioningTags, ...textTags];
+    const name = node.openingElement.name;
+    if (!t.isJSXIdentifier(name) || !allowed.includes(name.name)) {
+      throw new Error('UNSUPPORTED_OPERATION: Only layout and text elements can change their tag.');
+    }
+    if (!tag || !allowed.includes(tag)) throw new Error('INVALID_OPERATION: Choose a supported tag.');
+    if (tag === name.name) return;
+    const narrowsContent = textTags.includes(tag) && !textTags.includes(name.name);
+    if (narrowsContent && node.openingElement.attributes.some(attribute => t.isJSXSpreadAttribute(attribute)
+      || t.isJSXAttribute(attribute) && t.isJSXIdentifier(attribute.name)
+        && ['children', 'dangerouslySetInnerHTML'].includes(attribute.name.name))) {
+      throw new Error('UNSUPPORTED_OPERATION: This layer’s children are controlled by props or a spread.');
+    }
+    const textOnly = textTags.includes(tag);
+    const landmark = tag === 'header' || tag === 'footer';
+    traverse(ast, {
+      JSXElement(path: NodePath<t.JSXElement>) {
+        if (path.node !== node) return;
+        let direct = true;
+        for (let parent: NodePath | null = path.parentPath; parent; parent = parent.parentPath) {
+          if (parent.isJSXAttribute() || parent.isJSXSpreadAttribute()) break;
+          if (!parent.isJSXElement()) continue;
+          const parentName = parent.node.openingElement.name;
+          if (!t.isJSXIdentifier(parentName) || /^[A-Z]/.test(parentName.name)) break;
+          const parentNeedsPhrasing = textTags.includes(parentName.name)
+            || inlineTags.has(parentName.name) && parentName.name !== 'a';
+          if ((direct && restrictedParents.has(parentName.name)) || (!inlineTags.has(tag) && parentNeedsPhrasing)
+            || (landmark && ['header', 'footer', 'address'].includes(parentName.name))) {
+            throw new Error(`UNSUPPORTED_OPERATION: <${tag}> cannot go inside <${parentName.name}>.`);
+          }
+          direct = false;
+        }
+        if (textOnly || landmark || name.name === 'figure') path.traverse({
+          JSXOpeningElement(opening) { opening.skip(); },
+          JSXElement(child) {
+            const childName = child.node.openingElement.name;
+            if (landmark && t.isJSXIdentifier(childName) && ['header', 'footer', 'main'].includes(childName.name)) {
+              throw new Error(`UNSUPPORTED_OPERATION: <${tag}> cannot contain <${childName.name}>.`);
+            }
+            if (name.name === 'figure' && t.isJSXIdentifier(childName, { name: 'figcaption' })) {
+              throw new Error('UNSUPPORTED_OPERATION: Keep the <figure> tag to preserve its caption.');
+            }
+            if (!textOnly) return;
+            if (t.isJSXIdentifier(childName) && inlineTags.has(childName.name)) {
+              if (childName.name === 'svg') child.skip();
+              return;
+            }
+            const found = !t.isJSXIdentifier(childName) ? 'a component'
+              : /^[A-Z]/.test(childName.name) ? `the component <${childName.name}>` : `<${childName.name}>`;
+            throw new Error(`UNSUPPORTED_OPERATION: <${tag}> holds only text and inline elements, and this layer contains ${found}.`);
+          },
+          JSXExpressionContainer({ node: { expression } }) {
+            if (!narrowsContent || t.isJSXEmptyExpression(expression) || t.isStringLiteral(expression)
+              || t.isNumericLiteral(expression) || t.isBooleanLiteral(expression) || t.isNullLiteral(expression)
+              || t.isTemplateLiteral(expression) || t.isJSXElement(expression) || t.isJSXFragment(expression)) return;
+            throw new Error(`UNSUPPORTED_OPERATION: Glide cannot verify that the dynamic content fits inside <${tag}>.`);
+          },
+        });
+        path.stop();
+      },
+    });
+    node.openingElement.name = t.jsxIdentifier(tag);
+    if (node.closingElement) node.closingElement.name = t.jsxIdentifier(tag);
+  }
   /**
    * Make a static container the containing block of what is drawn in it, so the new layer moves with it.
    * Only an absent or literal-object style can take `position: relative`; otherwise the caller keeps its offsets.
@@ -229,6 +303,10 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       place(inserted);
       target.children.push(inserted);
     }
+    return;
+  }
+  if (change.type === 'retag') {
+    retag(target, change.tag);
     return;
   }
   if (change.type === 'paste') {

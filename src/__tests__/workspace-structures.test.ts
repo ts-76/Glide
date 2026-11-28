@@ -154,3 +154,31 @@ test('a container whose style cannot take a position keeps the offsets in the ou
   expect(f.read()).toContain('<section style={styles}>');
   expect(f.read()).toMatch(/left: "210px",\s*top: "140px"/);
 });
+
+test('retag renames both ends of an element and keeps its props and children', async () => {
+  const f = fixture('const App = () => <main><div className="card" id="intro"><h2>Title</h2><p>Body</p></div><span>Note</span></main>;');
+  const result = await f.run('<div', { type: 'retag', tag: 'section' });
+  expect(result.success, result.error).toBe(true);
+  expect(f.read()).toContain('<section className="card" id="intro"><h2>Title</h2><p>Body</p></section>');
+  expect((await f.run('<span', { type: 'retag', tag: 'h2' })).success).toBe(true);
+  expect(f.read()).toContain('<h2>Note</h2></main>');
+});
+
+test.each([
+  ['a text tag around a block', 'const App = () => <main><div><section /></div></main>;', '<div', 'p', '<p> holds only text and inline elements'],
+  ['a text tag around a component', 'const App = () => <main><span><Icon /></span></main>;', '<span', 'p', 'the component <Icon>'],
+  ['a block inside a paragraph', 'const App = () => <main><p><span>Inline</span></p></main>;', '<span', 'section', 'cannot go inside <p>'],
+  ['a heading inside a paragraph fragment', 'const App = () => <p><><span>Inline</span></></p>;', '<span', 'h2', 'cannot go inside <p>'],
+  ['a block in a nested fragment', 'const App = () => <div><><span><section /></span></></div>;', '<div', 'p', 'this layer contains <section>'],
+  ['unverified dynamic content', 'const App = ({ content }) => <div>{content}</div>;', '<div', 'p', 'cannot verify that the dynamic content'],
+  ['a footer nested under another header', 'const App = () => <header><section><div /></section></header>;', '<div', 'footer', 'cannot go inside <header>'],
+  ['a figure with a caption', 'const App = () => <figure><img /><figcaption>A photo</figcaption></figure>;', '<figure', 'div', 'to preserve its caption'],
+  ['an unsupported element', 'const App = () => <main><ul><li>One</li></ul></main>;', '<ul', 'section', 'Only layout and text elements'],
+  ['an unsupported tag', 'const App = () => <main><div /></main>;', '<div', 'button', 'supported tag'],
+])('retag refuses %s without writing', async (_name, source, target, tag, message) => {
+  const f = fixture(source);
+  const result = await f.run(target, { type: 'retag', tag });
+  expect(result.success).toBe(false);
+  expect(result.error).toContain(message);
+  expect(f.read()).toBe(source);
+});
