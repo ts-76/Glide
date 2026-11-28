@@ -1114,6 +1114,8 @@ export function createEditorSession(config: ReactEditorConfig, location: Locatio
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    // A modal (annotation or staged review) owns the keyboard: Backspace must not delete the layer behind it.
+    if (document.querySelector('dialog:modal')) return;
     const action = editorShortcut(event);
     if (!action || !canRunShortcut(action)) return;
     event.preventDefault();

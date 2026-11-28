@@ -102,6 +102,19 @@ try {
 
   await a.click();
   await sourceReady(a);
+  // Any open modal owns the keyboard: Backspace must not delete the layer selected behind it.
+  await page.evaluate(() => {
+    const dialog = document.createElement('dialog');
+    dialog.id = 'acceptance-modal';
+    dialog.innerHTML = '<button type="button">Close</button>';
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await page.keyboard.press('Backspace');
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(await readFile(filename, 'utf8'), original);
+  await page.evaluate(() => document.getElementById('acceptance-modal').remove());
+  await sourceReady(a);
   await page.keyboard.press('Delete');
   await waitForSource(code => !code.includes('>A</span>'), 'Delete shortcut');
   await a.waitFor({ state: 'detached' });
