@@ -21,7 +21,7 @@ import { trustedRequest, validateMessage } from './session-security.js';
 import { finalizeEditorChanges } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
 import { maintainRegistryFile } from './registry-file.js';
-import type { MutationScope } from '@srivarsank/core';
+import type { EditCallback, EditChange } from '@srivarsank/core';
 
 const execFileAsync = promisify(execFile);
 
@@ -945,30 +945,7 @@ function findGitRoot(startPath: string): string {
 
 
 
-export interface EditChange extends MutationScope {
-  type: 'style' | 'class' | 'text' | 'multi-class' | 'position' | 'layout' | 'group' | 'ungroup';
-  layoutPosition?: string;
-  property?: string;
-  value?: any;
-  sources?: string[];
-  source?: string;
-}
-
-export interface EditMessage {
-  type: 'edit';
-  file: string;
-  line: number;
-  column: number;
-  change: EditChange;
-}
-
-export type EditCallback = (
-  file: string,
-  line: number,
-  column: number,
-  change: EditChange,
-  hash?: string
-) => void | Promise<void>;
+export type { EditCallback, EditChange, EditMessage } from '@srivarsank/core';
 
 /** `127.0.0.1:5173` or `[::1]:5173`: a loopback address written as an IP, not as a name. */
 function loopbackLiteral(host: string | undefined): boolean {

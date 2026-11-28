@@ -2,27 +2,15 @@ import { parse as babelParse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
 import _generate from '@babel/generator';
 import * as t from '@babel/types';
-import * as crypto from 'crypto';
 import { parse as recastParse, print as recastPrint } from 'recast';
-import * as babelParser from 'recast/parsers/babel.js';
-import getBabelOptions from 'recast/parsers/_babel_options.js';
+import { tsxParser } from './tsx-parser.js';
 import { mutateStructure, structuralKinds, type StructuralChange } from './structure.js';
 import { mutateProp } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
 import { mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
-  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, type MutationScope, type TailwindTheme } from '@srivarsank/core';
-
-const tsxParser = {
-  parse(source: string, options?: any) {
-    const getOpts = (getBabelOptions as any).default || getBabelOptions;
-    const babelOptions = getOpts(options);
-    babelOptions.plugins = babelOptions.plugins.filter((p: string) => p !== 'flow');
-    babelOptions.plugins.push('jsx', 'typescript', 'decoratorAutoAccessors');
-    return babelParser.parser.parse(source, babelOptions);
-  }
-};
+  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, computeNodeHash, type MutationScope, type TailwindTheme } from '@srivarsank/core';
 
 const traverse = (traverseModule as any).default || traverseModule;
 const generate = (_generate as any).default || _generate;
@@ -41,9 +29,8 @@ export function printEdited(source: string, ast: any): string {
     ...(quotes.size === 1 && quotes.has("'") ? { quote: 'single' as const } : {}) }).code;
 }
 
-export function computeNodeHash(sourceCodeSlice: string): string {
-  return crypto.createHash('sha1').update(sourceCodeSlice.trim()).digest('hex').substring(0, 8);
-}
+/** Same hash as the one core stamps into data-gl-source, so a stale node is detected. */
+export { computeNodeHash };
 
 /** The edited file must still parse. Babel does this check, so the TypeScript compiler is not bundled into dist. */
 function validateTypeScript(code: string) {
