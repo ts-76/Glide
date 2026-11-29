@@ -706,6 +706,24 @@ export function inspectInlineStyles(source: string, line: number, column: number
   return result;
 }
 
+export function findInlineStyleLocations(source: string) {
+  const ast = babelParse(source, { sourceType: 'unambiguous', plugins: ['jsx', 'typescript'] });
+  const items: { line: number; column: number; element: string; preview: string }[] = [];
+  t.traverseFast(ast, node => {
+    if (!t.isJSXOpeningElement(node) || !node.loc || node.name.start == null || node.name.end == null) return;
+    const attr = node.attributes.find(item =>
+      t.isJSXAttribute(item) && t.isJSXIdentifier(item.name, { name: 'style' }) && item.value);
+    if (!attr || attr.start == null || attr.end == null) return;
+    const snippet = source.slice(attr.start, Math.min(attr.start + 480, attr.end));
+    items.push({
+      line: node.loc.start.line, column: node.loc.start.column + 1,
+      element: source.slice(node.name.start, Math.min(node.name.end, node.name.start + 120)),
+      preview: snippet + (attr.end - attr.start > snippet.length ? '…' : ''),
+    });
+  });
+  return items;
+}
+
 function removeInlineStyles(node: t.JSXElement, keys: unknown, scope?: BindingScope, removeEmptyAttribute = false) {
   if (!Array.isArray(keys) || !keys.length || keys.length > 64
       || keys.some(key => typeof key !== 'string' || !/^(?:[a-zA-Z][a-zA-Z0-9]*|--[a-zA-Z0-9_-]+)$/.test(key) || key.length > 128)) {

@@ -12,20 +12,31 @@ const id = z.uuid();
 const text = z.string().trim().min(1).max(4000);
 const file = z.string().min(1).max(2048);
 const batchId = z.object({ batchId: id }).strict();
-const anchor = z.strictObject({
+const viewport = z.strictObject({
   url: z.string().min(1).max(2048),
-  x: z.number(),
-  y: z.number(),
   viewportWidth: z.number(),
   viewportHeight: z.number(),
+});
+const anchor = viewport.extend({
+  x: z.number(),
+  y: z.number(),
   source: z.string().max(2180).optional(),
   label: z.string().max(200).optional(),
+  kind: z.literal('source').optional(),
+});
+const inlineStyle = z.strictObject({
+  file,
+  line: z.number().int().positive(),
+  column: z.number().int().positive(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
 });
 const action = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('create'), text, anchor }),
   z.strictObject({ action: z.literal('edit'), id, text }),
   z.strictObject({ action: z.literal('delete'), id }),
   z.strictObject({ action: z.literal('submit'), ids: z.array(id).min(1).max(100) }),
+  z.strictObject({ action: z.literal('scan-inline') }),
+  z.strictObject({ action: z.literal('submit-inline'), batchId: id, items: z.array(inlineStyle).min(1).max(100), viewport }),
   z.strictObject({ action: z.literal('review'), batchId: id }),
   z.strictObject({ action: z.literal('apply'), batchId: id }),
 ]);
@@ -111,6 +122,12 @@ export function createAnnotationRoutes(options: {
         case 'delete': store.remove(command.id); break;
         case 'submit': {
           const submitted = store.submit(command.ids);
+          publishBatch(store.getBatch(submitted.batchId));
+          return c.json({ annotations: store.list(), ...submitted });
+        }
+        case 'scan-inline': return c.json({ annotations: store.list(), scan: store.scanInlineStyles() });
+        case 'submit-inline': {
+          const submitted = store.submitInlineStyles(command.batchId, command.items, command.viewport);
           publishBatch(store.getBatch(submitted.batchId));
           return c.json({ annotations: store.list(), ...submitted });
         }

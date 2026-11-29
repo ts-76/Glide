@@ -221,6 +221,8 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 Open the editor and switch the right panel to **Annotations**. Pin a note to the canvas or add it to a selected layer. Select the drafts you want to collect and press **Send to agent**.
 
+To review inline styles across the project, choose **Find inline styles…** in **Annotations**. The list shows explicit JSX `style` attributes with their source locations and snippets. Check the locations you want the agent to review, then press **Send to agent**. Glide sends those locations as one annotation batch.
+
 Set a stable, randomly generated `GLIDE_MCP_TOKEN` when launching the editor. Connect the agent to the Streamable HTTP endpoint at `/__glide/mcp` with that value as its Bearer token. The workspace can use one editor instance with this token to manage its webhook subscriptions.
 
 The agent can discover `annotation_batch.submitted` with `events/list` and subscribe to signed HTTPS webhook delivery. The event contains a project ID and batch ID. An agent connecting on demand can find the same work with `list_annotation_batches`. It can read the selected notes and their source, mark the batch in progress, and return results and proposed file contents with `report_annotation_results`. [MCP Events documentation](https://developers.openai.com/plugins/build/mcp-events)

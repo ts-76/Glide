@@ -1,12 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Annotation, AnnotationAnchor, AnnotationBatch, AnnotationFileChange, AnnotationResult } from '@srivarsank/core';
+import type { Annotation, AnnotationAnchor, AnnotationBatch, AnnotationFileChange, AnnotationResult,
+  AnnotationViewport, InlineStyleReference } from '@srivarsank/core';
 import { contentDigest, type MutationService } from './mutation-service.js';
+import { maxScanBytes, readInlineStyleFile, scanInlineStyles } from './inline-style-scan.js';
 import { ProjectPaths } from './project-paths.js';
 
 export type { Annotation, AnnotationAnchor, AnnotationBatch, AnnotationFileChange, AnnotationResult };
-type BatchRecord = Omit<AnnotationBatch, 'annotations'> & { ids: string[]; approved?: boolean };
+type BatchRecord = Omit<AnnotationBatch, 'annotations'> & { ids: string[]; approved?: boolean; inlineSelection?: string };
 interface WorkspaceAnnotations {
   version: 1;
   annotations: Annotation[];
@@ -116,12 +118,54 @@ export class AnnotationStore {
     let source: string | undefined;
     const match = typeof anchor.source === 'string' && anchor.source.match(/^(.*?):(\d+:\d+(?::[0-9a-f]+)?)$/i);
     if (match) source = this.relativeSource(match[1]).relative + ':' + match[2];
+    if (anchor.kind === 'source' && !source) throw new Error('Choose a valid source location.');
     return { url: new URL(anchor.url, 'http://localhost').pathname, x: anchor.x, y: anchor.y,
       viewportWidth: anchor.viewportWidth, viewportHeight: anchor.viewportHeight, source,
+      ...(anchor.kind === 'source' && { kind: anchor.kind }),
       label: typeof anchor.label === 'string' ? anchor.label.trim().slice(0, 200) : undefined };
   }
 
   list() { return this.load().annotations; }
+
+  scanInlineStyles() { return scanInlineStyles(this.paths); }
+
+  submitInlineStyles(batchId: string, targets: InlineStyleReference[], viewport: AnnotationViewport) {
+    const locations = targets.map(({ file, line, column }) => `${file}:${line}:${column}`);
+    if (!locations.length || locations.length > 100 || new Set(locations).size !== locations.length) {
+      throw new Error('Select 1–100 distinct inline styles to send.');
+    }
+    const signature = contentDigest(JSON.stringify(targets));
+    return this.change(state => {
+      const existing = state.batches.find(batch => batch.id === batchId);
+      if (existing) {
+        if (existing.inlineSelection !== signature) throw new Error('The selection has changed. Send a new batch.');
+        return { batchId };
+      }
+      const files = new Map<string, NonNullable<ReturnType<typeof readInlineStyleFile>>>();
+      let remaining = maxScanBytes;
+      const notes = targets.map(({ file, line, column, digest }, index): Annotation => {
+        let source = files.get(file);
+        if (!source) {
+          source = readInlineStyleFile(this.paths, file, remaining);
+          if (!source) throw new Error('Select inline styles from fewer source files.');
+          files.set(file, source);
+          remaining -= source.bytes;
+        }
+        const style = source.digest === digest && source.items.find(item => item.line === line && item.column === column);
+        if (!style) throw new Error('An inline style changed after the scan. Rescan before sending.');
+        return {
+          id: randomUUID(), batchId, status: 'queued',
+          anchor: this.anchor({ ...viewport, x: 0, y: 0, kind: 'source',
+            source: locations[index], label: `<${style.element}>` }),
+          text: `Review the inline style at ${locations[index]}. Move it into a suitable CSS rule where safe, preserving responsive behavior. Keep values that must stay dynamic and explain why. Return proposed changes for review.\n\n${style.preview}`,
+        };
+      });
+      state.annotations.push(...notes);
+      state.batches.push({ id: batchId, createdAt: new Date().toISOString(),
+        ids: notes.map(note => note.id), inlineSelection: signature });
+      return { batchId };
+    });
+  }
 
   create(text: string, anchor: AnnotationAnchor) {
     const note: Annotation = { id: randomUUID(), text: this.text(text, 4000), anchor: this.anchor(anchor), status: 'draft' };
@@ -164,7 +208,7 @@ export class AnnotationStore {
     return batch;
   }
 
-  private describe(state: WorkspaceAnnotations, { ids, approved: _approved, ...batch }: BatchRecord): AnnotationBatch {
+  private describe(state: WorkspaceAnnotations, { ids, approved: _approved, inlineSelection: _selection, ...batch }: BatchRecord): AnnotationBatch {
     return { ...batch, annotations: ids.map(id => state.annotations.find(note => note.id === id)!) };
   }
 

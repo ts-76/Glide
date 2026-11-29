@@ -271,3 +271,36 @@
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
+
+.inline-style-findings {
+  border: 0;
+  margin: 0;
+  min-inline-size: 0;
+  padding: 0;
+}
+
+.inline-style-findings label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 10px 8px;
+  cursor: pointer;
+}
+
+.inline-style-findings label + label { border-block-start: 1px solid var(--editor-border); }
+.inline-style-findings label:hover { background: var(--editor-hover); }
+.inline-style-findings label:focus-within { background: var(--editor-hover); }
+
+.inline-style-findings strong,
+.inline-style-findings code {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.inline-style-findings code {
+  margin-block-start: 4px;
+  color: var(--editor-muted);
+  white-space: pre-wrap;
+}

@@ -6,7 +6,28 @@ export interface AnnotationAnchor {
   viewportHeight: number;
   source?: string;
   label?: string;
+  kind?: 'source';
 }
+
+export interface InlineStyleReference {
+  file: string;
+  line: number;
+  column: number;
+  digest: string;
+}
+
+export interface InlineStyleFinding extends InlineStyleReference {
+  element: string;
+  preview: string;
+}
+
+export interface InlineStyleScan {
+  items: InlineStyleFinding[];
+  skipped: number;
+  limited: boolean;
+}
+
+export type AnnotationViewport = Pick<AnnotationAnchor, 'url' | 'viewportWidth' | 'viewportHeight'>;
 
 export type AnnotationStatus = 'draft' | 'queued' | 'running' | 'done' | 'needs_review' | 'applied';
 

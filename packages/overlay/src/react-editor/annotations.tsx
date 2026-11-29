@@ -2,7 +2,7 @@ import { startTransition, useActionState, useEffect, useRef, useState, type Mous
 import { Button } from '@astryxdesign/core/Button';
 import { Icon } from '@astryxdesign/core/Icon';
 import { Check, MessageSquarePlus, MessagesSquare, Send, SquareMousePointer } from 'lucide-react';
-import type { Annotation, AnnotationAnchor, SourcePreviewFile } from '@srivarsank/core';
+import type { Annotation, AnnotationAnchor, AnnotationViewport, InlineStyleReference, InlineStyleScan, SourcePreviewFile } from '@srivarsank/core';
 import type { EditorConfig } from '../editor-html.js';
 import { SourceDiff } from './staged-controls.js';
 import './annotations.css';
@@ -12,12 +12,15 @@ type Command =
   | { action: 'edit'; id: string; text: string }
   | { action: 'delete'; id: string }
   | { action: 'submit'; ids: string[] }
+  | { action: 'scan-inline' }
+  | { action: 'submit-inline'; batchId: string; items: InlineStyleReference[]; viewport: AnnotationViewport }
   | { action: 'apply' | 'review'; batchId: string };
 
 type Reply = {
   annotations: Annotation[];
   annotation?: Annotation;
   files?: SourcePreviewFile[];
+  scan?: InlineStyleScan;
   error?: string;
 };
 
@@ -39,6 +42,8 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
   const [focus, setFocus] = useState<string>();
   const [composer, setComposer] = useState<Composer>();
   const [review, setReview] = useState<Review>();
+  const [inlineScan, setInlineScan] = useState<InlineStyleScan>();
+  const [scanOpen, setScanOpen] = useState(false);
   const [checked, setChecked] = useState<ReadonlySet<string> | null>(null);
   const version = useRef(0);
   const dispatching = useRef(false);
@@ -90,6 +95,10 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
         }
       } else if (command.action === 'submit') {
         setChecked(null);
+      } else if (command.action === 'scan-inline') {
+        setInlineScan(result.scan);
+      } else if (command.action === 'submit-inline') {
+        setScanOpen(false);
       } else if (command.action === 'review') {
         setReview({ batchId: command.batchId, files: result.files ?? [] });
       } else if (command.action === 'apply') {
@@ -146,6 +155,12 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
   return {
     annotations, focus, setFocus, composer, setComposer, review,
     closeReview: () => setReview(undefined),
+    inlineScan, scanOpen, closeScan: () => setScanOpen(false),
+    scanInline() {
+      setInlineScan(undefined);
+      setScanOpen(true);
+      send({ action: 'scan-inline' });
+    },
     error: error ?? loadError, pending, selected, toggleDraft, send,
   };
 }
@@ -182,6 +197,8 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
         <Button label="Annotate layer" size="sm" variant="secondary"
           icon={<Icon icon={SquareMousePointer} size="sm" />} onClick={() => onAddToSelection?.()}
           isDisabled={!onAddToSelection || pending || !!composer || placing} />
+        <Button label="Find inline styles…" size="sm" variant="secondary" aria-haspopup="dialog"
+          onClick={notes.scanInline} isDisabled={pending || !!composer || placing} />
       </div>
       {composer && (
         <form className="annotation-composer" onSubmit={event => {
@@ -223,7 +240,9 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
                   {(note.status === 'done' || note.status === 'applied') && <Check size={13} aria-hidden="true" />}
                   {labels[note.status]}
                 </span>
-                <span className="annotation-target">{note.anchor.label || note.anchor.url}</span>
+                <span className="annotation-target">
+                  {note.anchor.kind === 'source' ? note.anchor.source : note.anchor.label || note.anchor.url}
+                </span>
               </span>
               <span className="annotation-note" id={`annotation-note-${note.id}`}>{note.text}</span>
             </button>
@@ -258,6 +277,75 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
       </footer>
     </div>
   );
+}
+
+export function InlineStyleReview({ notes, viewport }: { notes: Annotations; viewport: AnnotationViewport }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const batchId = useRef<string | undefined>(undefined);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const { inlineScan, scanOpen, pending } = notes;
+  const items = inlineScan?.items ?? [];
+  const location = ({ file, line, column }: InlineStyleReference) => `${file}:${line}:${column}`;
+  const sendable = items.filter(item => selected.has(location(item)));
+
+  useEffect(() => {
+    if (scanOpen) dialog.current?.showModal();
+    else {
+      dialog.current?.close();
+      setSelected(new Set());
+      batchId.current = undefined;
+    }
+  }, [scanOpen]);
+
+  return <dialog ref={dialog} className="staged-dialog" aria-labelledby="inline-style-review-title"
+    onCancel={event => { event.preventDefault(); if (!pending) notes.closeScan(); }}>
+    <div className="staged-dialog-body">
+      <header>
+        <div>
+          <h2 id="inline-style-review-title">Inline styles</h2>
+          {inlineScan && <p>{items.length} source {items.length === 1 ? 'location' : 'locations'}</p>}
+        </div>
+        <Button label="Close" size="sm" variant="ghost" isDisabled={pending} onClick={notes.closeScan} />
+      </header>
+      <div className="staged-review" aria-busy={pending}>
+        {!inlineScan && pending && <p role="status">Scanning JSX source…</p>}
+        {inlineScan?.limited && <p>The scan reached its limit. The list shows partial results.</p>}
+        {!!inlineScan?.skipped && <p>{inlineScan.skipped} files or folders could not be scanned.</p>}
+        {inlineScan && !items.length && <p>No explicit style attributes found in scanned JSX source.</p>}
+        {!!items.length && <fieldset className="inline-style-findings" aria-label="Inline style locations" disabled={pending}>
+          {items.map(item => {
+            const key = location(item);
+            const checked = selected.has(key);
+            return <label key={key}>
+              <input type="checkbox" aria-label={key} checked={checked} disabled={!checked && selected.size >= 100}
+                onChange={() => {
+                  const next = new Set(selected);
+                  if (checked) next.delete(key);
+                  else next.add(key);
+                  batchId.current = undefined;
+                  setSelected(next);
+                }} />
+              <span>
+                <strong>{key} · &lt;{item.element}&gt;</strong>
+                <code>{item.preview}</code>
+              </span>
+            </label>;
+          })}
+        </fieldset>}
+        {!pending && notes.error && <p className="staged-error" role="alert">{notes.error}</p>}
+      </div>
+      <footer>
+        <Button label="Rescan" size="sm" variant="secondary" isDisabled={pending} onClick={() => {
+          setSelected(new Set());
+          batchId.current = undefined;
+          notes.scanInline();
+        }} />
+        <Button label={`Send to agent (${sendable.length})`} size="sm" isDisabled={!sendable.length || pending}
+          onClick={() => notes.send({ action: 'submit-inline', batchId: batchId.current ??= crypto.randomUUID(),
+            items: sendable.map(({ file, line, column, digest }) => ({ file, line, column, digest })), viewport })} />
+      </footer>
+    </div>
+  </dialog>;
 }
 
 export function AnnotationReview({ notes, isStaged }: { notes: Annotations; isStaged: boolean }) {
@@ -320,7 +408,7 @@ export function AnnotationCanvas({ notes, route, scroll, width, height, scale, p
       {placing && <button type="button" ref={placement} aria-label="Place annotation on canvas"
         className="annotation-placement" onClick={place}><span>Click to place a pin</span></button>}
       {notes.annotations.map((note, index) => {
-        if (note.anchor.url !== route) return null;
+        if (note.anchor.kind === 'source' || note.anchor.url !== route) return null;
         const active = note.id === notes.focus;
         const x = active && center ? center.x : note.anchor.x * (width / note.anchor.viewportWidth) - scroll.x;
         const y = active && center ? center.y : note.anchor.y - scroll.y;

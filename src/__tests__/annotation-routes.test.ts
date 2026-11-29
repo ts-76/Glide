@@ -155,3 +155,46 @@ test('leaves annotations and MCP tools available when webhook storage is corrupt
   expect(created.status).toBe(200);
   expect(fs.readFileSync(f.subscriptionsPath, 'utf8')).toBe('{ interrupted');
 });
+
+test('scans explicit JSX style attributes and queues only the selected source revision', async () => {
+  const f = fixture();
+  const root = path.dirname(f.filename);
+  const code = [
+    'const fake = \'<div style="fake" />\';',
+    'export const View = () => <main style={{ color: "red" }}>',
+    '  <Widget style={theme.styles} />',
+    '  <div style={{}} />',
+    '</main>;',
+  ].join('\n');
+  fs.writeFileSync(f.filename, code);
+  fs.mkdirSync(path.join(root, 'node_modules'));
+  fs.writeFileSync(path.join(root, 'node_modules', 'ignored.tsx'), code);
+  fs.symlinkSync(f.filename, path.join(root, 'linked.tsx'));
+  expect((await f.ui({ action: 'scan-inline' }, mcpToken)).status).toBe(401);
+  const { scan } = await (await f.ui({ action: 'scan-inline' })).json();
+  expect(scan).toMatchObject({ limited: false, skipped: 0, items: [
+    { file: 'App.tsx', line: 2, element: 'main', preview: 'style={{ color: "red" }}' },
+    { file: 'App.tsx', line: 3, element: 'Widget', preview: 'style={theme.styles}' },
+    { file: 'App.tsx', line: 4, element: 'div', preview: 'style={{}}' },
+  ] });
+  expect(f.store.list()).toEqual([]);
+  const { file, line, column, digest } = scan.items[1];
+  const selected = { file, line, column, digest };
+  const command = { action: 'submit-inline', batchId: 'feeab37a-d2f0-4a1a-a0ff-a4dcd3cf7ad0',
+    items: [selected], viewport: { url: '/', viewportWidth: 800, viewportHeight: 600 } };
+  fs.writeFileSync(f.filename, code.replace('theme.styles', 'theme.other'));
+  expect((await f.ui(command)).status).toBe(409);
+  expect(f.store.list()).toEqual([]);
+  fs.writeFileSync(f.filename, code);
+  expect((await f.ui({ ...command, items: [selected, { ...selected, column: column + 1 }] })).status).toBe(409);
+  expect(f.store.list()).toEqual([]);
+  expect((await f.ui(command)).status).toBe(200);
+  expect((await f.ui(command)).status).toBe(200);
+  const batch = (await f.tool('get_annotation_batch', { batchId: command.batchId })).result.structuredContent;
+  expect(batch.annotations).toHaveLength(1);
+  expect(batch.annotations[0]).toMatchObject({ status: 'queued',
+    anchor: { source: `App.tsx:3:${column}`, kind: 'source', label: '<Widget>' } });
+  expect(batch.annotations[0].text).toContain('style={theme.styles}');
+  expect(f.store.list()).toHaveLength(1);
+  expect(fs.readFileSync(f.filename, 'utf8')).toBe(code);
+});

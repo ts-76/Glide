@@ -24,6 +24,8 @@ const original = `function h(tag, attributes, ...children) {
 }
 
 document.body.append(<h1>Fixture heading</h1>);
+document.body.append(<p style="color: red">First style</p>);
+document.body.append(<p style="color: blue">Second style</p>);
 `;
 const replacement = original.replace('Fixture heading', 'Updated heading');
 let vite;
@@ -141,6 +143,43 @@ try {
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await heading.waitFor();
   assert.equal(await readFile(filename, 'utf8'), original);
+
+  await page.getByRole('button', { name: 'Find inline styles…', exact: true }).click();
+  const inline = page.getByRole('dialog', { name: 'Inline styles', exact: true });
+  const rows = inline.getByRole('group', { name: 'Inline style locations' }).locator('label');
+  const first = rows.filter({ hasText: 'style="color: red"' }).getByRole('checkbox');
+  const second = rows.filter({ hasText: 'style="color: blue"' }).getByRole('checkbox');
+  await first.waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.ok(await inline.getByRole('button', { name: 'Send to agent (0)', exact: true }).isDisabled());
+  await first.check();
+  assert.ok(!(await second.isChecked()));
+  assert.equal((await tool('list_annotation_batches', {})).batches.length, 0);
+  await inline.getByRole('button', { name: 'Send to agent (1)', exact: true }).click();
+  await inline.waitFor({ state: 'hidden' });
+  const [inlineBatch] = (await tool('list_annotation_batches', {})).batches;
+  assert.equal(inlineBatch.annotationCount, 1);
+  const { annotations: [style] } = await tool('get_annotation_batch', { batchId: inlineBatch.batchId });
+  assert.equal(style.anchor.kind, 'source');
+  assert.match(style.anchor.source, /^App\.tsx:\d+:\d+$/);
+  assert.match(style.text, /style="color: red"/);
+  assert.doesNotMatch(style.text, /color: blue/);
+  assert.equal(await readFile(filename, 'utf8'), original);
+  await page.getByRole('article').filter({ hasText: 'style="color: red"' }).getByText('Sent', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Annotation 3, Sent', exact: true }).count(), 0);
+  const inlineSource = await tool('read_annotation_source', { batchId: inlineBatch.batchId, file: 'App.tsx' });
+  await tool('report_annotation_results', {
+    batchId: inlineBatch.batchId,
+    changes: [{ file: 'App.tsx', content: original.replace(' style="color: red"', ''),
+      expectedDigest: inlineSource.expectedDigest }],
+    results: [{ id: style.id, status: 'done', message: 'Removed the selected inline style.' }],
+  });
+  await page.getByRole('article').filter({ hasText: 'Removed the selected inline style.' })
+    .getByRole('button', { name: 'Review changes', exact: true }).click();
+  await review.getByLabel('Diff for App.tsx', { exact: true }).waitFor();
+  await review.getByRole('button', { name: 'Close', exact: true }).click();
+  assert.equal(await readFile(filename, 'utf8'), original);
+  console.log('PASS: JSX style list, opt-in selection, selected locations via MCP, and proposal review');
   assert.deepEqual(pageErrors, []);
   console.log('PASS: annotations, explicit MCP batch, independent outcomes, diff review, apply, and source undo');
 } finally {

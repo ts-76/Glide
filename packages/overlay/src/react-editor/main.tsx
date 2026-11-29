@@ -31,7 +31,7 @@ import { RulerGuides, type Guide } from './ruler-guides.js';
 import { StagedControls } from './staged-controls.js';
 import { createEditorSession, type EditorSession } from './session.js';
 import type { EditorSnapshot, Layer } from './editor-model.js';
-import { AnnotationCanvas, AnnotationPanel, AnnotationReview, useAnnotations } from './annotations.js';
+import { AnnotationCanvas, AnnotationPanel, AnnotationReview, InlineStyleReview, useAnnotations } from './annotations.js';
 import type { Annotation, AnnotationAnchor } from '@srivarsank/core';
 import type { EditorConfig } from '../editor-html.js';
 
@@ -454,6 +454,12 @@ function Editor({ editor, config }: { editor: EditorSession; config: EditorConfi
     annotations.setFocus(note.id);
     setPlacing(false);
     showAnnotationPanel();
+    if (note.anchor.kind === 'source') {
+      pendingAnnotationJump.current = undefined;
+      const layer = note.anchor.source && editor.findAnnotationLayer(note.anchor.source);
+      if (layer) editor.select(layer);
+      return;
+    }
     if (note.anchor.url !== snapshot.previewPath) {
       pendingAnnotationJump.current = note.id;
       editor.openAnnotationPath(note.anchor.url);
@@ -563,6 +569,8 @@ function Editor({ editor, config }: { editor: EditorSession; config: EditorConfi
                   } : undefined} />
               </div>
               <AnnotationReview notes={annotations} isStaged={snapshot.hasDraft} />
+              <InlineStyleReview notes={annotations} viewport={{ url: snapshot.previewPath,
+                viewportWidth: previewViewport.width, viewportHeight: previewViewport.height }} />
             </> : <Inspector editor={editor} snapshot={snapshot} styleScope={styleScope} />}
           </LayoutPanel>
         </>}
