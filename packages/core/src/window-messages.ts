@@ -48,7 +48,7 @@ export interface PreviewSizing {
   flexBasis: string;
 }
 
-/** Read authored dimensions before computed styles resolve them to pixels. */
+/** Read sizing keywords and percentages before layout resolves them to pixels. */
 export function previewSizing(element: HTMLElement | SVGElement, computed: CSSStyleDeclaration): PreviewSizing {
   const parent = element.parentElement && window.getComputedStyle(element.parentElement);
   const inFlex = !!parent?.display.includes('flex') && !['absolute', 'fixed'].includes(computed.position);
@@ -56,7 +56,14 @@ export function previewSizing(element: HTMLElement | SVGElement, computed: CSSSt
     ? parent.flexDirection.startsWith('row') === parent.writingMode.startsWith('horizontal') ? 'width' : 'height'
     : null;
   const { width = '', height = '', flexGrow = '', flexBasis = '' } = element.style || {};
-  return { mainAxis, width, height, flexGrow, flexBasis };
+  const styles = element.computedStyleMap?.();
+  return {
+    mainAxis,
+    width: styles?.get('width')?.toString() || width,
+    height: styles?.get('height')?.toString() || height,
+    flexGrow: styles?.get('flex-grow')?.toString() || flexGrow,
+    flexBasis: styles?.get('flex-basis')?.toString() || flexBasis,
+  };
 }
 
 /** Recognize new wrappers and the inline-only wrappers emitted before they were marked. */

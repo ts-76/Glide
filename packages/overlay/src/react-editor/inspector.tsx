@@ -12,7 +12,7 @@ import { BatchInspector } from './inspector-batch.js';
 import { MetricRow, StyleInput, StyleSelect, useStyleAction, ValueRow, type FieldContext } from './inspector-fields.js';
 import { FlexLayoutControls } from './inspector-layout.js';
 import { inspectorSelectionKey, useInspectorSource, type StyleScope } from './inspector-source.js';
-import { proportionalSize, sizeMode, sizeRatio, type SizeAxis, type SizeMode } from './sizing.js';
+import { proportionalSize, sizeMode, sizeRatio, sizeStyles, type SizeAxis, type SizeMode } from './sizing.js';
 
 type Snapshot = EditorSnapshot;
 
@@ -97,9 +97,8 @@ function SizeControls(context: FieldContext) {
   const { selection, styleAccess, disabled } = context;
   const [lockedRatio, setLockedRatio] = useState<number | null>(null);
   const sizing = { ...selection.sizing };
-  if (styleAccess?.scoped) {
-    sizing.width = styleAccess.read('width') || sizing.width;
-    sizing.height = styleAccess.read('height') || sizing.height;
+  for (const property of ['width', 'height', 'flexGrow', 'flexBasis'] as const) {
+    sizing[property] = styleAccess?.read(property) ?? sizing[property];
   }
   const fixed = sizeMode(sizing, 'width') === 'fixed' && sizeMode(sizing, 'height') === 'fixed';
   const availableRatio = sizeRatio(selection.rect);
@@ -113,10 +112,8 @@ function SizeControls(context: FieldContext) {
       {(['width', 'height'] as const).map(axis => {
         const label = axis === 'width' ? 'Width' : 'Height';
         const stylesForValue = ratio === null ? undefined : (value: string) => proportionalSize(axis, value, ratio);
-        return styleAccess?.scoped
-          ? <ValueRow key={axis} {...context} property={axis} label={label} stylesForValue={stylesForValue} />
-          : <ModeSizeRow key={axis} {...context} axis={axis} label={label} stylesForValue={stylesForValue}
-              onModeSaved={() => setLockedRatio(null)} />;
+        return <ModeSizeRow key={axis} {...context} axis={axis} label={label} sizing={sizing}
+          stylesForValue={stylesForValue} onModeSaved={() => setLockedRatio(null)} />;
       })}
       <div className="inspector-size-lock" title={reason ? 'Constrain proportions · ' + reason : 'Constrain proportions'}>
         <button type="button" className="inspector-layout-button" aria-label="Constrain proportions"
@@ -156,20 +153,20 @@ function TagRow({ editor, selection, disabled }: FieldContext) {
   );
 }
 
-function ModeSizeRow({ axis, label, stylesForValue, onModeSaved, ...context }: FieldContext & {
+function ModeSizeRow({ axis, label, sizing, stylesForValue, onModeSaved, ...context }: FieldContext & {
   axis: SizeAxis; label: string; stylesForValue?(value: string): Record<SizeAxis, string>; onModeSaved(): void;
+  sizing: FieldContext['selection']['sizing'];
 }) {
-  const { editor, selection, disabled } = context;
-  const mode = sizeMode(selection.sizing, axis);
-  const [error, apply, pending] = useActionState(async (_: string | null, next: SizeMode) => {
-    try {
-      await editor.writeSize(selection, axis, next);
+  const { selection, disabled } = context;
+  const mode = sizeMode(sizing, axis);
+  const { error, pending, saveStyles } = useStyleAction({ ...context, property: axis, label });
+  function changeMode(next: SizeMode) {
+    const computed = selection.styles[axis];
+    const fixed = computed?.endsWith('px') ? computed : Math.max(0, Math.round(selection.size[axis])) + 'px';
+    saveStyles(() => sizeStyles(sizing, axis, next, fixed, selection.styles.display), () => {
       if (next !== 'fixed') onModeSaved();
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : 'Glide could not save this size.';
-    }
-  }, null);
+    });
+  }
   return (
     <div className="inspector-row">
       <span>{label}</span>
@@ -179,7 +176,7 @@ function ModeSizeRow({ axis, label, stylesForValue, onModeSaved, ...context }: F
             options={mode === 'source' ? sizeOptionsWithSource : sizeOptions}
             value={mode} isDisabled={disabled || pending} isLoading={pending}
             onChange={next => {
-              if (next === 'fixed' || next === 'hug' || next === 'fill') startTransition(() => apply(next));
+              if (next === 'fixed' || next === 'hug' || next === 'fill') changeMode(next);
             }} />
           <StyleInput {...context} property={axis} label={label} stylesForValue={stylesForValue}
             disabled={disabled || pending || mode === 'hug' || mode === 'fill'} />

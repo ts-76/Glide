@@ -4,7 +4,6 @@ import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { EditorConfig } from '../editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
 import { createStagedChanges, type StagedEdit } from './staged.js';
-import { sizeStyles, type SizeAxis, type SizeMode } from './sizing.js';
 import {
   canEditCanvasSelection, canInsert, insertTools, layerPath, layerShape, structureActions,
   type CssDestination, type EditorSnapshot, type InsertTool, type InspectorSource, type Layer, type LayerDropPosition,
@@ -1185,11 +1184,6 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     },
     write(target: Selection, property: StyleProperty, value: string) {
       return writeStyles(target, { [property]: value });
-    },
-    writeSize(target: Selection, axis: SizeAxis, mode: SizeMode) {
-      const computed = target.styles[axis];
-      const fixed = computed?.endsWith('px') ? computed : Math.max(0, Math.round(target.size[axis])) + 'px';
-      return writeStyles(target, sizeStyles(target.sizing, axis, mode, fixed, target.styles.display));
     },
   };
 }

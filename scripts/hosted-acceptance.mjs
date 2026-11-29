@@ -29,16 +29,21 @@ document.body.append(<span>Hosted note</span>);
 document.body.append(<ol>{['First hosted item', 'Second hosted item', 'Third hosted item'].map(label => <li>{label}</li>)}</ol>);
 document.body.append(<button className="responsive">Responsive button</button>);
 document.body.append(<button className="conflict-a conflict-b">Overlapping rules</button>);
+document.body.append(<div className="size-parent"><button className="size-modes">Responsive size modes</button></div>);
 globalThis.h = h;
 import('./Panel.tsx');
 `);
 fs.writeFileSync(path.join(project, 'responsive.css'), `
 .responsive { width: 220px; height: 48px; }
+.size-parent { color: rgb(16, 32, 48); }
+.size-modes { width: fit-content; height: 48px; font-size: 19px; color: rgb(8, 10, 12); }
 @media (max-width: 780px) {
   .responsive { width: 160px; }
+  .size-modes { margin-left: 12px; color: inherit; }
 }
 @media (width <= 600px) {
   .responsive { width: 120px; height: 36px; }
+  .size-modes { margin-left: 18px; }
   .conflict-a { width: 90px; }
   .conflict-b { width: 100px; }
 }
@@ -240,6 +245,46 @@ try {
   assert.ok(read('responsive.css').includes('@media (min-width: 1200px), (orientation: portrait)'));
   assert.notEqual(read('responsive.css'), cssBefore);
   console.log('PASS: competing selectors ask for an explicit CSS destination and keep that choice on resize');
+
+  const sizeButton = workbenchFrame.getByRole('button', { name: 'Responsive size modes', exact: true });
+  const widthMode = page.getByRole('combobox', { name: 'Width mode', exact: true });
+  const heightMode = page.getByRole('combobox', { name: 'Height mode', exact: true });
+  const properties = page.getByRole('complementary', { name: 'Properties panel' });
+  async function expectValue(label, value) {
+    await properties.getByRole('textbox', { name: label, exact: true })
+      .and(page.locator(`input[value="${value}"]`)).waitFor();
+  }
+  await sizeButton.click();
+  await expectTarget('Auto · Inline');
+  await widthMode.filter({ hasText: 'Hug' }).waitFor();
+  await expectValue('Text color', 'rgb(8, 10, 12)');
+  for (const [preset, rule, margin] of [
+    ['Tablet', '(max-width: 780px)', '12px'],
+    ['Mobile', '(width <= 600px)', '18px'],
+  ]) {
+    await setViewport(preset);
+    await expectTarget(`Auto · .size-modes · ${rule}`);
+    await widthMode.filter({ hasText: 'Hug' }).waitFor();
+    await heightMode.filter({ hasText: 'Fixed' }).waitFor();
+    await expectValue('Width', 'fit-content');
+    await expectValue('Height', '48px');
+    await expectValue('Font size', '19px');
+    await expectValue('Text color', 'rgb(16, 32, 48)');
+    await expectValue('Left margin', margin);
+  }
+  const beforeSizeMode = read('responsive.css');
+  await widthMode.click();
+  await page.getByRole('option', { name: 'Fill', exact: true }).click();
+  await waitForSource(css => /\.size-modes \{ margin-left: 18px; width: (stretch|100%); \}/.test(css),
+    'Mobile Fill in the matching CSS rule', 'responsive.css');
+  await widthMode.filter({ hasText: 'Fill' }).waitFor();
+  const mobileRule = '@media (width <= 600px)';
+  assert.equal(read('responsive.css').split(mobileRule)[0], beforeSizeMode.split(mobileRule)[0]);
+  assert.equal(read(), appBefore);
+  await setViewport('Desktop');
+  await expectTarget('Auto · Inline');
+  await widthMode.filter({ hasText: 'Hug' }).waitFor();
+  console.log('PASS: Properties shows inherited values and the same sizing controls at every width');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

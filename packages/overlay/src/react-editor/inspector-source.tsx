@@ -19,6 +19,7 @@ function ruleKey(rule: InspectorRule) {
 }
 
 const noRules: readonly InspectorRule[] = [];
+const cascadeKeywords = /^(inherit|initial|unset|revert|revert-layer)$/i;
 
 /** One style destination for the properties panel and canvas gestures. */
 export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, width: number) {
@@ -108,8 +109,14 @@ export function useInspectorSource(
   const styleAccess: FieldContext['styleAccess'] = selection ? {
     scoped: !!scoped,
     read(property) {
-      const exact = scopedValues ? scopedValues[camelToKebab(property)] : authored[property];
-      if (scopedValues) return exact ?? '';
+      if (scoped && scopedValues) {
+        const key = camelToKebab(property);
+        const value = scopedValues[key];
+        // A stored cascade keyword is already resolved in the preview. Keep a staged change visible until Apply.
+        if (value === scoped.source.declarations[key] && cascadeKeywords.test(value ?? '')) return undefined;
+        return value ?? undefined;
+      }
+      const exact = authored[property];
       if (exact != null) return exact;
       return exact === null ? selection.styles[property] : undefined;
     },
