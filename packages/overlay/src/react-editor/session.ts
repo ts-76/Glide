@@ -319,8 +319,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     if (data.type === 'glide:ready') {
       replayStaged = true;
       const selected = snapshot.selection;
-      // The bridge assigns new identities on a full iframe reload. Restore the same source occurrence.
-      restoreIndex = selected && !selectAfterRender ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
+      // The bridge assigns new identities on a full iframe reload. Restore the same source occurrence,
+      // unless a structural edit is choosing the layer to select once the new tree renders.
+      restoreIndex = selected && !selectAfterRender && !restoringStructure() ? Math.max(0, findLayers(snapshot.layers, selected.source, true)
         .findIndex(layer => layer.instanceId === selected.instanceId)) : undefined;
       update({
         previewReady: true, hovered: null, sourceReady: false, selectedIds: [], contextMenu: null, previewScrolling: false,
@@ -362,6 +363,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       if (data.rendered && restoreStructure && data.tree.length && layerShape(data.tree) !== restoreStructure.before) {
         const layer = restoreStructure.pick(data.tree);
         restoreStructure = undefined;
+        restoreIndex = undefined;
         if (layer) sendToPreview({ type: 'glide:select-element-by-id', id: layer.id, instanceId: layer.instanceId });
         return;
       }
@@ -400,6 +402,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       }
       if (typeof data.source !== 'string' || !data.computedStyles) return;
       if (selectAfterRender && data.refresh) return;
+      // A refresh only updates a layer that is still selected. One sent before a clear arrives after it
+      // and must not bring back the selection that a structural edit just cleared.
+      if (data.refresh && !snapshot.selectedIds.includes(data.instanceId)) return;
       restoreIndex = undefined;
       const source = liveSource(data.source);
       const file = sourceRef(source)?.file;
@@ -1082,6 +1087,10 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         throw new Error('Choose an authored JSX container to insert a layer.');
       }
       const ownSource = () => findLayers(snapshot.layers, source, true).length === 1;
+      // During a Vite reload the editor briefly holds an empty tree while the new page already answers.
+      const treeSettle = Date.now() + 2000;
+      while (isCurrent() && !ownSource() && Date.now() < treeSettle) await new Promise(resolve => setTimeout(resolve, 50));
+      if (!isCurrent()) return;
       if (!ownSource()) throw new Error('Choose a container with its own source.');
       const expectedDigest = await layerRevision(ref.file);
       if (!isCurrent()) return;

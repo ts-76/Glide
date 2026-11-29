@@ -159,3 +159,54 @@ test('cancels an insert that is waiting for the preview', async () => {
     expect(f.sent.some(message => message.type === 'batch-edit')).toBe(false);
   } finally { f.stop(); }
 });
+
+test('a refresh sent before a structural edit cleared the selection does not bring it back', async () => {
+  const a = layer('a', 7), b = layer('b', 20);
+  const parent = layer('root', 1, 'main', [a, b]);
+  const f = connect([parent]);
+  try {
+    f.select(a);
+    f.server({ type: 'tree', file, requestedFile: file, digest: 'before' });
+    const saving = f.editor.runStructureAction('duplicate');
+    const batch = f.sent.at(-1);
+    const copy = layer('copy', 14), b2 = layer('new-b', 28);
+    const newRoot = layer('new-root', 1, 'main', [a, copy, b2]);
+    f.saved(batch.batchId, [[parent, newRoot], [a, a], [b, b2]]);
+    await saving;
+    // The page reported the old selection before it received the clear.
+    f.preview({ type: 'glide:overlay', source: a.id, instanceId: a.instanceId, refresh: true,
+      computedStyles: { tagName: 'span', display: 'inline' } });
+    expect(f.editor.getSnapshot().selection).toBeNull();
+    // The reload renders the new tree twice; the duplicate stays the selection.
+    f.preview({ type: 'glide:ready' });
+    f.preview({ type: 'glide:dom-tree', tree: [newRoot], rendered: true });
+    f.preview({ type: 'glide:dom-tree', tree: [newRoot], rendered: true });
+    const selects = f.posted.filter(message => message.type === 'glide:select-element-by-id');
+    expect(selects.at(-1)).toMatchObject({ instanceId: copy.instanceId });
+  } finally { f.stop(); }
+});
+
+test('an insert waits for the editor tree when the page answers during a reload', async () => {
+  const parent = layer('root', 1, 'main');
+  const f = connect([parent]);
+  try {
+    // Vite's reload reports an empty tree before the page renders again.
+    f.preview({ type: 'glide:dom-tree', tree: [], rendered: true });
+    f.editor.setInsertTool('rectangle');
+    const saving = f.editor.insertOnCanvas('rectangle', { x: 90, y: 80 }, { x: 40, y: 110 }, true, false);
+    const query = f.posted.at(-1);
+    f.preview({ type: 'glide:query-result', id: query.id, result: { parentId: parent.id, display: 'flex', x: 70, y: 60 } });
+    await new Promise(resolve => setTimeout(resolve, 120));
+    f.preview({ type: 'glide:dom-tree', tree: [parent], rendered: true });
+    await vi.waitFor(() => expect(f.sent.some(message => message.type === 'get-tree')).toBe(true));
+    f.server({ type: 'tree', file, requestedFile: file, digest: 'before' });
+    await vi.waitFor(() => expect(f.sent.at(-1)?.type).toBe('batch-edit'));
+    expect(f.sent.at(-1).edits[0].change).toMatchObject({ type: 'insert', elementType: 'rectangle' });
+    expect(f.editor.getSnapshot().actionError).toBeNull();
+    const inserted = layer('rectangle', 7, 'div');
+    const newRoot = layer('new-root', 1, 'main', [inserted]);
+    f.saved(f.sent.at(-1).batchId, [[parent, newRoot]]);
+    f.preview({ type: 'glide:dom-tree', tree: [newRoot], rendered: true });
+    await saving;
+  } finally { f.stop(); }
+});
