@@ -80,6 +80,7 @@ export interface InspectorSource {
   digest: string;
   declarations: Record<string, string>;
   important?: string[];
+  readOnly?: Record<string, string>;
   textEditable?: boolean;
   staticClasses?: string[];
 }

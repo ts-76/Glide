@@ -48,6 +48,7 @@ export function FlexLayoutControls(context: FieldContext) {
   const Horizontal = reversed && !column ? ArrowLeft : ArrowRight;
   const Vertical = reversed && column ? ArrowUp : ArrowDown;
   const disabled = context.disabled || direction.pending || wrap.pending || alignment.pending;
+  const alignmentReason = context.styleAccess?.reason?.('justifyContent') ?? alignment.reason;
   const justify = context.styleAccess?.read('justifyContent') || context.selection.styles.justifyContent || 'normal';
   const align = alignment.value || context.selection.styles.alignItems || 'normal';
   const error = direction.error || wrap.error || alignment.error;
@@ -58,15 +59,15 @@ export function FlexLayoutControls(context: FieldContext) {
       <div className="inspector-direction">
         <div className="inspector-segments" role="group" aria-label="Direction">
           <button type="button" className="inspector-layout-button" aria-label="Horizontal" aria-pressed={!column}
-            title={!column && reversed ? 'Horizontal reverse · switch to horizontal' : 'Horizontal'} disabled={disabled}
+            title={direction.reason ?? (!column && reversed ? 'Horizontal reverse · switch to horizontal' : 'Horizontal')} disabled={disabled || !!direction.reason}
             onClick={() => { if (currentDirection !== 'row') direction.save(() => 'row'); }}><Horizontal size={14} aria-hidden="true" /></button>
           <button type="button" className="inspector-layout-button" aria-label="Vertical" aria-pressed={column}
-            title={column && reversed ? 'Vertical reverse · switch to vertical' : 'Vertical'} disabled={disabled}
+            title={direction.reason ?? (column && reversed ? 'Vertical reverse · switch to vertical' : 'Vertical')} disabled={disabled || !!direction.reason}
             onClick={() => { if (currentDirection !== 'column') direction.save(() => 'column'); }}><Vertical size={14} aria-hidden="true" /></button>
         </div>
         {/* Figma keeps wrap beside the direction toggle. */}
         <button type="button" className="inspector-layout-button" aria-label="Wrap" aria-pressed={wrapping}
-          title={currentWrap === 'wrap-reverse' ? 'Wrap reverse · turn wrapping off' : 'Wrap'} disabled={disabled}
+          title={wrap.reason ?? (currentWrap === 'wrap-reverse' ? 'Wrap reverse · turn wrapping off' : 'Wrap')} disabled={disabled || !!wrap.reason}
           onClick={() => wrap.save(() => wrapping ? 'nowrap' : 'wrap')}><WrapText size={14} aria-hidden="true" /></button>
         {direction.reset && <ResetButton label="Direction" disabled={disabled} onClick={() => direction.reset?.()} />}
         {wrap.reset && <ResetButton label="Wrap" disabled={disabled} onClick={() => wrap.reset?.()} />}
@@ -75,9 +76,9 @@ export function FlexLayoutControls(context: FieldContext) {
     <div className="inspector-row">
       <span>Alignment</span>
       <div>
-        <div className="inspector-layout-control">
+        <div className="inspector-layout-control" title={alignmentReason}>
           <AlignmentGrid key={currentDirection + ':' + distributed.includes(justify)} direction={currentDirection} wrap={currentWrap}
-            justify={justify} align={align} disabled={disabled}
+            justify={justify} align={align} disabled={disabled || !!alignmentReason}
             apply={(x, y) => alignment.saveStyles(() => alignmentStyles(currentDirection, x, y, justify))} />
           {alignment.reset && <ResetButton label="Align items" disabled={disabled} onClick={() => alignment.reset?.()} />}
         </div>

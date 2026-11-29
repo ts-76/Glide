@@ -65,8 +65,6 @@ describe('SCSS rule targets', () => {
 
   test.each([
     ['@mixin make { .card { color: red } } @include make;', '.card'],
-    ['.card { @include color; }', '.card'],
-    ['%base { color: red; } .card { @extend %base; }', '.card'],
     ['%base { color: red; }', '%base'],
     ['@each $x in card { .#{$x} { color: red; } }', '.card'],
     ['@for $x from 1 through 2 { .card-#{$x} { color: red; } }', '.card-1'],
@@ -76,6 +74,13 @@ describe('SCSS rule targets', () => {
     expect(() => inspectCssRule(authored, target(selector), scss)).toThrow(/^UNSUPPORTED_OPERATION:/);
     expect(() => transformCssRules(authored, [{ ...target(selector), property: 'color', value: 'blue' }], scss))
       .toThrow(/^UNSUPPORTED_OPERATION:/);
+  });
+
+  test.each([
+    ['.card { @include color; padding: 4px; }', '.card { @include color; padding: 4px; color: blue; }'],
+    ['%base { color: red; } .card { @extend %base; }', '%base { color: red; } .card { @extend %base; color: blue; }'],
+  ])('edits the authored declarations of a rule that includes or extends %s', (authored, expected) => {
+    expect(transformCssRules(authored, [{ ...target('.card'), property: 'color', value: 'blue' }], scss)).toBe(expected);
   });
 
   test('refuses indented Sass and ambiguous flattened selectors', () => {
@@ -187,4 +192,11 @@ test('inspector includes SCSS and marks absent selectors when a Tailwind source 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test('a new SCSS declaration goes before nested rules, after the rule own declarations', async () => {
+  const { transformCssRules } = await import('../../packages/server/src/css-rule-mutations.js');
+  const authored = '.card {\n  @include panel;\n  padding: 4px;\n\n  &:hover { color: red; }\n}\n';
+  const result = transformCssRules(authored, [{ selector: '.card', media: null, property: 'padding-top', value: '8px' }], 'Card.scss');
+  expect(result).toBe('.card {\n  @include panel;\n  padding: 4px;\n  padding-top: 8px;\n\n  &:hover { color: red; }\n}\n');
 });

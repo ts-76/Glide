@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Selector } from '@astryxdesign/core/Selector';
-import { camelToKebab, type InspectorRule } from '@srivarsank/core';
+import { camelToKebab, styleStates, type InspectorRule, type StyleSources, type StyleState } from '@srivarsank/core';
 import type { FieldContext } from './inspector-fields.js';
 import type { EditorSession } from './session.js';
 import { layerPath, type CssDestination, type EditorSnapshot, type Selection } from './editor-model.js';
-import { inlineDeclarations, inlineOverrides } from './style-cascade.js';
+import { equivalentProperties, inlineDeclarations, inlineOverrides } from './style-cascade.js';
+import { defaultCssRule, moduleBaseRule, importantCssRule, destinationReadOnly, resolveStyleDestination, ruleKey, stylexKey,
+  stylexCondition, tailwindBreakpoint, type DestinationContext } from './style-destinations.js';
 import { InlineMigration } from './inline-migration.js';
 
 export function inspectorSelectionKey(selection: Selection) {
@@ -16,74 +18,102 @@ function formatRule(rule: InspectorRule) {
   return `${rule.selector} · ${rule.media ?? 'Base'} · ${rule.file.split(/[\\/]/).at(-1)}`;
 }
 
-function ruleKey(rule: InspectorRule) {
-  return JSON.stringify([rule.file, rule.selector, rule.media]);
-}
-
-const noRules: readonly InspectorRule[] = [];
+const noRules: readonly CssDestination[] = [];
 const noStylesheets: readonly string[] = [];
 const cascadeKeywords = /^(inherit|initial|unset|revert|revert-layer)$/i;
 
-/** One style destination for the properties panel and canvas gestures. */
+type SourceOption = { value: string; label: string; disabled?: boolean };
+type ScopeResult = {
+  request: string;
+  sources?: StyleSources;
+  rules: CssDestination[];
+  options: SourceOption[];
+  stylesheets: string[];
+  error?: string;
+};
+
 export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, width: number) {
   const { selection, layers, previewPath, styleRulesRevision } = snapshot;
-  const instance = selection && snapshot.selectedIds.length === 1 && snapshot.sourceReady
+  const instance = selection && snapshot.selectedIds.length === 1 && snapshot.sourceReady && snapshot.connection === 'ready'
     ? selection.instanceId : undefined;
   const layer = instance && JSON.stringify([instance, previewPath]);
   const ancestorClasses = useMemo(() => instance && layerPath(layers, instance)?.map(node => node.className), [layers, instance]);
-  const request = layer && JSON.stringify([layer, width, styleRulesRevision, ancestorClasses]);
-  const [found, setFound] = useState<{ request: string; rules?: InspectorRule[]; stylesheets?: string[]; error?: string }>();
+  const request = layer && JSON.stringify([layer, selection?.source, width, styleRulesRevision, ancestorClasses]);
+  const [found, setFound] = useState<ScopeResult>();
   const [choice, setChoice] = useState<{ layer: string; value: string }>();
-  const [loaded, setLoaded] = useState<{ request: string; key: string; destination?: CssDestination; error?: string }>();
+  const [stateChoice, setStateChoice] = useState<{ layer: string; value?: StyleState }>();
 
   useEffect(() => {
-    if (!instance || !request) return;
-    let current = true;
-    void editor.styleRules(instance).then(
-      result => { if (current) setFound({ request, ...result }); },
-      error => { if (current) setFound({ request, error: error.message }); },
-    );
-    return () => { current = false; };
-  }, [editor, instance, request]);
+    if (!selection || !instance || !request) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      const [sourceResult, previewResult] = await Promise.allSettled([
+        editor.readStyleSources(selection, signal), editor.styleRules(instance, signal),
+      ]);
+      if (signal.aborted) return;
+      const sources = sourceResult.status === 'fulfilled' ? sourceResult.value : undefined;
+      const preview = previewResult.status === 'fulfilled' ? previewResult.value : undefined;
+      const reads = await editor.readAuthoredCssRules(preview?.rules ?? [], sources, width, signal);
+      if (signal.aborted) return;
+      const error = sourceResult.status === 'rejected' ? sourceResult.reason
+        : previewResult.status === 'rejected' ? previewResult.reason : undefined;
+      setFound({ request, sources, rules: reads.flatMap(read => read.destination ? [read.destination] : []),
+        options: reads.map(({ rule, reason }) => ({
+          value: ruleKey(rule), label: formatRule(rule) + (reason ? ' · ' + reason : ''), disabled: !!reason,
+        })), stylesheets: preview?.stylesheets ?? [],
+        error: error instanceof Error ? error.message : undefined });
+    })();
+    return () => controller.abort();
+  }, [editor, instance, request, width]);
 
-  const ruleList = found?.request === request ? found : undefined;
-  const rules = ruleList?.rules ?? noRules;
-  const stylesheets = ruleList?.stylesheets ?? noStylesheets;
-  const preferred = choice && choice.layer === layer ? choice.value : 'auto';
-  const activeRules = rules.filter(rule => rule.matchesViewport);
-  const autoRule = activeRules.every(rule => rule.selector === activeRules[0]?.selector) ? activeRules.at(-1) : undefined;
-  const rule = preferred === 'auto' ? autoRule : rules.find(rule => ruleKey(rule) === preferred);
-  const key = rule ? ruleKey(rule) : undefined;
-  const current = request === loaded?.request && loaded?.key === key ? loaded : undefined;
-  const destination = current?.destination;
-  const digest = destination && editor.sourceDigest(destination.source.file);
-  const stale = !!destination && digest !== destination.source.digest;
-
-  useEffect(() => {
-    if (!request || !rule || !key || (destination && !stale)) return;
-    let current = true;
-    void editor.readCssRule(rule).then(
-      destination => { if (current) setLoaded({ request, key, destination }); },
-      error => { if (current) setLoaded({ request, key, error: error.message }); },
-    );
-    return () => { current = false; };
-  }, [editor, request, rule, key, destination, stale, digest]);
-
-  const choose = useCallback((value: string) => {
-    if (layer) setChoice({ layer, value });
-  }, [layer]);
-  let issue = preferred === 'inline' ? undefined : ruleList?.error ?? current?.error;
-  if (!issue && ruleList?.rules && !rule) {
-    if (preferred === 'auto' && activeRules.length > 1) issue = 'Several media rules match. Choose one to edit.';
-    else if (preferred !== 'auto' && preferred !== 'inline') issue = 'Choose an available CSS rule.';
-  }
-  const pending = !!layer && preferred !== 'inline' && !issue && (!ruleList || (!!rule && (!destination || stale)));
-  const ready = !!layer && !pending && !issue;
-  const autoLabel = autoRule ? `Auto · ${formatRule(autoRule)}`
-    : activeRules.length ? 'Auto · Choose a rule' : ruleList?.rules ? 'Auto · Inline' : 'Auto';
-  return useMemo(() => ({
-    width, rules, stylesheets, preferred, rule, destination, choose, issue, pending, ready, autoLabel,
-  }), [width, rules, stylesheets, preferred, rule, destination, choose, issue, pending, ready, autoLabel]);
+  const result = found?.request === request ? found : undefined;
+  const destinations = result?.rules ?? noRules;
+  const sources = result?.sources;
+  const preferred = choice?.layer === layer ? choice?.value ?? 'auto' : 'auto';
+  const state = stateChoice?.layer === layer ? stateChoice?.value : undefined;
+  const choose = useCallback((value: string) => { if (layer) setChoice({ layer, value }); }, [layer]);
+  const chooseState = useCallback((value?: StyleState) => { if (layer) setStateChoice({ layer, value }); }, [layer]);
+  const pending = !!layer && preferred !== 'inline' && !result;
+  return useMemo(() => {
+    const options: SourceOption[] = [{ value: 'auto', label: 'Auto' }, { value: 'inline', label: 'This layer (inline)' }];
+    if (sources?.tailwind.available) options.push({ value: 'tailwind', label: 'Tailwind classes' });
+    for (const source of sources?.stylex ?? []) {
+      const label = `StyleX · ${source.variable}.${source.key}`;
+      options.push({ value: stylexKey(source), disabled: !source.editable,
+        label: source.editable ? label : label + ' · ' + (source.reason ?? 'Read-only') });
+    }
+    options.push(...(result?.options ?? []));
+    const destination = preferred === 'auto' ? defaultCssRule(destinations)
+      : destinations.find(({ rule }) => ruleKey(rule) === preferred);
+    // Auto writes each property where it is authored; the label names where a new property goes.
+    const fallbackStylex = sources?.stylex.filter(source => source.editable).reduce<StyleSources['stylex'][number] | undefined>(
+      (current, source) => !current || source.order > current.order ? source : current, undefined);
+    const autoRule = defaultCssRule(destinations) ?? moduleBaseRule(sources, destinations);
+    options[0].label = 'Auto · ' + (sources?.tailwind.available ? 'Tailwind classes'
+      : fallbackStylex ? `StyleX · ${fallbackStylex.variable}.${fallbackStylex.key}`
+      : autoRule ? formatRule(autoRule.rule) : 'Inline');
+    const breakpoint = tailwindBreakpoint(sources, width);
+    const targetsTailwind = preferred === 'tailwind' || (preferred === 'auto' && sources?.tailwind.available);
+    const stylex = preferred === 'auto'
+      ? sources?.stylex.filter(source => source.editable).reduce<StyleSources['stylex'][number] | undefined>(
+        (current, source) => !current || source.order > current.order ? source : current, undefined)
+      : sources?.stylex.find(source => stylexKey(source) === preferred);
+    const media = stylex && stylexCondition(stylex, '', width, state).media;
+    const target = targetsTailwind ? (breakpoint ? `${breakpoint.name} ≥ ${breakpoint.minWidth}px` : 'Base')
+      : media ?? destination?.rule.media ?? 'Base';
+    const canvasReady = preferred !== 'auto' || !!destination || !destinations.some(({ rule }) => rule.matchesViewport);
+    const activeOption = options.find(option => option.value === preferred && !option.disabled);
+    return {
+      width, destinations, sources, options, target, state, chooseState, canvasReady, request,
+      rules: destinations.map(({ rule }) => rule), stylesheets: result?.stylesheets ?? noStylesheets,
+      preferred, choose, pending, destination,
+      issue: !activeOption && result ? 'Choose an available editing source.' : preferred === 'inline' ? undefined
+        : result?.error ?? (preferred === 'auto' && !destination && !sources?.tailwind.available && !fallbackStylex
+          && destinations.filter(({ rule }) => rule.matchesViewport).length > 1 ? 'Several media rules match. Choose one to edit.' : undefined),
+      ready: !!layer && !pending && !!activeOption && (preferred === 'inline' || !result?.error),
+    };
+  }, [width, destinations, sources, preferred, state, chooseState, choose, pending, result, layer, request]);
 }
 
 export type StyleScope = ReturnType<typeof useStyleScope>;
@@ -103,43 +133,69 @@ export function useInspectorSource(
       if (current) setInline({ ...value, key: selectionKey });
     }).catch(() => { if (current) setInline(undefined); });
     return () => { current = false; };
-  }, [editor, instance, source, selectionKey, ready, generation]);
+  }, [editor, instance, source, selectionKey, ready, generation, scope.request]);
 
-  const scoped = scope.destination;
   const draftInline = selection ? editor.inlineValues(selection) : {};
   const inlineSource = inline?.key === selectionKey ? inline : undefined;
   const authored = { ...inlineSource?.declarations, ...draftInline };
-  const scopedValues = scoped ? editor.cssValues(scoped) : null;
   const inlineCss = useMemo(() => inlineDeclarations(selection?.inlineStyle), [selection?.inlineStyle]);
+  const cssDrafts = scope.destinations.map(destination => {
+    const values = editor.cssValues(destination);
+    const inline = inlineDeclarations(Object.entries(values).flatMap(([property, value]) =>
+      value == null ? [] : [property + ':' + value]).join(';'));
+    return [destination, { values, inline }] as const;
+  });
+  const cssRules = new Map(cssDrafts);
+  const destinationContext: DestinationContext = {
+    preferred: scope.preferred, width: scope.width, state: scope.state, sources: scope.sources, rules: scope.destinations,
+    inlineHas(property) {
+      if (Object.hasOwn(authored, property)) return authored[property] != null;
+      return equivalentProperties(camelToKebab(property)).some(name => inlineOverrides(inlineCss, name));
+    },
+    inlineImportant(property) {
+      const key = camelToKebab(property);
+      return authored[property] !== null && inlineOverrides(inlineCss, key, [key]);
+    },
+    cssHas(destination, property) {
+      const rule = cssRules.get(destination);
+      return equivalentProperties(property).some(name => rule?.values[name] != null || inlineOverrides(rule?.inline, name));
+    },
+    tailwindValues: selection ? (breakpoint, state) => editor.stagedTailwindValues(selection, breakpoint, state) : undefined,
+    stylexValues: selection ? destination => editor.stagedStylexValues(selection, destination) : undefined,
+  };
+  const resolve = (property: string) => resolveStyleDestination(destinationContext, property);
+  const scoped = scope.preferred !== 'inline' && (scope.preferred !== 'auto' || !!scope.destination);
   const styleAccess: FieldContext['styleAccess'] = selection ? {
-    scoped: !!scoped,
+    scoped,
+    reason(property) { return destinationReadOnly(resolve(property), property, scope.state); },
     read(property) {
-      if (scoped && scopedValues) {
+      const destination = resolve(property);
+      if (destination?.kind === 'css') {
+        const css = destination.destination;
         const key = camelToKebab(property);
-        if (inlineOverrides(inlineCss, key, scoped.source.important)) return undefined;
-        const value = scopedValues[key];
+        if (inlineOverrides(inlineCss, key, css.source.important) || css.source.readOnly?.[key]) return undefined;
+        const value = cssRules.get(css)?.values[key];
         // A stored cascade keyword is already resolved in the preview. Keep a staged change visible until Apply.
-        if (value === scoped.source.declarations[key] && cascadeKeywords.test(value ?? '')) return undefined;
+        if (value === css.source.declarations[key] && cascadeKeywords.test(value ?? '')) return undefined;
         return value ?? undefined;
       }
+      if (destination?.kind === 'tailwind') return editor.stagedTailwindValues(selection, destination.breakpoint, destination.state)[property];
+      if (destination?.kind === 'stylex') return editor.stagedStylexValues(selection, destination)[property] ?? undefined;
+      if (destination?.kind !== 'inline' || importantCssRule(destinationContext, property)) return undefined;
       const exact = authored[property];
-      if (exact != null) return exact;
-      return exact === null ? selection.styles[property] : undefined;
+      return exact === null ? selection.styles[property] : exact;
     },
     async write(property, value) {
       await styleAccess?.writeMany?.({ [property]: value });
     },
     async writeMany(styles) {
-      if (!scope.ready) throw new Error('Choose an editing source before changing styles.');
-      if (scoped) {
-        await editor.writeCssStyles(selection, scoped, styles);
-      } else {
-        await editor.writeStyles(selection, styles);
-        if (!stagedMode) refreshInline(value => value + 1);
-      }
+      if (!scope.ready) throw new Error('Wait for Properties to read the editing source.');
+      await editor.writeDestinationStyles(selection, destinationContext, styles);
+      if (!stagedMode) refreshInline(value => value + 1);
     },
-    canReset(property) { return scope.ready && !scoped && authored[property] != null; },
+    canReset(property) { return scope.ready && !scope.state && resolve(property)?.kind === 'inline' && authored[property] != null; },
     async reset(property) {
+      if (!styleAccess?.canReset?.(property)) return;
       await editor.resetInlineStyle(selection, property);
       if (!stagedMode) refreshInline(value => value + 1);
     },
@@ -147,26 +203,33 @@ export function useInspectorSource(
 
   const sourceControl = ready && selection ? (
     <section className="inspector-section" aria-label="Style source">
-      <div className="inspector-row">
-        <span>Edit in</span>
+      <div className="inspector-row inspector-source-row">
+        <span>Edit in <small title={scope.target}>{scope.target}</small></span>
         <Selector label="Edit styles in" isLabelHidden width="100%" size="sm"
-          value={scope.preferred === 'auto' || scope.preferred === 'inline' || scope.rule ? scope.preferred : ''}
-          options={[{ value: 'auto', label: scope.autoLabel }, { value: 'inline', label: 'This layer (inline)' },
-            ...scope.rules.map(rule => ({ value: ruleKey(rule), label: formatRule(rule) }))]}
+          value={scope.preferred} options={scope.options}
           onChange={next => { if (next) scope.choose(next); }}
           isDisabled={disabled} isLoading={scope.pending} />
       </div>
-      {scoped && <p className="panel-message">
-        All elements matching this rule are affected.{stagedMode && ' The canvas updates after Apply.'}
+      <div className="inspector-row">
+        <span>State</span>
+        <Selector label="Style state" isLabelHidden width="100%" size="sm"
+          value={scope.state ?? 'default'}
+          options={[{ value: 'default', label: 'Default' }, ...styleStates.map(value => ({ value, label: value }))]}
+          onChange={next => scope.chooseState(next && next !== 'default' ? next as StyleState : undefined)}
+          isDisabled={disabled} />
+      </div>
+      {scope.destination && <p className="panel-message">
+        CSS rule edits affect every matching element.{stagedMode && ' The canvas updates after Apply.'}
       </p>}
       {(selection.inlineStyle || Object.keys(inlineSource?.declarations ?? {}).length > 0)
         && /\.[jt]sx?:\d+:\d+(?::[a-f0-9]+)?$/i.test(selection.source)
         && <InlineMigration key={selection.instanceId} editor={editor} selection={selection} rules={scope.rules} stylesheets={scope.stylesheets}
           disabled={disabled || scope.pending || selection.sharedInstances !== 1 || editor.getSnapshot().hasDraft} />}
+      {scope.preferred === 'inline' && scope.state && <p className="panel-message">Inline styles cannot target :{scope.state}.</p>}
       {scope.issue && <p className="field-error" role="alert">{scope.issue}</p>}
     </section>
   ) : null;
 
   return { styleAccess, sourceControl, sourcePending: !scope.ready,
-    sourceKey: scope.rule ? ruleKey(scope.rule) : 'inline', textEditable: inlineSource?.textEditable === true };
+    sourceKey: JSON.stringify([scope.preferred, scope.state, scope.width]), textEditable: inlineSource?.textEditable === true };
 }

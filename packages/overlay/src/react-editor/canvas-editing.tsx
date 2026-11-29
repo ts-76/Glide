@@ -133,7 +133,8 @@ export function CanvasEditing({ editor, snapshot, scale, viewportWidth, viewport
   const targets = useMemo(() => layerMoveTargets(snapshot.layers), [snapshot.layers]);
   const [landing, setLanding] = useState<CanvasLanding | null>(null);
   const [alignment, setAlignment] = useState<Partial<Point>>({});
-  const canEdit = !snapshot.insertTool && styleScope.ready && styleScope.width === viewportWidth && canEditCanvasSelection(snapshot, selection);
+  const canEdit = !snapshot.insertTool && !styleScope.state && styleScope.canvasReady
+    && (styleScope.preferred === 'auto' || styleScope.preferred === 'inline' || !!styleScope.destination) && styleScope.ready && styleScope.width === viewportWidth && canEditCanvasSelection(snapshot, selection);
   const rect = selection?.rect;
   const hasHandles = snapshot.sourceReady && selection?.sharedInstances === 1;
   const translate = parseTranslate(selection?.styles.translate);

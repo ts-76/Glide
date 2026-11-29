@@ -147,7 +147,7 @@ describe('StyleX source edits', () => {
     expect(ref.createColumn).toBe(code.split('\r\n')[2].indexOf('sx.create') + 1);
     expect(updateStylexSource(code, ref, { color: 'blue' })).toBe(code.replace("'red'", "'blue'"));
     const conditional = updateStylexSource(code, ref, { color: 'blue' }, { pseudo: 'hover' });
-    expect(conditional).toMatch(/color: \{[\s\S]*'red'[\s\S]*:hover[\s\S]*blue[\s\S]*\},    width : 4/);
+    expect(conditional).toBe(code.replace("color: 'red'", "color: { default: 'red', ':hover': 'blue' }"));
     expect(updateStylexSource(conditional, ref, { color: null }, { pseudo: 'hover' })).toBe(code);
   });
 });

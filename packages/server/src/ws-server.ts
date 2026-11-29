@@ -632,6 +632,19 @@ export class GlideServer {
                 return;
               }
 
+              if (message.type === 'inspect-style-sources') {
+                const { requestId, file, line, column, expectedDigest } = message;
+                if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) return;
+                try {
+                  const sources = this.mutations.inspectStyleSources(file, { line, column, expectedDigest });
+                  ws.send(JSON.stringify({ type: 'style-sources', requestId, success: true, sources }));
+                } catch (error) {
+                  ws.send(JSON.stringify({ type: 'style-sources', requestId, success: false,
+                    error: error instanceof Error ? error.message : String(error) }));
+                }
+                return;
+              }
+
               if (['inspect-css-rule', 'inspect-inline-styles', 'inspect-stylesheet'].includes(message.type)) {
                 const { requestId } = message;
                 if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) return;

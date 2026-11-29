@@ -28,6 +28,9 @@ function mediaKey(condition: string): string {
 type RuleContainer = Rule | AtRule;
 
 const unsupportedSass = /^(?:mixin|include|extend|each|for|while|if|else|at-root|content)$/i;
+// A rule that includes a mixin or extends a placeholder is still authored: its own declarations stay editable,
+// and a declaration appended after the @include wins over the mixin's output.
+const generatingSass = /^(?:each|for|while|if|else|at-root|content)$/i;
 const unsupportedSelector = /#\{|(^|[^\\\w-])%[\w-]|:global\b/;
 const quotedToken = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\\[\s\S]/g;
 const protectedSelector = `${quotedToken.source}|\\[[^\\]]*\\]`;
@@ -61,24 +64,16 @@ function moduleSelector(selector: string): string {
   return selector.replace(/:(?:local|global)\(([^()]*)\)|:(?:local|global)\s+/g, '$1');
 }
 
-function findRule(root: Root, target: CssRuleTarget, file: string): RuleContainer {
-  if (!target || typeof target.selector !== 'string' || !target.selector.trim() || target.selector.length > 4096
-      || (target.media !== null && (typeof target.media !== 'string' || !target.media.trim() || target.media.length > 4096))) {
-    throw new Error('INVALID_TARGET: Select a stylesheet rule and its media scope.');
-  }
+function collectRules(root: Root, targetSelector: string, file: string) {
   const isScss = /\.scss$/i.test(file);
   const isModule = /\.module\.(?:css|scss)$/i.test(file);
-  if (isModule && /:global\b/.test(target.selector)) {
-    throw new Error('UNSUPPORTED_OPERATION: CSS Modules :global rules are read-only.');
-  }
-  const media = target.media === null ? null : mediaKey(target.media);
-  const selector = selectorKey(target.selector);
-  const matches: { container: RuleContainer; readOnly: boolean }[] = [];
+  const selector = selectorKey(targetSelector);
+  const matches: { container: RuleContainer; media: string | null; readOnly: boolean }[] = [];
   let hasDynamicSass = false;
 
   function add(container: RuleContainer, selectors: string[], condition: string | null, readOnly: boolean) {
-    if (condition === media && selectorKey(selectors.join(', ')) === selector) {
-      matches.push({ container, readOnly });
+    if (selectorKey(selectors.join(', ')) === selector) {
+      matches.push({ container, media: condition, readOnly });
     }
   }
 
@@ -90,20 +85,20 @@ function findRule(root: Root, target: CssRuleTarget, file: string): RuleContaine
         const local = isModule ? moduleSelector(node.selector) : node.selector;
         const selectors = isScss ? nestedSelectors(parents, local) : [local];
         const generatedDeclarations = isScss && node.nodes.some(child =>
-          (child.type === 'atrule' && unsupportedSass.test(child.name))
+          (child.type === 'atrule' && generatingSass.test(child.name))
           || (child.type === 'decl' && child.prop.includes('#{')));
         add(node, selectors, condition, unsafe || generatedDeclarations);
         if (isScss) visit(node, selectors, condition, unsafe);
       } else if (node.type === 'atrule') {
         if (isScss && (unsupportedSass.test(node.name) || /#\{|\$/.test(node.params))) hasDynamicSass = true;
         if (node.name.toLowerCase() !== 'media' || (!isScss && condition !== null)) continue;
-        const scope = mediaKey(node.params);
+        const scope = node.params.trim();
         const combined = condition === null ? scope : `${condition} and ${scope}`;
         const unsafe = readOnly || (isScss && (/#\{|\$/.test(scope)
           || (condition !== null && !/^\([^,]+\)$/.test(scope))
           || (condition !== null && !/^\([^,]+\)$/.test(condition))));
         const generatedDeclarations = node.nodes?.some(child =>
-          (child.type === 'atrule' && unsupportedSass.test(child.name))
+          (child.type === 'atrule' && generatingSass.test(child.name))
           || (child.type === 'decl' && child.prop.includes('#{')));
         const hasDirectDeclarations = node.nodes?.some(child => child.type === 'decl' && !child.prop.startsWith('$'));
         const isLeaf = node.nodes?.every(child => child.type === 'comment' || child.type === 'decl');
@@ -116,8 +111,53 @@ function findRule(root: Root, target: CssRuleTarget, file: string): RuleContaine
   }
 
   visit(root, [], null, false);
+  return { matches, hasDynamicSass };
+}
+
+function mediaScope(media: string | null) {
+  return media === null ? null : mediaKey(media);
+}
+
+export function listCssModuleRules(source: string, selector: string, file: string): { media: string | null }[] {
+  const { matches } = collectRules(parseStylesheet(source, file), selector, file);
+  const scopes = new Map<string | null, (typeof matches)[number][]>();
+  for (const match of matches) {
+    const key = mediaScope(match.media);
+    const entries = scopes.get(key) ?? [];
+    entries.push(match);
+    scopes.set(key, entries);
+  }
+  return [...scopes.values()].flatMap(entries =>
+    entries.length === 1 && !entries[0].readOnly && (entries[0].media === null || !!entries[0].media && entries[0].media.length <= 4096)
+      ? [{ media: entries[0].media }] : []);
+}
+
+/**
+ * Add a declaration after the rule's own declarations. Sass deprecates declarations after nested rules,
+ * so in a rule with nested blocks the new one goes before the first of them.
+ */
+function appendDeclaration(rule: RuleContainer, declaration: Declaration) {
+  const nodes = rule.nodes ?? [];
+  const firstBlock = nodes.findIndex(node => node.type === 'rule' || (node.type === 'atrule' && !!node.nodes));
+  const before = firstBlock < 0 ? -1 : nodes.slice(0, firstBlock).reverse().findIndex(node => node.type === 'decl' || node.type === 'atrule');
+  if (firstBlock < 0) rule.append(declaration);
+  else if (before < 0) rule.insertBefore(nodes[firstBlock], declaration);
+  else rule.insertAfter(nodes[firstBlock - 1 - before], declaration);
+}
+
+function findRule(root: Root, target: CssRuleTarget, file: string): RuleContainer {
+  if (!target || typeof target.selector !== 'string' || !target.selector.trim() || target.selector.length > 4096
+      || (target.media !== null && (typeof target.media !== 'string' || !target.media.trim() || target.media.length > 4096))) {
+    throw new Error('INVALID_TARGET: Select a stylesheet rule and its media scope.');
+  }
+  if (/\.module\.(?:css|scss)$/i.test(file) && /:global\b/.test(target.selector)) {
+    throw new Error('UNSUPPORTED_OPERATION: CSS Modules :global rules are read-only.');
+  }
+  const all = collectRules(root, target.selector, file);
+  const media = mediaScope(target.media);
+  const matches = all.matches.filter(match => mediaScope(match.media) === media);
   if (matches.length > 1) throw new Error('AMBIGUOUS_TARGET: More than one rule matches the selector and scope.');
-  if (matches[0]?.readOnly || (!matches.length && hasDynamicSass)) {
+  if (matches[0]?.readOnly || (!matches.length && all.hasDynamicSass)) {
     throw new Error('UNSUPPORTED_OPERATION: Rules generated by Sass mixins, @extend, control flow, interpolation, or placeholders, and CSS Modules :global rules, are read-only.');
   }
   if (!matches.length) {
@@ -266,7 +306,7 @@ export function transformCssRules(source: string, changes: unknown[], file = 'st
           rule.append(declaration);
         }
         declaration.value = value;
-      } else rule.append(postcss.decl({ prop: property, value }));
+      } else appendDeclaration(rule, postcss.decl({ prop: property, value }));
     }
   }
   const code = functions ? root.toString(scss.stringify) : root.toString();

@@ -97,10 +97,10 @@ function styleObject(call: t.CallExpression, key: string) {
   if (!t.isObjectExpression(definitions) || call.arguments.length !== 1) {
     unsupported('StyleX create must receive a single local object literal.');
   }
-  const style = staticProperties(definitions).get(key)?.value;
-  if (!t.isObjectExpression(style)) unsupported('The selected StyleX key must define a static object.');
-  staticProperties(style);
-  return style;
+  const entry = staticProperties(definitions).get(key);
+  if (!entry || !t.isObjectExpression(entry.value)) unsupported('The selected StyleX key must define a static object.');
+  staticProperties(entry.value);
+  return { entry, object: entry.value };
 }
 
 function sourceRef(node: t.Node, scope: Scope, order: number, conditional: boolean, reason?: string): StylexRef {
@@ -111,11 +111,11 @@ function sourceRef(node: t.Node, scope: Scope, order: number, conditional: boole
   const key = isMember && !member.computed && t.isIdentifier(member.property) ? member.property.name : '';
   const definition = variable ? constDefinition(scope, variable) : undefined;
   const call = createCall(definition, 'create');
-  const location = call?.loc?.start;
+  const location = call?.loc;
   const ref = {
     variable, key, order, conditional,
-    createLine: location?.line ?? null,
-    createColumn: location ? location.column + 1 : null,
+    createLine: location?.start.line ?? null,
+    createColumn: location ? sourceColumn(location) : null,
   };
 
   if (!reason) {
@@ -158,14 +158,25 @@ function collectArgument(
   }
 }
 
-export function stylexSources(code: string, line: number, column: number): StylexRef[] {
-  // Use the untouched input for source coordinates, since Recast expands leading tabs.
-  const ast = tsxParser.parse(code);
+function sourceColumn(location: t.SourceLocation): number {
+  // Recast expands leading tabs. Its Lines object retains the raw indentation.
+  const lines = (location as t.SourceLocation & {
+    lines?: { getLineLength(line: number): number; toString(): string };
+  }).lines;
+  const { line, column } = location.start;
+  const offset = lines ? lines.getLineLength(line) - lines.toString().split('\n')[line - 1].length : 0;
+  return column - offset + 1;
+}
+
+export function stylexSources(code: string, line: number, column: number): StylexRef[];
+export function stylexSources(ast: t.Node, opening: t.JSXOpeningElement): StylexRef[];
+export function stylexSources(code: string | t.Node, line: number | t.JSXOpeningElement, column?: number): StylexRef[] {
+  const ast = typeof code === 'string' ? tsxParser.parse(code) : code;
   const refs: StylexRef[] = [];
   traverse(ast, {
     JSXOpeningElement(path) {
-      const start = path.node.loc?.start;
-      if (start?.line !== line || start.column + 1 !== column) return;
+      const { loc } = path.node;
+      if (typeof line === 'number' ? loc?.start.line !== line || sourceColumn(loc) !== column : path.node !== line) return;
       let order = 0;
       for (const attr of path.node.attributes) {
         if (!t.isJSXSpreadAttribute(attr) || !t.isCallExpression(attr.argument)) continue;
@@ -180,7 +191,7 @@ export function stylexSources(code: string, line: number, column: number): Style
 }
 
 function resolveStyle(ast: t.Node, ref: StylexRef, readOnly = false) {
-  let found: { object: t.ObjectExpression; scope: Scope } | undefined;
+  let found: { entry: t.ObjectProperty; object: t.ObjectExpression; scope: Scope } | undefined;
   traverse(ast, {
     VariableDeclarator(path) {
       if (!t.isIdentifier(path.node.id, { name: ref.variable })
@@ -188,15 +199,9 @@ function resolveStyle(ast: t.Node, ref: StylexRef, readOnly = false) {
       const call = createCall(path, 'create');
       const loc = call?.loc;
       if (!call || !loc || loc.start.line !== ref.createLine) return;
-      // Recast's Lines retains the raw indentation alongside the expanded column.
-      const lines = (loc as t.SourceLocation & {
-        lines?: { getLineLength(line: number): number; toString(): string };
-      }).lines;
-      const offset = lines ? lines.getLineLength(loc.start.line)
-        - lines.toString().split('\n')[loc.start.line - 1].length : 0;
-      if (loc.start.column - offset + 1 !== ref.createColumn) return;
+      if (sourceColumn(loc) !== ref.createColumn) return;
       try {
-        found = { object: styleObject(call, ref.key), scope: path.scope };
+        found = { ...styleObject(call, ref.key), scope: path.scope };
       } catch (error) {
         if (!readOnly) throw error;
       }
@@ -358,17 +363,87 @@ function editStyle(
 
 export function mutateStylex(
   ast: t.Node, ref: StylexRef, property: string, value: string | null, condition?: StylexCondition,
-): void {
-  editStyle(editableStyle(ast, ref), property, value, condition);
+): t.ObjectProperty {
+  const target = editableStyle(ast, ref);
+  editStyle(target, property, value, condition);
+  return target.entry;
 }
 
-function printAt(node: t.Node, code: string, start: number): string {
+function printAt(node: t.Node, code: string, start: number, quote: 'single' | 'double'): string {
   const indent = /^[\t ]*/.exec(code.slice(code.lastIndexOf('\n', start - 1) + 1, start))![0];
   const lineTerminator = code.includes('\r\n') ? '\r\n' : '\n';
-  return print(node, { lineTerminator, useTabs: indent.includes('\t') }).code
-    .split(lineTerminator)
+  const options = { lineTerminator, useTabs: indent.includes('\t'), quote };
+  const hasComments = (node: t.Node & { comments?: t.Comment[] }) => !!(node.comments?.length
+    || node.leadingComments?.length || node.trailingComments?.length || node.innerComments?.length);
+  const render = (node: t.Node): string => {
+    if (t.isObjectExpression(node) && node.loc?.start.line === node.loc?.end.line
+        && !hasComments(node) && node.properties.every(prop => t.isObjectProperty(prop) && !hasComments(prop))) {
+      const properties = node.properties.map(prop => {
+        const { key, value } = prop as t.ObjectProperty;
+        return `${render(key)}: ${render(value)}`;
+      });
+      if (properties.every(prop => !/[\r\n]/.test(prop))) {
+        return properties.length ? `{ ${properties.join(', ')} }` : '{}';
+      }
+    }
+    return print(node, options).code;
+  };
+  return render(node).split(lineTerminator)
     .map((line, index) => index && line ? indent + line : line)
     .join(lineTerminator);
+}
+
+export function printStylexEdits(
+  code: string, ast: t.Node, edited: Map<t.ObjectProperty, Set<string>>,
+  printEdited: (source: string, ast: t.Node) => string,
+): string {
+  const splice = () => spliceChanges(code, ast, source => tsxParser.parse(source));
+  const spliced = splice();
+  if (spliced !== null) return spliced;
+
+  const quotes = { "'": 0, '"': 0 };
+  traverse(tsxParser.parse(code), {
+    StringLiteral(path) {
+      if (path.parentPath.isJSXAttribute()) return;
+      const raw = path.node.extra?.raw;
+      const quote = typeof raw === 'string' ? raw[0] : undefined;
+      if (quote === "'" || quote === '"') quotes[quote]++;
+    },
+  });
+  const quote = quotes["'"] > quotes['"'] ? 'single' : 'double';
+  let prefix = '__glide_stylex_value_';
+  while (code.includes(prefix)) prefix += '_';
+
+  function withMarkers(properties: t.ObjectProperty[], render: () => string | null) {
+    const values = properties.map(prop => prop.value);
+    for (;;) {
+      for (const [index, prop] of properties.entries()) prop.value = t.stringLiteral(prefix + index);
+      let skeleton: string | null;
+      try {
+        skeleton = render();
+      } finally {
+        for (const [index, prop] of properties.entries()) prop.value = values[index];
+      }
+      if (skeleton === null) return;
+      const markers = new RegExp(`(["'])${prefix}(\\d+)\\1`, 'g');
+      const count = [...skeleton.matchAll(markers)].length;
+      if (count === values.length) {
+        return skeleton.replace(markers, (_match, _quote, index, offset) =>
+          printAt(values[Number(index)], skeleton, offset, quote));
+      }
+      if (count < values.length) unsupported('Could not preserve the selected StyleX source.');
+      // Another change in the batch authored a string with the same marker.
+      prefix += '_';
+    }
+  }
+
+  // The splicer can place markers without reprinting the enclosing object,
+  // even when a new conditional value wraps an existing node.
+  const properties = [...edited].flatMap(([entry, keys]) => [...staticProperties(entry.value as t.ObjectExpression)]
+    .filter(([key]) => keys.has(key)).map(([, prop]) => prop));
+  return withMarkers(properties, splice)
+    // Commented list edits may need to reprint the selected object.
+    ?? withMarkers([...edited.keys()], () => printEdited(code, ast))!;
 }
 
 export function updateStylexSource(
@@ -377,40 +452,8 @@ export function updateStylexSource(
   const ast = parse(code, { parser: tsxParser }) as t.File;
   const target = editableStyle(ast, ref);
   for (const [property, value] of Object.entries(styles)) editStyle(target, property, value, condition);
-
-  const spliced = spliceChanges(code, ast, source => tsxParser.parse(source));
-  if (spliced !== null) return spliced;
-
-  // Let the shared splicer place complex values (for example, a new condition
-  // object wrapping an original node), then substitute their Recast output.
-  const properties = staticProperties(target.object);
-  const replacements = new Map<string, t.ObjectProperty['value']>();
-  let prefix = '__glide_stylex_value_';
-  while (code.includes(prefix)) prefix += '_';
-  for (const key of Object.keys(styles)) {
-    const prop = properties.get(key);
-    if (!prop) continue;
-    const marker = prefix + replacements.size;
-    replacements.set(marker, prop.value);
-    prop.value = t.stringLiteral(marker);
-  }
-  const skeleton = spliceChanges(code, ast, source => tsxParser.parse(source));
-  let output: string;
-  if (skeleton !== null) {
-    output = skeleton.replace(new RegExp(`(["'])${prefix}(\\d+)\\1`, 'g'), (match, _quote, index, offset) => {
-      const node = replacements.get(prefix + index);
-      return node ? printAt(node, skeleton, offset) : match;
-    });
-  } else {
-    // Commented list edits can require Recast to reprint the selected object.
-    let index = 0;
-    for (const key of Object.keys(styles)) {
-      const prop = properties.get(key);
-      if (prop) prop.value = replacements.get(prefix + index++)!;
-    }
-    const original = editableStyle(tsxParser.parse(code), ref).object;
-    output = code.slice(0, original.start!) + printAt(target.object, code, original.start!) + code.slice(original.end!);
-  }
+  const output = printStylexEdits(code, ast, new Map([[target.entry, new Set(Object.keys(styles))]]),
+    (source, tree) => spliceChanges(source, tree, text => tsxParser.parse(text)) ?? print(tree).code);
   tsxParser.parse(output);
   return output;
 }

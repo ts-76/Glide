@@ -1,6 +1,7 @@
-import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type InspectorRule, type EditorShortcut, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement } from '@srivarsank/core';
+import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type InspectorRule, type EditorShortcut, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement, type StyleSources, type StyleState } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
+import { authoredCssRules, isGeneratedRuleError, destinationReadOnly, importantCssRule, resolveStyleDestination, type DestinationContext } from './style-destinations.js';
 import type { EditorConfig } from '../editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
 import { createStagedChanges, type StagedEdit } from './staged.js';
@@ -16,7 +17,7 @@ type ContainerHit = Point & { parentId: string; display?: string; own?: Point };
 type StructureResult = (layers: Layer[]) => Layer | undefined;
 type HistoryAction = 'undo' | 'redo';
 type AnnotationPoint = { x: number; y: number; source?: string; label?: string };
-type InspectorResponse = { rules?: InspectorRule[]; stylesheets?: string[]; styles?: InspectorSource; point?: AnnotationPoint };
+type InspectorResponse = { rules?: InspectorRule[]; stylesheets?: string[]; styles?: InspectorSource; point?: AnnotationPoint; sources?: StyleSources };
 type ChangedFile = { path: string; newDigest: string };
 type Applied = (remaps: SelectionRemap[], files: ChangedFile[]) => void;
 
@@ -48,7 +49,6 @@ export function createEditorSession(config: EditorConfig, location: Location) {
   let remapsWaitingForRender: SelectionRemap[][] = [];
   let held: MessageEvent[] = [];
   let replayStaged = false;
-  let refreshRulesAfterMigration = false;
   const sourcePreviews = new Map<string, { finish(result?: SourcePreviewResult): void }>();
   let treeSignature = '';
   let restoreIndex: number | undefined;
@@ -113,16 +113,20 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     });
   }
 
-  function readInspector(channel: 'preview' | 'server', message: object) {
+  function readInspector(channel: 'preview' | 'server', message: object, signal?: AbortSignal) {
     return new Promise<InspectorResponse>((resolve, reject) => {
       const requestId = crypto.randomUUID();
+      const abort = () => finish({ error: 'Style inspection was canceled.' });
       const timer = setTimeout(() => finish(), 3000);
       function finish(data?: InspectorResponse & { error?: string }) {
         clearTimeout(timer);
         inspectorReads.delete(requestId);
+        signal?.removeEventListener('abort', abort);
         if (data && !data.error) resolve(data);
-        else reject(new Error(data?.error?.replace(/^[A-Z_]+: /, '') || 'Glide could not read the style source.'));
+        else reject(new Error(data?.error?.replace(/^(?!GENERATED_RULE:)[A-Z_]+: /, '') || 'Glide could not read the style source.'));
       }
+      if (signal?.aborted) { abort(); return; }
+      signal?.addEventListener('abort', abort, { once: true });
       inspectorReads.set(requestId, { channel, finish });
       (channel === 'preview' ? sendToPreview : send)({ ...message, requestId });
     });
@@ -168,6 +172,33 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       return target?.file === ref.file && target.line === ref.line && target.column === ref.column;
     };
     return nodes.flatMap(node => [...(matches(node) ? [node] : []), ...findLayers(node.children, source, priorRender)]);
+  }
+
+  /**
+   * After Undo or Redo the page's stamps for a file are trusted again once they match the restored source:
+   * a full reload reports a rendered tree, but hot reload of a change that moved no element reports nothing.
+   */
+  function releaseRestoredFile(file: string, tree: unknown) {
+    if (!restoredFiles.has(file) || !Array.isArray(tree)) return;
+    const authored = new Set<string>();
+    // Tree ids are `line:L:col:C:hash` with a zero-based column; page stamps use one-based columns.
+    const collect = (nodes: { id?: unknown; children?: unknown }[]) => nodes.forEach(node => {
+      const position = typeof node.id === 'string' ? /^line:(\d+):col:(\d+)(?::|$)/.exec(node.id) : null;
+      if (position) authored.add(`${position[1]}:${Number(position[2]) + 1}`);
+      if (Array.isArray(node.children)) collect(node.children);
+    });
+    collect(tree);
+    const stamped: string[] = [];
+    const visit = (layers: Layer[]) => layers.forEach(layer => {
+      const ref = sourceRef(layer.id);
+      if (ref?.file === file) stamped.push(`${ref.line}:${ref.column}`);
+      visit(layer.children);
+    });
+    visit(snapshot.layers);
+    if (stamped.length && stamped.every(position => authored.has(position))) {
+      restoredFiles.delete(file);
+      refreshMapping();
+    }
   }
 
   function requestSource(file: string) {
@@ -248,6 +279,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       if (typeof message.file === 'string' && typeof message.digest === 'string') {
         if (requestedFile) aliases.set(normalize(requestedFile), normalize(message.file));
         digests.set(canonical(message.file), message.digest);
+        releaseRestoredFile(canonical(message.file), message.tree);
         if (complete) complete(message.digest);
         refreshMapping();
       } else {
@@ -256,7 +288,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
           update({ sourceReady: false, error: message.error });
         }
       }
-    } else if (message.type === 'inspector-style-source') {
+    } else if (message.type === 'inspector-style-source' || message.type === 'style-sources') {
       receiveInspector('server', message);
     } else if (message.type === 'source-preview' && typeof message.requestId === 'string') {
       sourcePreviews.get(message.requestId)?.finish(message);
@@ -274,6 +306,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
             ? undefined : mapping.remap(clipboard, remaps);
         }
         pending.applied(remaps, files);
+        update({ styleRulesRevision: snapshot.styleRulesRevision + 1 });
         refreshMapping();
       }
       transport.accept(message);
@@ -334,10 +367,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       if (data.rendered) {
         remapsWaitingForRender = [];
         restoredFiles.clear();
-        if (refreshRulesAfterMigration) {
-          refreshRulesAfterMigration = false;
-          update({ styleRulesRevision: snapshot.styleRulesRevision + 1 });
-        }
+        update({ styleRulesRevision: snapshot.styleRulesRevision + 1 });
       }
       const signature = JSON.stringify(data.tree);
       if (signature !== treeSignature) {
@@ -535,8 +565,8 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     });
   }
 
-  async function styleRules(instanceId: string) {
-    const { rules, stylesheets } = await readInspector('preview', { type: 'glide:inspector-rules', instanceId });
+  async function styleRules(instanceId: string, signal?: AbortSignal) {
+    const { rules, stylesheets } = await readInspector('preview', { type: 'glide:inspector-rules', instanceId }, signal);
     return {
       rules: Array.isArray(rules) ? rules.slice(0, 60) : [],
       stylesheets: Array.isArray(stylesheets) ? stylesheets.slice(0, 60).filter(file => typeof file === 'string' && file.length <= 2048) : [],
@@ -555,11 +585,86 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     return ref ? staged.inlineValues(ref) : {};
   }
 
-  async function readCssRule(rule: InspectorRule): Promise<CssDestination> {
-    const { styles } = await readInspector('server', { type: 'inspect-css-rule', ...rule });
-    if (!styles) throw new Error('Glide could not read this CSS rule.');
+  async function readCssRule(rule: InspectorRule, signal?: AbortSignal): Promise<CssDestination> {
+    const revision = snapshot.styleRulesRevision;
+    const { styles } = await readInspector('server', { type: 'inspect-css-rule', ...rule }, signal);
+    if (!styles || (signal && revision !== snapshot.styleRulesRevision)) {
+      throw new Error('Glide could not read the current CSS rule.');
+    }
     digests.set(canonical(styles.file), styles.digest);
-    return { rule, source: styles };
+    if (!styles.readOnly || typeof document === 'undefined') return { rule, source: styles };
+    const readOnly = { ...styles.readOnly };
+    for (const [property, reason] of Object.entries(styles.readOnly)) {
+      for (const longhand of declarationProperties(property, 'var(--glide-source-value)')) {
+        readOnly[longhand] ??= reason;
+      }
+    }
+    return { rule, source: { ...styles, readOnly } };
+  }
+
+  async function readAuthoredCssRules(rules: InspectorRule[], sources: StyleSources | undefined, width: number, signal?: AbortSignal) {
+    const entries = await Promise.all(authoredCssRules(rules, sources, width).map(async ({ rule, disabled }) => {
+      if (disabled) return { rule, reason: disabled };
+      try {
+        return { rule, destination: await readCssRule(rule, signal) };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        if (isGeneratedRuleError(reason)) return;
+        return { rule, reason };
+      }
+    }));
+    return entries.filter(entry => entry !== undefined);
+  }
+
+  async function readStyleSources(target: Selection, signal?: AbortSignal) {
+    const { file, line, column, expectedDigest } = selectedEdit(target);
+    const { sources } = await readInspector('server', { type: 'inspect-style-sources', file, line, column, expectedDigest }, signal);
+    const current = selectedEdit(target);
+    if (!sources || sources.digest !== expectedDigest || current.expectedDigest !== expectedDigest
+        || current.file !== file || current.line !== line || current.column !== column) {
+      throw new Error('Glide could not read the current style sources.');
+    }
+    return sources;
+  }
+
+  function stagedTailwindValues(target: Selection, breakpoint?: string, state?: StyleState) {
+    const ref = sourceRef(target.source);
+    return ref ? staged.tailwindValues(ref, breakpoint, state) : {};
+  }
+
+  function stagedStylexValues(target: Selection, destination: { source: { variable: string; key: string };
+    condition: { pseudo?: string; media?: string } }) {
+    const ref = sourceRef(target.source);
+    return ref ? staged.stylexValues(ref, destination.source, destination.condition) : {};
+  }
+
+  async function writeDestinationStyles(target: Selection, context: DestinationContext, styles: Partial<Record<StyleProperty, string>>) {
+    const properties = Object.keys(styles);
+    if (!properties.length) return;
+    if (context.sources && selectedEdit(target).expectedDigest !== context.sources.digest) {
+      throw new Error('The style sources changed. Wait for Properties to refresh.');
+    }
+    const destination = resolveStyleDestination(context, properties[0]);
+    for (const property of properties) {
+      const reason = destinationReadOnly(destination, property, context.state);
+      if (reason) throw new Error(reason);
+      if (destination?.kind === 'inline' && importantCssRule(context, property)) {
+        throw new Error(`An authored !important rule overrides inline ${camelToKebab(property)}.`);
+      }
+    }
+    if (!destination) return;
+    switch (destination.kind) {
+      case 'inline': return writeStyles(target, styles);
+      case 'css': return writeCssStyles(target, destination.destination, styles);
+      case 'tailwind':
+        validateStyles(styles);
+        return editProperties(target, { type: 'style', value: styles, authoringRepresentation: 'tailwind',
+          breakpoint: destination.breakpoint, pseudoState: destination.state }, () => {});
+      case 'stylex':
+        validateStyles(styles);
+        return editProperties(target, { type: 'stylex', variable: destination.source.variable,
+          key: destination.source.key, styles, condition: destination.condition }, () => {});
+    }
   }
 
   function cssValues(destination: CssDestination) {
@@ -641,13 +746,17 @@ export function createEditorSession(config: EditorConfig, location: Location) {
 
   async function applyInlineMigration(target: Selection, edits: StagedEdit[]) {
     migrationSource(target);
-    await submit({ type: 'batch-edit', edits }, () => { refreshRulesAfterMigration = true; });
+    await submit({ type: 'batch-edit', edits }, () => {});
   }
 
   async function writeCssStyles(target: Selection, destination: CssDestination, styles: Partial<Record<StyleProperty, string>>) {
     selectedEdit(target);
     validateStyles(styles);
     const { rule: { selector, media }, source } = destination;
+    for (const property of Object.keys(styles)) {
+      const reason = source.readOnly?.[camelToKebab(property)] ?? source.readOnly?.[property];
+      if (reason) throw new Error(reason);
+    }
     const inline = inlineDeclarations(target.inlineStyle);
     const blocked = Object.keys(styles).map(camelToKebab).filter(property => inlineOverrides(inline, property, source.important));
     if (blocked.length) {
@@ -838,7 +947,12 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     try {
       await submit({ type: action }, (_remaps, files) => {
         if (!files.length) return;
-        for (const file of files) restoredFiles.add(canonical(file.path));
+        for (const file of files) {
+          restoredFiles.add(canonical(file.path));
+          // Hot reload may keep the page's stamps when the restore moved no element; the tree reply checks that.
+          requested.delete(canonical(file.path));
+          requestSource(canonical(file.path));
+        }
         // The restored snapshots do not have selection remaps. Discard old source positions.
         remapsWaitingForRender = [];
         restoreIndex = undefined;
@@ -1232,7 +1346,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     },
     writeStyles,
     writeText,
-    styleRules, readInlineStyles, inlineValues, readCssRule, cssValues, writeCssStyles, resetInlineStyle,
+    styleRules, readStyleSources, readAuthoredCssRules, writeDestinationStyles, stagedStylexValues, stagedTailwindValues, readInlineStyles, inlineValues, readCssRule, cssValues, writeCssStyles, resetInlineStyle,
     previewInlineMigration, applyInlineMigration,
     writeSelectedStyles, batchStyle,
     sourceDigest(file: string) { return digests.get(canonical(file)); },

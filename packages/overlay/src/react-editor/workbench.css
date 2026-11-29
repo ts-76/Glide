@@ -416,6 +416,14 @@ body { margin: 0; }
   white-space: nowrap;
 }
 .inspector-row small { margin-inline-start: 3px; font-size: 10px; }
+.inspector-source-row { align-items: center; }
+.inspector-source-row > span { padding-block-start: 0; line-height: 13px; }
+.inspector-source-row small {
+  display: block;
+  overflow: hidden;
+  margin-inline-start: 0;
+  text-overflow: ellipsis;
+}
 .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
 .sizing-fields { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1fr); gap: 6px; }
 .metric-control {

@@ -159,7 +159,7 @@ function ModeSizeRow({ axis, label, sizing, stylesForValue, onModeSaved, ...cont
 }) {
   const { selection, disabled } = context;
   const mode = sizeMode(sizing, axis);
-  const { error, pending, saveStyles } = useStyleAction({ ...context, property: axis, label });
+  const { error, pending, reason, saveStyles } = useStyleAction({ ...context, property: axis, label });
   function changeMode(next: SizeMode) {
     const computed = selection.styles[axis];
     const fixed = computed?.endsWith('px') ? computed : Math.max(0, Math.round(selection.size[axis])) + 'px';
@@ -168,13 +168,13 @@ function ModeSizeRow({ axis, label, sizing, stylesForValue, onModeSaved, ...cont
     });
   }
   return (
-    <div className="inspector-row">
+    <div className="inspector-row" title={reason}>
       <span>{label}</span>
       <div>
         <div className="sizing-fields">
           <Selector label={label + ' mode'} isLabelHidden size="sm" width="100%"
             options={mode === 'source' ? sizeOptionsWithSource : sizeOptions}
-            value={mode} isDisabled={disabled || pending} isLoading={pending}
+            value={mode} isDisabled={disabled || pending || !!reason} isLoading={pending}
             onChange={next => {
               if (next === 'fixed' || next === 'hug' || next === 'fill') changeMode(next);
             }} />
@@ -221,7 +221,7 @@ function TextRow({ editor, selection, disabled }: FieldContext) {
 }
 
 function GradientBuilder(context: FieldContext) {
-  const { value, error, pending, save } = useStyleAction({ ...context, property: 'backgroundImage', label: 'Gradient' });
+  const { value, error, pending, reason, save } = useStyleAction({ ...context, property: 'backgroundImage', label: 'Gradient' });
   const [kind, setKind] = useState('linear');
   const [angle, setAngle] = useState('135');
   const [start, setStart] = useState('#5d7df6');
@@ -229,9 +229,9 @@ function GradientBuilder(context: FieldContext) {
   const gradient = kind === 'radial' ? `radial-gradient(circle, ${start}, ${end})`
     : `linear-gradient(${angle}deg, ${start}, ${end})`;
   const valid = CSS.supports('background-image', gradient);
-  const disabled = context.disabled || pending;
+  const disabled = context.disabled || pending || !!reason;
   return (
-    <details className="inspector-details">
+    <details className="inspector-details" title={reason}>
       <summary>Build gradient</summary>
       <div className="inspector-details-content">
         <div className="inspector-gradient" style={{ backgroundImage: valid ? gradient : undefined }} aria-hidden="true" />
@@ -267,16 +267,16 @@ function GradientBuilder(context: FieldContext) {
 }
 
 function ShadowBuilder(context: FieldContext) {
-  const { pending, error, save } = useStyleAction({ ...context, property: 'boxShadow', label: 'Box shadow' });
+  const { pending, error, reason, save } = useStyleAction({ ...context, property: 'boxShadow', label: 'Box shadow' });
   const [dimensions, setDimensions] = useState(['0', '4', '12', '0']);
   const [color, setColor] = useState('#000000');
   const [alpha, setAlpha] = useState(18);
   const shadow = `${dimensions.map(value => value.trim() + 'px').join(' ')} ${color}${Math.round(alpha * 255 / 100).toString(16).padStart(2, '0')}`;
   const valid = dimensions.every(value => value.trim() !== '') && CSS.supports('box-shadow', shadow);
-  const disabled = context.disabled || pending;
+  const disabled = context.disabled || pending || !!reason;
 
   return (
-    <details className="inspector-details">
+    <details className="inspector-details" title={reason}>
       <summary>Build shadow</summary>
       <div className="inspector-details-content">
         {['Shadow X', 'Shadow Y', 'Blur', 'Spread'].map((label, index) => (

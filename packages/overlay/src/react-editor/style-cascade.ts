@@ -19,3 +19,11 @@ export function declarationProperties(property: string, value: string) {
   style.setProperty(property, value);
   return style.length ? Array.from(style) : [property];
 }
+
+const logical: Record<string, string> = { top: 'block-start', bottom: 'block-end', left: 'inline-start', right: 'inline-end' };
+/** The physical property and its logical twin for horizontal writing: `padding-block` also sets `padding-top`. */
+export function equivalentProperties(property: string) {
+  const match = /^(padding|margin)-(top|bottom|left|right)$/.exec(property) ?? /^()(top|bottom|left|right)$/.exec(property);
+  if (!match) return [property];
+  return [property, match[1] ? `${match[1]}-${logical[match[2]]}` : `inset-${logical[match[2]]}`];
+}

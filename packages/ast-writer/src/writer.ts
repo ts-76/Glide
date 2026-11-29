@@ -9,8 +9,9 @@ import { mutateProp } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
+import { mutateStylex, printStylexEdits, stylexSources } from './stylex.js';
 import { mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
-  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, computeNodeHash, type MutationScope, type TailwindTheme as CoreTailwindTheme } from '@srivarsank/core';
+  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, computeNodeHash, type MutationScope, type StylexChange, type TailwindTheme as CoreTailwindTheme } from '@srivarsank/core';
 
 const traverse = (traverseModule as any).default || traverseModule;
 const generate = (_generate as any).default || _generate;
@@ -812,7 +813,7 @@ export interface JSXMutation extends MutationScope {
   line: number;
   column: number;
   hash?: string;
-  change: StructuralChange & MutationScope & { property?: string; value?: any; scope?: string; layoutPosition?: string; wholeLiteral?: boolean;
+  change: StructuralChange & MutationScope & Partial<Omit<StylexChange, 'type'>> & { property?: string; value?: any; scope?: string; layoutPosition?: string; wholeLiteral?: boolean;
     removeEmptyAttribute?: boolean;
     /** Edit one cva variant option instead of the element's own classes. */
     variant?: VariantOption };
@@ -858,6 +859,7 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
     }
     return nodes[originalNodes.indexOf(node)];
   });
+  const stylexEdits = new Map<t.ObjectProperty, Set<string>>();
   operations.forEach((op, index) => {
     const scope = scopes.get(targets[index]);
     const change = { ...op.change, breakpoint: op.breakpoint ?? op.change.breakpoint,
@@ -882,6 +884,27 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
           for (const [property, value] of Object.entries(change.value || {})) mutateClass(targets[index], property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
         } else mutateStyle(targets[index], change.value, scope);
         break;
+      case 'stylex': {
+        const { variable, key, styles, condition } = change;
+        if (typeof variable !== 'string' || !variable || typeof key !== 'string' || !key
+          || !styles || typeof styles !== 'object' || Array.isArray(styles)
+          || !Object.keys(styles).length || Object.values(styles).some(value => value !== null && typeof value !== 'string')
+          || (condition !== undefined && (!condition || typeof condition !== 'object' || Array.isArray(condition)
+            || Object.entries(condition).some(([name, value]) => !['pseudo', 'media'].includes(name) || typeof value !== 'string' || !value.trim())))) {
+          throw new Error('UNSUPPORTED_OPERATION: Expected a StyleX reference, style values, and optional media or pseudo condition.');
+        }
+        const refs = stylexSources(ast, targets[index].openingElement);
+        const matches = refs.filter(ref => ref.variable === variable && ref.key === key);
+        const ref = matches.find(ref => ref.editable && !ref.conditional);
+        if (!ref) throw new Error(`UNSUPPORTED_OPERATION: ${matches[0]?.reason ?? 'The selected StyleX reference is unavailable.'}`);
+        for (const [property, value] of Object.entries(styles)) {
+          const entry = mutateStylex(ast, ref, property, value, condition);
+          const properties = stylexEdits.get(entry) ?? new Set<string>();
+          properties.add(property);
+          stylexEdits.set(entry, properties);
+        }
+        break;
+      }
       case 'remove-style':
         removeInlineStyles(targets[index], change.value, scope, change.removeEmptyAttribute === true);
         break;
@@ -925,7 +948,7 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
         }
     }
   });
-  const code = printEdited(source, ast);
+  const code = stylexEdits.size ? printStylexEdits(source, ast, stylexEdits, printEdited) : printEdited(source, ast);
   const survivingNodes = jsxNodes(ast);
   const checked = babelParse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
   const locations: { line: number; column: number; hash: string }[] = [];

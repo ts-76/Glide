@@ -1,14 +1,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { inspectInlineStyles, transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
-import { loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AnnotationFileChange, type SourcePreviewResult, type TailwindTheme } from '@srivarsank/core';
+import { cssModuleSources, inspectInlineStyles, stylexPropertyValues, stylexSources, tailwindClassProperties, transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
+import { lengthToPx, loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AnnotationFileChange, type SourcePreviewResult, type StyleSources, type TailwindTheme } from '@srivarsank/core';
+import { readAstroClassAt } from '@srivarsank/adapter-astro';
+import { readSvelteClassAt } from '@srivarsank/adapter-svelte';
+import { readVueClass } from '@srivarsank/adapter-vue';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
 import { sourcePreview } from './source-preview.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
-import { editableStylesheet, inspectCssRule, parseStylesheet, transformCssRules, type CssRuleTarget } from './css-rule-mutations.js';
+import { editableStylesheet, inspectCssRule, listCssModuleRules, parseStylesheet, transformCssRules, type CssRuleTarget } from './css-rule-mutations.js';
 
 export function contentDigest(content: string): string {
   return createHash('sha256').update(content).digest('hex');
@@ -53,6 +56,29 @@ export interface MutationResult {
 const PREVIEW_SOURCE_BYTES = 512 * 1024;
 const DECLARATION_BYTES = 32 * 1024;
 
+function cssModuleSelector(local: string): string {
+  if (local === '-') return '.\\-';
+  return '.' + local.replace(/^(-?)([0-9])|[^\w\u0080-\u{10ffff}-]/gu, (char, hyphen, digit) =>
+    (hyphen ?? '') + '\\' + (digit ?? char).codePointAt(0)!.toString(16) + ' ');
+}
+
+function templateClassProperties(file: string, code: string, line: number, column: number, theme: TailwindTheme) {
+  const extension = path.extname(file).toLowerCase();
+  let classes: string | null;
+  try {
+    classes = extension === '.vue' ? readVueClass(code, `vue:${line}:${column}`)
+      : extension === '.svelte' ? readSvelteClassAt(code, line, column)
+      : readAstroClassAt(code, line, column);
+  } catch {
+    return [];
+  }
+  if (!classes) return [];
+  // Feed the already extracted literal to the JSX utility classifier without reinterpreting it as code.
+  const literal = JSON.stringify(classes);
+  return tailwindClassProperties(`<div className={${literal}} />`, 1, 1, theme)
+    .map(entry => ({ ...entry, origin: 'literal' as const }));
+}
+
 interface BufferState {
   file: string;
   before: string;
@@ -90,7 +116,7 @@ export class MutationService {
         if (!operations.length || operations.length > MAX_STAGED_OPERATIONS) {
           throw new Error(`PREVIEW_LIMIT: Review 1–${MAX_STAGED_OPERATIONS} edits at a time.`);
         }
-        if (operations.some(op => !['style', 'text', 'remove-style', 'append-class', 'css-rule'].includes(op.change?.type))) {
+        if (operations.some(op => !['style', 'text', 'remove-style', 'append-class', 'css-rule', 'stylex'].includes(op.change?.type))) {
           throw new Error('UNSUPPORTED_OPERATION: Review supports style and text edits.');
         }
         const { buffers } = this.prepare(operations, undefined, true);
@@ -143,7 +169,7 @@ export class MutationService {
     return run;
   }
 
-  private inspectSource<T extends { declarations: Record<string, string> }>(
+  private inspectSource<T extends object>(
     relativeFile: string, fileType: RegExp, read: (code: string, digest: string, file: string) => T,
   ) {
     const file = this.paths.sourceFile(relativeFile);
@@ -153,8 +179,9 @@ export class MutationService {
     if (Buffer.byteLength(code) > PREVIEW_SOURCE_BYTES) throw new Error('PREVIEW_LIMIT: The source file is too large to inspect.');
     const digest = contentDigest(code);
     const result = read(code, digest, file);
-    if (Buffer.byteLength(JSON.stringify(result.declarations)) > DECLARATION_BYTES) {
-      throw new Error('PREVIEW_LIMIT: The declarations are too large to inspect.');
+    const hasDeclarations = 'declarations' in result;
+    if (Buffer.byteLength(JSON.stringify(hasDeclarations ? result.declarations : result)) > DECLARATION_BYTES) {
+      throw new Error(`PREVIEW_LIMIT: The ${hasDeclarations ? 'declarations are' : 'style source is'} too large to inspect.`);
     }
     return { file, digest, ...result };
   }
@@ -174,6 +201,42 @@ export class MutationService {
       if (digest !== target?.expectedDigest) throw new Error('STALE_DIGEST: Reload the source and select the layer again.');
       return inspectInlineStyles(code, target.line, target.column);
     });
+  }
+
+  inspectStyleSources(file: string, target: { line: number; column: number; expectedDigest: string }): StyleSources {
+    const { line, column, expectedDigest } = target;
+    const { digest, sources } = this.inspectSource(file, /\.(?:[jt]sx?|vue|svelte|astro|html)$/i, (code, digest, canonical) => {
+      if (digest !== expectedDigest) throw new Error('STALE_DIGEST: Reload the source and select the layer again.');
+      if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) {
+        throw new Error('INVALID_TARGET: Source coordinates are missing.');
+      }
+      const theme = loadTailwindTheme(this.projectRoot);
+      const available = theme.version !== null || ['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'].some(extension =>
+        fs.statSync(path.join(this.projectRoot, `tailwind.config.${extension}`), { throwIfNoEntry: false })?.isFile());
+      const breakpoints = [...theme.breakpoints].flatMap(([name, value]) => {
+        const minWidth = lengthToPx(value);
+        return minWidth !== null && Number.isFinite(minWidth) ? [{ name, minWidth }] : [];
+      }).sort((a, b) => a.minWidth - b.minWidth);
+      const jsx = !isTemplateFile(canonical);
+      const sources: Omit<StyleSources, 'digest'> = {
+        tailwind: { available, version: theme.version, breakpoints,
+          classes: jsx ? tailwindClassProperties(code, line, column, theme)
+            : templateClassProperties(canonical, code, line, column, theme) },
+        stylex: jsx ? stylexSources(code, line, column).map(ref => ({
+          variable: ref.variable, key: ref.key, order: ref.order, conditional: ref.conditional,
+          editable: ref.editable, reason: ref.reason, values: stylexPropertyValues(code, ref),
+        })) : [],
+        cssModules: jsx ? cssModuleSources(code, line, column).map(({ importPath, ...ref }) => {
+          const modulePath = path.resolve(path.dirname(canonical), importPath);
+          const selector = cssModuleSelector(ref.local);
+          const module = this.inspectSource(modulePath, /\.module\.(?:css|scss)$/i, (source, _digest, moduleFile) =>
+            ({ rules: ref.editable ? listCssModuleRules(source, selector, moduleFile) : [] }));
+          return { ...ref, file: path.relative(this.projectRoot, module.file).split(path.sep).join('/'), selector, rules: module.rules };
+        }) : [],
+      };
+      return { sources };
+    });
+    return { digest, ...sources };
   }
 
   restoreHistory(transactionId: string, history: HistoryStore, action: 'undo' | 'redo' | number): Promise<MutationResult> {

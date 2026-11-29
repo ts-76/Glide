@@ -1,4 +1,4 @@
-import { MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type SourcePreviewFile, type SourcePreviewResult } from '@srivarsank/core';
+import { MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type SourcePreviewFile, type StylexChange, type StyleState, type SourcePreviewResult } from '@srivarsank/core';
 
 export interface StagedEdit {
   file: string;
@@ -7,6 +7,8 @@ export interface StagedEdit {
   column: number;
   hash?: string | null;
   change: { type: 'style'; value: Record<string, string>; authoringRepresentation: 'inline' }
+    | { type: 'style'; value: Record<string, string>; authoringRepresentation: 'tailwind'; breakpoint?: string; pseudoState?: StyleState }
+    | StylexChange
     | { type: 'remove-style'; value: string[]; removeEmptyAttribute?: boolean }
     | { type: 'css-rule'; value: { selector: string; media: string | null; property: string; value: string | null; moveToEnd?: boolean; createBase?: boolean } }
     | { type: 'append-class'; value: string }
@@ -54,7 +56,7 @@ export function createStagedChanges(options: {
   function show(draft: Draft) {
     const { change } = draft.edit;
     for (const target of draft.targets) {
-      if (change.type === 'style') {
+      if (change.type === 'style' && change.authoringRepresentation === 'inline') {
         options.postToPreview({ type: 'glide:preview-style', sourceId: target.source, instanceId: target.instanceId,
           styles: change.value, channel: 'staged' });
       } else if (change.type === 'text') {
@@ -67,8 +69,12 @@ export function createStagedChanges(options: {
   }
 
   function keyOf(edit: StagedEdit, kind = edit.change.type) {
-    const scope = edit.change.type === 'css-rule'
-      ? [edit.change.value.selector, edit.change.value.media, edit.change.value.property] : [];
+    const { change } = edit;
+    const scope = change.type === 'css-rule'
+      ? [change.value.selector, change.value.media, change.value.property]
+      : change.type === 'style' && change.authoringRepresentation === 'tailwind'
+        ? ['tailwind', change.breakpoint, change.pseudoState]
+        : change.type === 'stylex' ? [change.variable, change.key, change.condition?.pseudo, change.condition?.media] : [];
     return JSON.stringify([edit.file, edit.line, edit.column, kind, ...scope]);
   }
 
@@ -87,7 +93,13 @@ export function createStagedChanges(options: {
       const existing = next.get(key);
       const change = edit.change;
       let nextChange = change;
-      if (change.type === 'style' || change.type === 'remove-style') {
+      if (change.type === 'stylex' && existing?.edit.change.type === 'stylex') {
+        nextChange = { ...change, styles: { ...existing.edit.change.styles, ...change.styles } };
+      } else if (change.type === 'style' && change.authoringRepresentation === 'tailwind') {
+        if (existing?.edit.change.type === 'style') {
+          nextChange = { ...change, value: { ...existing.edit.change.value, ...change.value } };
+        }
+      } else if (change.type === 'style' || change.type === 'remove-style') {
         const properties = change.type === 'style' ? Object.keys(change.value) : change.value;
         const opposite = keyOf(edit, change.type === 'style' ? 'remove-style' : 'style');
         const prior = next.get(opposite);
@@ -155,10 +167,24 @@ export function createStagedChanges(options: {
     for (const draft of drafts.values()) {
       if (draft.edit.file !== edit.file || draft.edit.line !== edit.line || draft.edit.column !== edit.column) continue;
       const { change } = draft.edit;
-      if (change.type === 'style') Object.assign(values, change.value);
+      if (change.type === 'style' && change.authoringRepresentation === 'inline') Object.assign(values, change.value);
       else if (change.type === 'remove-style') for (const property of change.value) values[property] = null;
     }
     return values;
+  }
+
+  function tailwindValues(edit: Pick<StagedEdit, 'file' | 'line' | 'column'>, breakpoint?: string, pseudoState?: StyleState) {
+    const key = keyOf({ ...edit, expectedDigest: '',
+      change: { type: 'style', authoringRepresentation: 'tailwind', breakpoint, pseudoState, value: {} } });
+    const change = drafts.get(key)?.edit.change;
+    return change?.type === 'style' ? change.value : {};
+  }
+
+  function stylexValues(edit: Pick<StagedEdit, 'file' | 'line' | 'column'>, source: Pick<StylexChange, 'variable' | 'key'>,
+    condition: StylexChange['condition']) {
+    const key = keyOf({ ...edit, expectedDigest: '', change: { type: 'stylex', ...source, condition, styles: {} } });
+    const change = drafts.get(key)?.edit.change;
+    return change?.type === 'stylex' ? change.styles : {};
   }
 
   function replay(resolveInstance?: (source: string, knownInstance: string) => string | undefined) {
@@ -224,7 +250,7 @@ export function createStagedChanges(options: {
     setMode(mode: Mode) {
       if (!drafts.size && !state.applying) update({ mode });
     },
-    stage, stageMany, cssValues, inlineValues, review, apply, replay,
+    stage, stageMany, cssValues, inlineValues, stylexValues, tailwindValues, review, apply, replay,
     discard() {
       if (!state.applying && drafts.size) clear(false);
     },

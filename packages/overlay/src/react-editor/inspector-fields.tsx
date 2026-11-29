@@ -17,6 +17,7 @@ export interface FieldContext {
     read(property: StyleProperty): string | undefined;
     write(property: StyleProperty, value: string): Promise<void>;
     writeMany?(styles: Partial<Record<StyleProperty, string>>): Promise<void>;
+    reason?(property: StyleProperty): string | undefined;
     scoped?: boolean;
     canReset?(property: StyleProperty): boolean;
     reset?(property: StyleProperty): Promise<void>;
@@ -31,6 +32,7 @@ type StyleCommand = ({ resolveStyles(): StyleValues } | { reset: true }) & { onS
 export function useStyleAction({ editor, selection, property, styleAccess }: FieldProps) {
   const authoredSize = property === 'width' || property === 'height' ? selection.sizing[property] : '';
   const observed = styleAccess?.read(property) ?? (authoredSize || selection.styles[property] || '');
+  const reason = styleAccess?.reason?.(property);
   const [value, showPendingValue] = useOptimistic(observed);
   const [error, action, pending] = useActionState(async (_: string | null, command: StyleCommand) => {
     try {
@@ -51,11 +53,13 @@ export function useStyleAction({ editor, selection, property, styleAccess }: Fie
     }
   }, null);
   return {
-    value, error, pending,
+    value, error, pending, reason,
     save(resolveValue: () => string, onSaved?: () => void) {
+      if (reason) return;
       startTransition(() => action({ resolveStyles: () => ({ [property]: resolveValue() }), onSaved }));
     },
     saveStyles(resolveStyles: () => StyleValues, onSaved?: () => void) {
+      if (reason) return;
       startTransition(() => action({ resolveStyles, onSaved }));
     },
     reset: styleAccess?.reset && styleAccess.canReset?.(property)
@@ -114,11 +118,11 @@ export function StyleInput({ axis, format = 'length', placeholder, stylesForValu
   placeholder?: string;
   stylesForValue?(value: string): StyleValues;
 }) {
-  const { value, pending, error, saveStyles, reset } = useStyleAction(props);
+  const { value, pending, error, reason, saveStyles, reset } = useStyleAction(props);
   const [draft, setDraft] = useState<string | null>(null);
   const observed = inputValue(value, format);
   const visual = draft ?? observed;
-  const disabled = props.disabled || pending;
+  const disabled = props.disabled || pending || !!reason;
   const dirty = draft !== null && draft.trim() !== observed;
   const color = format === 'color' && visual !== 'Mixed'
     ? parseColor(visual) ?? parseColor(props.selection.styles[props.property] ?? '') : null;
@@ -144,7 +148,7 @@ export function StyleInput({ axis, format = 'length', placeholder, stylesForValu
   }
 
   return (
-    <div className="metric-field">
+    <div className="metric-field" title={reason}>
       <div className="metric-control" data-prefixed={!!axis} data-color={format === 'color'} data-reset={!!reset}>
         {axis && <span className="metric-axis" aria-hidden="true">{axis}</span>}
         {format === 'color' && <input type="color" className="inspector-swatch" aria-label={props.label + ' picker'}
@@ -175,11 +179,11 @@ export function StyleSelect({ options, placeholder, ...props }: FieldProps & {
   options: { value: string; label: string }[];
   placeholder?: string;
 }) {
-  const { value, pending, error, save, reset } = useStyleAction(props);
-  const disabled = props.disabled || pending;
+  const { value, pending, error, reason, save, reset } = useStyleAction(props);
+  const disabled = props.disabled || pending || !!reason;
   const current = value === 'flex-start' ? 'start' : value === 'flex-end' ? 'end' : value;
   return (
-    <div className="inspector-row">
+    <div className="inspector-row" title={reason}>
       <span>{props.label}</span>
       <div>
         <div className="metric-control" data-reset={!!reset}>

@@ -32,3 +32,4 @@ export { getAnnotationPoint } from './annotation-anchor.js';
 export * from './canvas-gestures.js';
 export { buildBridgeScript } from './preview-bridge.js';
 export { sectioningTags, textTags } from './html-tags.js';
+export * from './style-sources.js';
