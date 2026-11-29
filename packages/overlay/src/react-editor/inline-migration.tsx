@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { Selector } from '@astryxdesign/core/Selector';
 import { camelToKebab, type InspectorRule } from '@srivarsank/core';
-import type { InspectorSource, Selection } from './editor-model.js';
+import type { InlineMigrationDestination, InspectorSource, Selection } from './editor-model.js';
 import type { EditorSession } from './session.js';
 import { SourceDiff } from './staged-controls.js';
 
@@ -10,30 +10,47 @@ function ruleKey(rule: InspectorRule) {
   return JSON.stringify([rule.file, rule.selector]);
 }
 
-export function InlineMigration({ editor, selection, rules, disabled }: {
-  editor: EditorSession; selection: Selection; rules: readonly InspectorRule[]; disabled: boolean;
+const newRule = 'new';
+const newClass = 'new-class';
+
+export function InlineMigration({ editor, selection, rules, stylesheets, disabled }: {
+  editor: EditorSession; selection: Selection; rules: readonly InspectorRule[]; stylesheets: readonly string[]; disabled: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [source, setSource] = useState<InspectorSource>();
   const [keys, setKeys] = useState<string[]>([]);
-  const [destination, setDestination] = useState('');
+  const [choice, setChoice] = useState('');
+  const [stylesheet, setStylesheet] = useState('');
+  const [classChoice, setClassChoice] = useState('');
   const [review, setReview] = useState<Awaited<ReturnType<EditorSession['previewInlineMigration']>>>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const base = rules.filter(rule => rule.media === null);
-  const rule = base.find(rule => ruleKey(rule) === destination);
+  const rule = base.find(rule => ruleKey(rule) === choice);
+  const file = stylesheets.includes(stylesheet) ? stylesheet : stylesheets.length === 1 ? stylesheets[0] : '';
+  const existingBase = new Set(base.filter(rule => rule.file === file).map(rule => rule.selector));
+  const mediaClasses = [...new Set(rules.filter(rule => rule.file === file && rule.media !== null
+    && /^\.[a-zA-Z_][\w-]{0,126}$/.test(rule.selector) && !existingBase.has(rule.selector)
+    && source?.staticClasses?.includes(rule.selector.slice(1))).map(rule => rule.selector))];
+  const selector = classChoice === newClass || mediaClasses.includes(classChoice) ? classChoice
+    : mediaClasses.length === 1 ? mediaClasses[0] : newClass;
+  const destination: InlineMigrationDestination | undefined = rule ? { kind: 'existing', rule }
+    : choice === newRule && file ? { kind: 'new', file, ...(selector !== newClass && { selector }) } : undefined;
 
   function reset() {
     setSource(undefined);
     setKeys([]);
-    setDestination('');
+    setChoice('');
+    setStylesheet('');
+    setClassChoice('');
     setReview(undefined);
     setError('');
   }
 
   async function open() {
     reset();
-    if (base.length === 1) setDestination(ruleKey(base[0]));
+    if (base.length === 1) setChoice(ruleKey(base[0]));
+    else if (!base.length && stylesheets.length) setChoice(newRule);
     dialog.current?.showModal();
     setBusy(true);
     try {
@@ -50,11 +67,11 @@ export function InlineMigration({ editor, selection, rules, disabled }: {
   }
 
   async function preview() {
-    if (!source || !rule) return;
+    if (!source || !destination) return;
     setBusy(true);
     setError('');
     try {
-      setReview(await editor.previewInlineMigration(selection, source, rule, keys));
+      setReview(await editor.previewInlineMigration(selection, source, destination, keys));
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Glide could not prepare the source diff.');
     } finally {
@@ -91,11 +108,21 @@ export function InlineMigration({ editor, selection, rules, disabled }: {
           <Button label="Cancel" size="sm" variant="ghost" isDisabled={busy} onClick={() => dialog.current?.close()} />
         </header>
         <div className="staged-review" aria-busy={busy}>
-          {!base.length && <p>Add a base CSS rule that matches this layer before moving styles.</p>}
-          {!review && base.length > 0 && <Selector label="Base CSS rule" size="sm" width="100%"
-            value={destination} isDisabled={busy}
-            options={base.map(rule => ({ value: ruleKey(rule), label: `${rule.selector} · ${rule.file.split(/[\\/]/).at(-1)}` }))}
-            onChange={value => setDestination(value ?? '')} />}
+          {!base.length && !stylesheets.length && <p>Load a project stylesheet to create a base CSS rule.</p>}
+          {!review && (base.length > 0 || stylesheets.length > 0) && <Selector label="Base CSS rule" size="sm" width="100%"
+            value={choice} isDisabled={busy}
+            options={[...base.map(rule => ({ value: ruleKey(rule), label: `${rule.selector} · ${rule.file.split(/[\\/]/).at(-1)}` })),
+              ...(stylesheets.length ? [{ value: newRule, label: 'New base CSS rule…' }] : [])]}
+            onChange={value => setChoice(value ?? '')} />}
+          {!review && choice === newRule && <>
+            <Selector label="Stylesheet" size="sm" width="100%" value={file} isDisabled={busy}
+              options={stylesheets.map(value => ({ value, label: value }))}
+              onChange={value => { setStylesheet(value ?? ''); setClassChoice(''); }} />
+            {file && <Selector label="Class for new rule" size="sm" width="100%" value={selector} isDisabled={busy}
+              options={[{ value: newClass, label: 'New class for this layer' },
+                ...mediaClasses.map(value => ({ value, label: `Reuse ${value}` }))]}
+              onChange={value => setClassChoice(value ?? '')} />}
+          </>}
           {!review && source && <fieldset className="inline-migration-fields" disabled={busy}>
             <legend>Declarations to move</legend>
             {Object.entries(source.declarations).map(([property, value]) => (
@@ -117,7 +144,7 @@ export function InlineMigration({ editor, selection, rules, disabled }: {
             <Button label="Apply migration" size="sm" variant="primary" isLoading={busy}
               isDisabled={busy || disabled || !review.files.length} onClick={() => void apply()} />
           </> : <Button label="Review changes" size="sm" variant="primary" isLoading={busy}
-            isDisabled={busy || disabled || !source || !rule || !keys.length} onClick={() => void preview()} />}
+            isDisabled={busy || disabled || !source || !destination || !keys.length} onClick={() => void preview()} />}
         </footer>
       </div>
     </dialog>

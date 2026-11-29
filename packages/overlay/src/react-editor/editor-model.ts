@@ -81,12 +81,16 @@ export interface InspectorSource {
   declarations: Record<string, string>;
   important?: string[];
   textEditable?: boolean;
+  staticClasses?: string[];
 }
 
 export interface CssDestination {
   rule: InspectorRule;
   source: InspectorSource;
 }
+
+export type InlineMigrationDestination = { kind: 'existing'; rule: InspectorRule }
+  | { kind: 'new'; file: string; selector?: string };
 
 export type LayerDropPosition = 'before' | 'after' | 'inside';
 

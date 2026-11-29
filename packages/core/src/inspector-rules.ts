@@ -6,7 +6,7 @@ export interface InspectorRule {
   matchesViewport?: true;
 }
 
-export function inspectorRules(win: Window, element: Element): InspectorRule[] {
+export function inspectorRules(win: Window, element: Element, stylesheets?: string[]): InspectorRule[] {
   const result: InspectorRule[] = [];
   const seen = new Set<string>();
   function add(rules: CSSRuleList, file: string, media: string | null, matchesViewport = false) {
@@ -45,7 +45,11 @@ export function inspectorRules(win: Window, element: Element): InspectorRule[] {
       } catch { continue; }
     } else continue;
     if (!/\.css$/i.test(file) || file.length > 2048) continue;
-    try { add(sheet.cssRules, file, null); } catch { /* Cross-origin or inaccessible stylesheet. */ }
+    try {
+      const rules = sheet.cssRules;
+      if (stylesheets && stylesheets.length < 60 && !stylesheets.includes(file)) stylesheets.push(file);
+      add(rules, file, null);
+    } catch { /* Cross-origin or inaccessible stylesheet. */ }
   }
   return result;
 }

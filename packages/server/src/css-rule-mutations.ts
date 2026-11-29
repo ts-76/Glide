@@ -65,15 +65,33 @@ function checkDeclarationValue(property: string, value: unknown): asserts value 
   }
 }
 
+function createBaseRule(root: Root, target: CssRuleTarget): Rule {
+  if (target.media !== null || !/^\.[a-zA-Z_][\w-]*$/.test(target.selector) || target.selector.length > 128) {
+    throw new Error('INVALID_TARGET: A new base rule requires a simple class selector.');
+  }
+  if (root.nodes.some(node => node.type === 'rule' && node.selector.trim() === target.selector)) {
+    throw new Error('INVALID_TARGET: A base rule for this selector already exists. Select that rule.');
+  }
+  const rule = postcss.rule({ selector: target.selector });
+  // Keep responsive declarations later in the stylesheet.
+  const firstMedia = root.nodes.find(node => node.type === 'atrule' && node.name.toLowerCase() === 'media');
+  if (firstMedia) root.insertBefore(firstMedia, rule);
+  else root.append(rule);
+  return rule;
+}
+
 export function transformCssRules(source: string, changes: unknown[]): string {
   const root = postcss.parse(source);
   for (const value of changes) {
-    const change = value as CssRuleTarget & { property?: unknown; value?: unknown; moveToEnd?: unknown };
+    const change = value as CssRuleTarget & { property?: unknown; value?: unknown; moveToEnd?: unknown; createBase?: unknown };
     const property = change?.property;
     if (typeof property !== 'string' || !cssProperty.test(property) || property.length > 128) {
       throw new Error('INVALID_VALUE: A kebab-case CSS property is required.');
     }
-    const rule = findRule(root, change);
+    if (change.createBase === true && change.value === null) {
+      throw new Error('INVALID_VALUE: Add a declaration to create a base rule.');
+    }
+    const rule = change.createBase === true ? createBaseRule(root, change) : findRule(root, change);
     if (change.moveToEnd === true && change.media !== null) {
       throw new Error('INVALID_TARGET: Choose a base CSS rule for moved declarations.');
     }

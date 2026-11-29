@@ -563,6 +563,9 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
       case 'remove-style':
         removeInlineStyles(targets[index], change.value, scope, change.removeEmptyAttribute === true);
         break;
+      case 'append-class':
+        appendLayerClass(targets[index], change.value, scope);
+        break;
       case 'layout': {
         const styles = layoutStyles(change.value, change.layoutPosition);
         if (variants.length || change.authoringRepresentation === 'tailwind') {
@@ -684,13 +687,19 @@ function staticInlineStyles(node: t.JSXElement, scope?: BindingScope) {
 
 export function inspectInlineStyles(source: string, line: number, column: number) {
   const ast = babelParse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
-  let result: { declarations: Record<string, string>; textEditable: boolean } | undefined;
+  let result: { declarations: Record<string, string>; textEditable: boolean; staticClasses?: string[] } | undefined;
   traverse(ast, { JSXElement(path: { node: t.JSXElement; scope: BindingScope; stop(): void }) {
     const start = path.node.loc?.start;
     if (start?.line !== line || start.column + 1 !== column) return;
     const inline = staticInlineStyles(path.node, path.scope);
     const declarations = Object.fromEntries(Array.from(inline?.properties ?? [], ([key, prop]) => [key, prop.value]));
     result = { declarations, textEditable: hasWholeLiteralText(path.node) };
+    if (inline) {
+      try {
+        const attr = getStaticAttribute(path.node.openingElement, 'className', path.scope);
+        result.staticClasses = classLiteral(attr)?.value.split(/\s+/).filter(Boolean) ?? [];
+      } catch { /* A dynamic className cannot be assumed to apply on every render. */ }
+    }
     path.stop();
   } });
   if (!result) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${line}:${column}.`);
@@ -713,6 +722,26 @@ function removeInlineStyles(node: t.JSXElement, keys: unknown, scope?: BindingSc
   if (removeEmptyAttribute && !inline.expression.properties.length && !opening.attributes.some(t.isJSXSpreadAttribute) && !hasComments) {
     opening.attributes = opening.attributes.filter(attr => attr !== inline.attr);
   }
+}
+
+function appendLayerClass(node: t.JSXElement, name: unknown, scope?: BindingScope) {
+  if (typeof name !== 'string' || !/^glide-layer-[a-f0-9]{12}$/.test(name)) {
+    throw new Error('INVALID_VALUE: Expected a dedicated layer class.');
+  }
+  const opening = node.openingElement;
+  if (!t.isJSXIdentifier(opening.name) || !/^[a-z]/.test(opening.name.name)) {
+    throw new Error('UNSUPPORTED_OPERATION: Choose an intrinsic JSX element to add a class.');
+  }
+  if (opening.attributes.some(attr => t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'class' }))) {
+    throw new Error('UNSUPPORTED_OPERATION: Move styles manually on elements authored with a class attribute.');
+  }
+  const attr = getStaticAttribute(opening, 'className', scope);
+  const literal = classLiteral(attr);
+  if (literal) {
+    if (!literal.value.split(/\s+/).includes(name)) {
+      literal.value = [literal.value.trimEnd(), name].filter(Boolean).join(' ');
+    }
+  } else opening.attributes.push(t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(name)));
 }
 
 function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?: BindingScope): void {

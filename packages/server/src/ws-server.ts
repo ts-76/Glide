@@ -633,12 +633,13 @@ export class GlideServer {
                 return;
               }
 
-              if (message.type === 'inspect-css-rule' || message.type === 'inspect-inline-styles') {
+              if (['inspect-css-rule', 'inspect-inline-styles', 'inspect-stylesheet'].includes(message.type)) {
                 const { requestId } = message;
                 if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) return;
                 try {
                   const styles = message.type === 'inspect-css-rule'
                     ? this.mutations.inspectCssRule(message.file, { selector: message.selector, media: message.media })
+                    : message.type === 'inspect-stylesheet' ? this.mutations.inspectStylesheet(message.file)
                     : this.mutations.inspectInlineStyles(message.file, {
                       line: message.line, column: message.column, expectedDigest: message.expectedDigest,
                     });

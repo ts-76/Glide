@@ -91,7 +91,7 @@ export class MutationService {
         if (!operations.length || operations.length > MAX_STAGED_OPERATIONS) {
           throw new Error(`PREVIEW_LIMIT: Review 1–${MAX_STAGED_OPERATIONS} edits at a time.`);
         }
-        if (operations.some(op => !['style', 'text', 'remove-style', 'css-rule'].includes(op.change?.type))) {
+        if (operations.some(op => !['style', 'text', 'remove-style', 'append-class', 'css-rule'].includes(op.change?.type))) {
           throw new Error('UNSUPPORTED_OPERATION: Review supports style and text edits.');
         }
         const { buffers } = this.prepare(operations, undefined, true);
@@ -162,6 +162,10 @@ export class MutationService {
 
   inspectCssRule(file: string, target: CssRuleTarget) {
     return this.inspectSource(file, /\.css$/i, code => inspectCssRule(code, target));
+  }
+
+  inspectStylesheet(file: string) {
+    return this.inspectSource(file, /\.css$/i, () => ({ declarations: {} }));
   }
 
   inspectInlineStyles(file: string, target: { line: number; column: number; expectedDigest: string }) {

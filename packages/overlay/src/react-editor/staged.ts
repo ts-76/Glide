@@ -8,7 +8,8 @@ export interface StagedEdit {
   hash?: string | null;
   change: { type: 'style'; value: Record<string, string>; authoringRepresentation: 'inline' }
     | { type: 'remove-style'; value: string[]; removeEmptyAttribute?: boolean }
-    | { type: 'css-rule'; value: { selector: string; media: string | null; property: string; value: string | null; moveToEnd?: boolean } }
+    | { type: 'css-rule'; value: { selector: string; media: string | null; property: string; value: string | null; moveToEnd?: boolean; createBase?: boolean } }
+    | { type: 'append-class'; value: string }
     | { type: 'text'; value: string; wholeLiteral?: boolean };
 }
 

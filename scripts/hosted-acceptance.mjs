@@ -31,6 +31,8 @@ document.body.append(<button className="responsive">Responsive button</button>);
 document.body.append(<button className="conflict-a conflict-b">Overlapping rules</button>);
 document.body.append(<div className="size-parent"><button className="size-modes">Responsive size modes</button></div>);
 document.body.append(<button className="inline-conflict" style={{ width: '140px', height: '30px', margin: '4px' }}>Inline priority</button>);
+document.body.append(<button className="media-only" style={{ width: '160px' }}>Media-only base</button>);
+document.body.append(<button style={{ height: '44px', padding: '8px' }}>No class base</button>);
 globalThis.h = h;
 import('./Panel.tsx');
 `);
@@ -47,6 +49,7 @@ fs.writeFileSync(path.join(project, 'responsive.css'), `
   .responsive { width: 120px; height: 36px; }
   .size-modes { margin-left: 18px; }
   .inline-conflict { width: 100px; height: 40px !important; margin-left: 10px; }
+  .media-only { width: 80px; }
   .conflict-a { width: 90px; }
   .conflict-b { width: 100px; }
 }
@@ -308,6 +311,8 @@ try {
   await height.press('Enter');
   await waitForSource(css => css.includes('height: 51px !important;'), 'edit an existing important declaration', 'responsive.css');
   await expectValue('Height', '51px');
+  const conflictFrame = await (await conflict.elementHandle()).ownerFrame();
+  await conflictFrame.waitForFunction(() => getComputedStyle(document.querySelector('.inline-conflict')).height === '51px');
   assert.deepEqual(await conflict.evaluate(dimensions), ['140px', '51px']);
   console.log('PASS: overridden values stay accurate, blocked edits do not write, and existing important declarations remain editable');
 
@@ -342,6 +347,57 @@ try {
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await waitForSource(code => code === beforeMoveInline && read('responsive.css') === beforeMoveCss, 'one Undo restores both files');
   console.log('PASS: reviewed inline migration, cancellation, responsive visibility and one-step undo');
+
+  await setViewport('Mobile');
+  const mediaOnly = workbenchFrame.getByRole('button', { name: 'Media-only base', exact: true });
+  await mediaOnly.click();
+  await expectTarget('Auto · .media-only · (width <= 600px)');
+  await migrate.click();
+  await migration.getByRole('combobox', { name: 'Base CSS rule' }).filter({ hasText: 'New base CSS rule' }).waitFor();
+  await migration.getByRole('combobox', { name: 'Class for new rule' }).filter({ hasText: 'Reuse .media-only' }).waitFor();
+  await migration.getByRole('button', { name: 'Review changes', exact: true }).click();
+  await migration.getByLabel('Diff for responsive.css', { exact: true }).waitFor();
+  assert.equal(read('responsive.css'), beforeMoveCss);
+  assert.equal(read(), beforeMoveInline);
+  await migration.getByRole('button', { name: 'Apply migration', exact: true }).click();
+  await migration.waitFor({ state: 'hidden' });
+  await waitForSource(css => /\.media-only\s*\{\s*width: 160px;?\s*\}/.test(css.split(mobileRule)[0]),
+    'new base width before the responsive rules', 'responsive.css');
+  assert.ok(read().includes('<button className="media-only">Media-only base</button>'));
+  await mediaOnly.and(workbenchFrame.locator(':not([style])')).waitFor();
+  assert.equal(await mediaOnly.evaluate(element => getComputedStyle(element).width), '80px');
+  await setViewport('Desktop');
+  assert.equal(await mediaOnly.evaluate(element => getComputedStyle(element).width), '160px');
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await waitForSource(code => code === beforeMoveInline && read('responsive.css') === beforeMoveCss, 'undo creating a base rule');
+
+  await page.reload();
+  await page.locator('.connection-label[data-state="ready"]').waitFor();
+  const noClass = workbenchFrame.getByRole('button', { name: 'No class base', exact: true });
+  await page.getByRole('complementary', { name: 'Layers panel' }).getByRole('button', { name: 'No class base', exact: true }).click();
+  await migrate.click();
+  await migration.getByRole('combobox', { name: 'Class for new rule' }).filter({ hasText: 'New class for this layer' }).waitFor();
+  await migration.getByRole('button', { name: 'Review changes', exact: true }).click();
+  await migration.getByLabel('Diff for App.tsx', { exact: true }).waitFor();
+  await migration.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await migration.waitFor({ state: 'hidden' });
+  assert.equal(read('responsive.css'), beforeMoveCss);
+  assert.equal(read(), beforeMoveInline);
+  await migrate.click();
+  await migration.getByRole('button', { name: 'Review changes', exact: true }).click();
+  await migration.getByRole('button', { name: 'Apply migration', exact: true }).click();
+  await migration.waitFor({ state: 'hidden' });
+  const generated = read().match(/className="(glide-layer-[a-f0-9]{12})">No class base/);
+  assert.ok(generated, 'a dedicated JSX class replaces the inline style');
+  assert.match(read('responsive.css'), new RegExp(`\\.${generated[1]}\\s*\\{\\s*height: 44px;\\s*padding: 8px;?\\s*\\}`));
+  await noClass.and(workbenchFrame.locator(`.${generated[1]}`)).waitFor();
+  assert.deepEqual(await noClass.evaluate(element => {
+    const style = getComputedStyle(element);
+    return [style.height, style.padding];
+  }), ['44px', '8px']);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await waitForSource(code => code === beforeMoveInline && read('responsive.css') === beforeMoveCss, 'undo the generated class and its base rule');
+  console.log('PASS: create base rules with a media-only class or a dedicated JSX class, cancel, and undo');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

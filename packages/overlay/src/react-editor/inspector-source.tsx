@@ -21,6 +21,7 @@ function ruleKey(rule: InspectorRule) {
 }
 
 const noRules: readonly InspectorRule[] = [];
+const noStylesheets: readonly string[] = [];
 const cascadeKeywords = /^(inherit|initial|unset|revert|revert-layer)$/i;
 
 /** One style destination for the properties panel and canvas gestures. */
@@ -31,7 +32,7 @@ export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, w
   const layer = instance && JSON.stringify([instance, previewPath]);
   const ancestorClasses = useMemo(() => instance && layerPath(layers, instance)?.map(node => node.className), [layers, instance]);
   const request = layer && JSON.stringify([layer, width, styleRulesRevision, ancestorClasses]);
-  const [found, setFound] = useState<{ request: string; rules?: InspectorRule[]; error?: string }>();
+  const [found, setFound] = useState<{ request: string; rules?: InspectorRule[]; stylesheets?: string[]; error?: string }>();
   const [choice, setChoice] = useState<{ layer: string; value: string }>();
   const [loaded, setLoaded] = useState<{ request: string; key: string; destination?: CssDestination; error?: string }>();
 
@@ -39,7 +40,7 @@ export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, w
     if (!instance || !request) return;
     let current = true;
     void editor.styleRules(instance).then(
-      rules => { if (current) setFound({ request, rules }); },
+      result => { if (current) setFound({ request, ...result }); },
       error => { if (current) setFound({ request, error: error.message }); },
     );
     return () => { current = false; };
@@ -47,6 +48,7 @@ export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, w
 
   const ruleList = found?.request === request ? found : undefined;
   const rules = ruleList?.rules ?? noRules;
+  const stylesheets = ruleList?.stylesheets ?? noStylesheets;
   const preferred = choice && choice.layer === layer ? choice.value : 'auto';
   const activeRules = rules.filter(rule => rule.matchesViewport);
   const autoRule = activeRules.every(rule => rule.selector === activeRules[0]?.selector) ? activeRules.at(-1) : undefined;
@@ -80,8 +82,8 @@ export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, w
   const autoLabel = autoRule ? `Auto · ${formatRule(autoRule)}`
     : activeRules.length ? 'Auto · Choose a rule' : ruleList?.rules ? 'Auto · Inline' : 'Auto';
   return useMemo(() => ({
-    width, rules, preferred, rule, destination, choose, issue, pending, ready, autoLabel,
-  }), [width, rules, preferred, rule, destination, choose, issue, pending, ready, autoLabel]);
+    width, rules, stylesheets, preferred, rule, destination, choose, issue, pending, ready, autoLabel,
+  }), [width, rules, stylesheets, preferred, rule, destination, choose, issue, pending, ready, autoLabel]);
 }
 
 export type StyleScope = ReturnType<typeof useStyleScope>;
@@ -159,7 +161,7 @@ export function useInspectorSource(
       </p>}
       {(selection.inlineStyle || Object.keys(inlineSource?.declarations ?? {}).length > 0)
         && /\.[jt]sx?:\d+:\d+(?::[a-f0-9]+)?$/i.test(selection.source)
-        && <InlineMigration key={selection.instanceId} editor={editor} selection={selection} rules={scope.rules}
+        && <InlineMigration key={selection.instanceId} editor={editor} selection={selection} rules={scope.rules} stylesheets={scope.stylesheets}
           disabled={disabled || scope.pending || selection.sharedInstances !== 1 || editor.getSnapshot().hasDraft} />}
       {scope.issue && <p className="field-error" role="alert">{scope.issue}</p>}
     </section>

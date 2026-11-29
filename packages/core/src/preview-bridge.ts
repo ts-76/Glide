@@ -673,8 +673,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     if (e.data.type === 'glide:inspector-rules') {
       var inspected = elementInstances.find(e.data.instanceId);
+      var stylesheets = [];
       window.parent.postMessage({ type: 'glide:inspector-rules-result', requestId: e.data.requestId,
-        rules: inspected ? inspectorRules(window, inspected) : [] }, e.origin);
+        rules: inspected ? inspectorRules(window, inspected, stylesheets) : [], stylesheets }, e.origin);
       return;
     }
     if (e.data.type === 'glide:workbench-landings') {
