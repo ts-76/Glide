@@ -4,7 +4,7 @@ import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { EditorConfig } from '../editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
 import { createStagedChanges, type StagedEdit } from './staged.js';
-import { inlineDeclarations, inlineOverrides } from './style-cascade.js';
+import { declarationProperties, inlineDeclarations, inlineOverrides } from './style-cascade.js';
 import {
   canEditCanvasSelection, canInsert, insertTools, layerPath, layerShape, structureActions,
   type CssDestination, type EditorSnapshot, type InsertTool, type InspectorSource, type Layer, type LayerDropPosition,
@@ -554,6 +554,63 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     return { ...source.declarations, ...staged.cssValues(source.file, rule.selector, rule.media) };
   }
 
+  function migrationSource(target: Selection) {
+    if (!canEditCanvasSelection(snapshot, target) || snapshot.hasDraft || snapshot.insertTool) {
+      throw new Error('Select one editable layer and finish any pending edits before moving styles.');
+    }
+    return selectedEdit(target);
+  }
+
+  async function previewInlineMigration(target: Selection, inline: InspectorSource, rule: InspectorRule, keys: string[]) {
+    const ref = migrationSource(target);
+    if (ref.expectedDigest !== inline.digest) throw new Error('The layer changed. Reopen Move inline styles.');
+    if (rule.media !== null) throw new Error('Choose a base CSS rule.');
+    const chosen = new Set(keys);
+    if (!chosen.size || chosen.size >= MAX_STAGED_OPERATIONS
+      || keys.some(key => !Object.hasOwn(inline.declarations, key))) {
+      throw new Error(`Choose 1–${MAX_STAGED_OPERATIONS - 1} current inline declarations.`);
+    }
+    const { source } = await readCssRule(rule);
+    const rendered = inlineDeclarations(target.inlineStyle);
+    const declarations = Object.entries(inline.declarations).map(([key, raw]) => {
+      const property = camelToKebab(key);
+      const browserValue = rendered?.getPropertyValue(property) ?? '';
+      // JSX numeric lengths may acquire px when React renders the style.
+      const value = CSS.supports(property, raw) ? raw
+        : /^-?[\d.]+$/.test(raw) && /^-?[\d.]+px$/.test(browserValue) && Number(raw) === parseFloat(browserValue)
+          ? browserValue : '';
+      return { key, property, value, affected: declarationProperties(property, value) };
+    });
+    const remaining = new Set(declarations.filter(item => !chosen.has(item.key)).flatMap(item => item.affected));
+    const important = new Set((source.important ?? []).flatMap(property => declarationProperties(property, source.declarations[property])));
+    const edits: StagedEdit[] = declarations.filter(item => chosen.has(item.key)).map(({ property, value, affected }) => {
+      if (!/^(?:-[a-z]+-)?[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(property) || !value || property === 'all'
+        || /\b(?:url|(?:-webkit-)?image-set)\s*\(/i.test(value)) {
+        throw new Error(`${property} cannot be moved safely. Deselect it to move the other styles.`);
+      }
+      if (remaining.has('all') || affected.some(name => remaining.has(name))) {
+        throw new Error(`Select any overlapping inline declarations together with ${property}.`);
+      }
+      if (important.has('all') || affected.some(name => important.has(name))) {
+        throw new Error(`An important declaration in the base rule overrides ${property}.`);
+      }
+      return {
+        file: source.file, expectedDigest: source.digest, line: 1, column: 1,
+        change: { type: 'css-rule', value: { selector: rule.selector, media: null, property, value, moveToEnd: true } },
+      };
+    });
+    migrationSource(target);
+    edits.push({ ...ref, change: { type: 'remove-style', value: [...chosen], removeEmptyAttribute: true } });
+    const preview = await previewBatch(edits);
+    if (!preview.success) throw new Error(preview.error.replace(/^[A-Z_]+: /, ''));
+    return { edits, files: preview.files };
+  }
+
+  async function applyInlineMigration(target: Selection, edits: StagedEdit[]) {
+    migrationSource(target);
+    await submit({ type: 'batch-edit', edits }, () => {});
+  }
+
   async function writeCssStyles(target: Selection, destination: CssDestination, styles: Partial<Record<StyleProperty, string>>) {
     selectedEdit(target);
     validateStyles(styles);
@@ -561,7 +618,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     const inline = inlineDeclarations(target.inlineStyle);
     const blocked = Object.keys(styles).map(camelToKebab).filter(property => inlineOverrides(inline, property, source.important));
     if (blocked.length) {
-      throw new Error(`Inline styles override ${blocked.join(', ')}. In Edit in, choose This layer (inline) to change them or move them to a base CSS rule for responsive edits.`);
+      throw new Error(`Inline styles override ${blocked.join(', ')}. Edit them in This layer (inline), or use Move inline styles to make them responsive.`);
     }
     const edits: StagedEdit[] = Object.entries(styles).map(([property, value]) => ({
       file: source.file, expectedDigest: source.digest, line: 1, column: 1,
@@ -1139,6 +1196,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     writeStyles,
     writeText,
     styleRules, readInlineStyles, inlineValues, readCssRule, cssValues, writeCssStyles, resetInlineStyle,
+    previewInlineMigration, applyInlineMigration,
     writeSelectedStyles, batchStyle,
     sourceDigest(file: string) { return digests.get(canonical(file)); },
     prepareLayerMove,

@@ -13,3 +13,9 @@ export function inlineOverrides(
   return [property, 'all'].some(name => inline.getPropertyValue(name)
     && (!important.includes(property) || inline.getPropertyPriority(name) === 'important'));
 }
+
+export function declarationProperties(property: string, value: string) {
+  const style = document.createElement('div').style;
+  style.setProperty(property, value);
+  return style.length ? Array.from(style) : [property];
+}

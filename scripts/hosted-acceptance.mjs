@@ -36,6 +36,7 @@ import('./Panel.tsx');
 `);
 fs.writeFileSync(path.join(project, 'responsive.css'), `
 .responsive { width: 220px; height: 48px; }
+.inline-conflict { width: 120px; }
 .size-parent { color: rgb(16, 32, 48); }
 .size-modes { width: fit-content; height: 48px; font-size: 19px; color: rgb(8, 10, 12); }
 @media (max-width: 780px) {
@@ -309,6 +310,38 @@ try {
   await expectValue('Height', '51px');
   assert.deepEqual(await conflict.evaluate(dimensions), ['140px', '51px']);
   console.log('PASS: overridden values stay accurate, blocked edits do not write, and existing important declarations remain editable');
+
+  const beforeMoveInline = read();
+  const beforeMoveCss = read('responsive.css');
+  const migrate = page.getByRole('button', { name: 'Move inline styles…', exact: true });
+  const migration = page.getByRole('dialog', { name: 'Move inline styles', exact: true });
+  async function reviewWidthMigration() {
+    await migrate.click();
+    await migration.getByRole('checkbox', { name: 'height: 30px', exact: true }).uncheck();
+    await migration.getByRole('checkbox', { name: 'margin: 4px', exact: true }).uncheck();
+    await migration.getByRole('button', { name: 'Review changes', exact: true }).click();
+    await migration.getByLabel('Diff for App.tsx', { exact: true }).waitFor();
+    await migration.getByLabel('Diff for responsive.css', { exact: true }).waitFor();
+    assert.equal(read(), beforeMoveInline);
+    assert.equal(read('responsive.css'), beforeMoveCss);
+  }
+  await reviewWidthMigration();
+  await migration.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await migration.waitFor({ state: 'hidden' });
+  assert.equal(read(), beforeMoveInline);
+  assert.equal(read('responsive.css'), beforeMoveCss);
+  await reviewWidthMigration();
+  await migration.getByRole('button', { name: 'Apply migration', exact: true }).click();
+  await migration.waitFor({ state: 'hidden' });
+  await waitForSource(css => css.includes('.inline-conflict { width: 140px; }'), 'migrated base width', 'responsive.css');
+  await waitForSource(code => /className="inline-conflict" style=\{\{\s*height: ['"]30px['"],\s*margin: ['"]4px['"]/.test(code), 'remove only the selected inline width');
+  await conflict.and(workbenchFrame.locator(':not([style*="width: 140px"])')).waitFor();
+  assert.equal(await conflict.evaluate(element => getComputedStyle(element).width), '100px');
+  await setViewport('Desktop');
+  assert.equal(await conflict.evaluate(element => getComputedStyle(element).width), '140px');
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await waitForSource(code => code === beforeMoveInline && read('responsive.css') === beforeMoveCss, 'one Undo restores both files');
+  console.log('PASS: reviewed inline migration, cancellation, responsive visibility and one-step undo');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

@@ -491,6 +491,7 @@ export interface JSXMutation extends MutationScope {
   column: number;
   hash?: string;
   change: StructuralChange & MutationScope & { property?: string; value?: any; scope?: string; layoutPosition?: string; wholeLiteral?: boolean;
+    removeEmptyAttribute?: boolean;
     /** Edit one cva variant option instead of the element's own classes. */
     variant?: VariantOption };
 }
@@ -560,7 +561,7 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
         } else mutateStyle(targets[index], change.value, scope);
         break;
       case 'remove-style':
-        removeInlineStyles(targets[index], change.value, scope);
+        removeInlineStyles(targets[index], change.value, scope, change.removeEmptyAttribute === true);
         break;
       case 'layout': {
         const styles = layoutStyles(change.value, change.layoutPosition);
@@ -678,7 +679,7 @@ function staticInlineStyles(node: t.JSXElement, scope?: BindingScope) {
     if (properties.has(key)) throw new Error('UNSUPPORTED_OPERATION: style has duplicate properties.');
     properties.set(key, { node: prop, value: String(prop.value.value) });
   }
-  return { expression: value.expression, properties };
+  return { attr, expression: value.expression, properties };
 }
 
 export function inspectInlineStyles(source: string, line: number, column: number) {
@@ -696,7 +697,7 @@ export function inspectInlineStyles(source: string, line: number, column: number
   return result;
 }
 
-function removeInlineStyles(node: t.JSXElement, keys: unknown, scope?: BindingScope) {
+function removeInlineStyles(node: t.JSXElement, keys: unknown, scope?: BindingScope, removeEmptyAttribute = false) {
   if (!Array.isArray(keys) || !keys.length || keys.length > 64
       || keys.some(key => typeof key !== 'string' || !/^(?:[a-zA-Z][a-zA-Z0-9]*|--[a-zA-Z0-9_-]+)$/.test(key) || key.length > 128)) {
     throw new Error('INVALID_VALUE: At least one inline style key is required.');
@@ -705,6 +706,13 @@ function removeInlineStyles(node: t.JSXElement, keys: unknown, scope?: BindingSc
   if (!inline) return;
   const removed = new Set(keys.map(key => inline.properties.get(key)?.node));
   inline.expression.properties = inline.expression.properties.filter(prop => !t.isObjectProperty(prop) || !removed.has(prop));
+  const opening = node.openingElement;
+  // Keep the empty explicit value if removing it could expose a spread's style.
+  const hasComments = [inline.attr, inline.expression].some((part: t.Node & { comments?: t.Comment[] }) =>
+    part.comments?.length || part.leadingComments?.length || part.innerComments?.length || part.trailingComments?.length);
+  if (removeEmptyAttribute && !inline.expression.properties.length && !opening.attributes.some(t.isJSXSpreadAttribute) && !hasComments) {
+    opening.attributes = opening.attributes.filter(attr => attr !== inline.attr);
+  }
 }
 
 function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?: BindingScope): void {

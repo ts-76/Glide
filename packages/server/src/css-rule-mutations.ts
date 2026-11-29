@@ -68,12 +68,15 @@ function checkDeclarationValue(property: string, value: unknown): asserts value 
 export function transformCssRules(source: string, changes: unknown[]): string {
   const root = postcss.parse(source);
   for (const value of changes) {
-    const change = value as CssRuleTarget & { property?: unknown; value?: unknown };
+    const change = value as CssRuleTarget & { property?: unknown; value?: unknown; moveToEnd?: unknown };
     const property = change?.property;
     if (typeof property !== 'string' || !cssProperty.test(property) || property.length > 128) {
       throw new Error('INVALID_VALUE: A kebab-case CSS property is required.');
     }
     const rule = findRule(root, change);
+    if (change.moveToEnd === true && change.media !== null) {
+      throw new Error('INVALID_TARGET: Choose a base CSS rule for moved declarations.');
+    }
     const declarations = rule.nodes.filter((node): node is Declaration =>
       node.type === 'decl' && node.prop.toLowerCase() === property);
     if (declarations.length > 1) throw new Error('AMBIGUOUS_TARGET: The rule declares that property more than once.');
@@ -82,8 +85,17 @@ export function transformCssRules(source: string, changes: unknown[]): string {
     else {
       checkDeclarationValue(property, change.value);
       const value = change.value.trim();
-      if (declaration) declaration.value = value;
-      else rule.append(postcss.decl({ prop: property, value }));
+      if (declaration) {
+        if (change.moveToEnd === true) {
+          if (declaration.important) {
+            throw new Error('UNSUPPORTED_OPERATION: Choose a base CSS rule without an important declaration for this property.');
+          }
+          // Moved declarations retain their order relative to any base shorthand.
+          declaration.remove();
+          rule.append(declaration);
+        }
+        declaration.value = value;
+      } else rule.append(postcss.decl({ prop: property, value }));
     }
   }
   const code = root.toString();

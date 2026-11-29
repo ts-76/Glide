@@ -195,6 +195,8 @@ For JSX and TSX, select a frame and draw inside it to add a child layer. Use **P
 
 **Properties → Edit in → Auto** uses an existing CSS media rule that matches the preview width for both Properties edits and canvas moves or resizes. If multiple matching rules use the same selector, Glide picks the last one in stylesheet order. When different selectors match, choose a rule from **Edit in**. You can also choose **This layer (inline)** to apply the change to the layer across widths.
 
+For a JSX layer with static inline styles, use **Move inline styles…** in Properties to choose declarations and an existing base CSS rule. Review the JSX and stylesheet diffs, then apply the move as one undoable change.
+
 ## Edits you can review
 
 <p align="center">

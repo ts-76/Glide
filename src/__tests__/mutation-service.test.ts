@@ -235,6 +235,34 @@ describe('Mutation transactions', () => {
     expect(() => f.service.inspectInlineStyles('A.tsx', source)).toThrow(/^STALE_DIGEST/);
   });
 
+  test.each([false, true])('moves the last inline declaration and respects earlier spreads (%s)', async spread => {
+    const f = fixture();
+    const source = `const A = () => <div ${spread ? '{...props} ' : ''}className="card" style={{ marginLeft: '12px' }} />;`;
+    const css = '.card { margin-left: 8px; margin: 2px; }\n@media (max-width: 600px) { .card { margin-left: 6px; } }\n';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), source);
+    const sheet = path.join(f.root, 'page.css');
+    fs.writeFileSync(sheet, css);
+    const edits: MutationOperation[] = [
+      { ...f.operation('page.css', 'base'), expectedDigest: contentDigest(css), column: 1,
+        change: { type: 'css-rule', value: { selector: '.card', media: null, property: 'margin-left', value: '12px', moveToEnd: true } } },
+      { ...f.operation('A.tsx', 'inline'), expectedDigest: contentDigest(source), column: source.indexOf('<div') + 1,
+        change: { type: 'remove-style', value: ['marginLeft'], removeEmptyAttribute: true } },
+    ];
+    expect(await f.service.preview(edits)).toMatchObject({ success: true, files: [{ file: 'page.css' }, { file: 'A.tsx' }] });
+    const changed = css + '/* changed after review */\n';
+    fs.writeFileSync(sheet, changed);
+    expect(await f.service.execute('stale-move', edits)).toMatchObject({ success: false, error: expect.stringMatching(/^STALE_DIGEST/) });
+    expect(f.read('A.tsx')).toBe(source);
+    expect(f.read('page.css')).toBe(changed);
+    fs.writeFileSync(sheet, css);
+    expect(await f.service.execute('move', edits)).toMatchObject({ success: true });
+    expect(f.read('page.css')).toBe(css.replace('margin-left: 8px; margin: 2px;', 'margin: 2px; margin-left: 12px;'));
+    const jsx = f.read('A.tsx');
+    expect(jsx).not.toContain('marginLeft');
+    if (spread) expect(jsx).toMatch(/\{\.\.\.props\} className="card" style=\{\{\s*\}\}/);
+    else expect(jsx).not.toContain('style=');
+  });
+
   test('leaves dynamic inline style declarations unchanged', async () => {
     const f = fixture();
     const original = 'const A = () => <button style={{ ...theme, color: "red" }}>A</button>;';

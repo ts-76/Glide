@@ -5,6 +5,7 @@ import type { FieldContext } from './inspector-fields.js';
 import type { EditorSession } from './session.js';
 import { layerPath, type CssDestination, type EditorSnapshot, type Selection } from './editor-model.js';
 import { inlineDeclarations, inlineOverrides } from './style-cascade.js';
+import { InlineMigration } from './inline-migration.js';
 
 export function inspectorSelectionKey(selection: Selection) {
   return selection.sharedInstances > 1 ? selection.instanceId
@@ -156,6 +157,10 @@ export function useInspectorSource(
       {scoped && <p className="panel-message">
         All elements matching this rule are affected.{stagedMode && ' The canvas updates after Apply.'}
       </p>}
+      {(selection.inlineStyle || Object.keys(inlineSource?.declarations ?? {}).length > 0)
+        && /\.[jt]sx?:\d+:\d+(?::[a-f0-9]+)?$/i.test(selection.source)
+        && <InlineMigration key={selection.instanceId} editor={editor} selection={selection} rules={scope.rules}
+          disabled={disabled || scope.pending || selection.sharedInstances !== 1 || editor.getSnapshot().hasDraft} />}
       {scope.issue && <p className="field-error" role="alert">{scope.issue}</p>}
     </section>
   ) : null;
