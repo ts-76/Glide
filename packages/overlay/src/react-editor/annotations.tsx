@@ -25,8 +25,29 @@ type Reply = {
   error?: string;
 };
 
+type AgentRequest = Extract<Command, { action: 'submit' | 'submit-inline' }>;
 type Composer = { id?: string; text: string; anchor: AnnotationAnchor };
+type Copy = { batchId: string; state: 'copied' | 'manual' };
 type Review = { batchId: string; files: SourcePreviewFile[] };
+
+function agentPrompt(batchId: string) {
+  return `Use the Glide MCP server to process annotation batch ${batchId}. Read the selected items and their source, then return proposed changes to Glide for my review.`;
+}
+
+/** Safari accepts a clipboard write only when it starts in the click, so the text may still be on its way. */
+async function copyText(text: Promise<string> | string) {
+  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    try {
+      const blob = Promise.resolve(text).then(value => new Blob([value], { type: 'text/plain' }));
+      blob.catch(() => undefined);
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+      return;
+    } catch {
+      // Fall back to a plain write below; it fails too if the text never arrived.
+    }
+  }
+  await navigator.clipboard.writeText(await text);
+}
 
 const labels: Record<Annotation['status'], string> = {
   draft: 'Draft',
@@ -47,6 +68,8 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
   const [scanOpen, setScanOpen] = useState(false);
   const [checked, setChecked] = useState<ReadonlySet<string> | null>(null);
   const [lastQueuedBatch, setLastQueuedBatch] = useState<string>();
+  const [copy, setCopy] = useState<Copy>();
+  const batchWaiter = useRef<{ resolve(batchId: string): void; reject(): void }>(undefined);
   const version = useRef(0);
   const dispatching = useRef(false);
   const received = useRef('');
@@ -98,11 +121,13 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
       } else if (command.action === 'submit') {
         setChecked(null);
         setLastQueuedBatch(result.batchId);
+        if (result.batchId) batchWaiter.current?.resolve(result.batchId);
       } else if (command.action === 'scan-inline') {
         setInlineScan(result.scan);
       } else if (command.action === 'submit-inline') {
         setScanOpen(false);
         setLastQueuedBatch(result.batchId);
+        if (result.batchId) batchWaiter.current?.resolve(result.batchId);
       } else if (command.action === 'review') {
         setReview({ batchId: command.batchId, files: result.files ?? [] });
       } else if (command.action === 'apply') {
@@ -114,6 +139,9 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
     } catch (error) {
       return error instanceof Error ? error.message : 'Could not update annotations.';
     } finally {
+      // A request that did not return a batch has nothing to copy.
+      batchWaiter.current?.reject();
+      batchWaiter.current = undefined;
       version.current++;
       dispatching.current = false;
     }
@@ -157,6 +185,26 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
     dispatching.current = true;
     startTransition(() => run(command));
   }
+  /** One click records the selected items as a batch and copies the agent prompt that names it. */
+  function requestAgent(command: AgentRequest) {
+    if (dispatching.current) return;
+    const batch = new Promise<string>((resolve, reject) => {
+      batchWaiter.current = { resolve, reject: () => reject(new Error('The request was not created.')) };
+    });
+    setCopy(undefined);
+    copyText(batch.then(agentPrompt)).then(
+      async () => setCopy({ batchId: await batch, state: 'copied' }),
+      () => batch.then(batchId => setCopy({ batchId, state: 'manual' }), () => undefined));
+    send(command);
+  }
+  async function copyAgain(batchId: string) {
+    try {
+      await copyText(agentPrompt(batchId));
+      setCopy({ batchId, state: 'copied' });
+    } catch {
+      setCopy({ batchId, state: 'manual' });
+    }
+  }
 
   return {
     annotations, focus, setFocus, composer, setComposer, review,
@@ -167,31 +215,23 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
       setScanOpen(true);
       send({ action: 'scan-inline' });
     },
-    error: error ?? loadError, pending, selected, queuedBatchId, toggleDraft, send,
+    error: error ?? loadError, pending, selected, queuedBatchId, toggleDraft, send, requestAgent, copyAgain,
+    copy: copy && copy.batchId === queuedBatchId ? copy.state : undefined,
   };
 }
 
 type Annotations = ReturnType<typeof useAnnotations>;
 
-function AgentHandoff({ batchId }: { batchId: string }) {
-  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
-  const prompt = `Use the Glide MCP server to process annotation batch ${batchId}. Read the selected items and their source, then return proposed changes to Glide for my review.`;
-
-  async function copyPrompt() {
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopyStatus('copied');
-    } catch {
-      setCopyStatus('failed');
-    }
-  }
-
+/** The latest request still waiting for an agent: how its prompt reached the clipboard, or the prompt to copy. */
+function AgentHandoff({ notes, batchId }: { notes: Annotations; batchId: string }) {
   return <div className="annotation-handoff">
-    <p>Paste the prompt into your MCP-connected coding agent to start the request.</p>
-    <Button label="Copy agent prompt" size="sm" variant="secondary" onClick={() => void copyPrompt()} />
-    {copyStatus === 'copied' && <p role="status">Prompt copied.</p>}
-    {copyStatus === 'failed' && <textarea aria-label="Agent prompt" value={prompt} readOnly rows={3}
+    {notes.copy === 'copied'
+      ? <p role="status">Prompt copied. Paste it into your MCP-connected coding agent.</p>
+      : <p>Paste this prompt into your MCP-connected coding agent to start the request.</p>}
+    {notes.copy === 'manual' && <textarea aria-label="Agent prompt" value={agentPrompt(batchId)} readOnly rows={3}
       onFocus={event => event.currentTarget.select()} />}
+    <Button label={notes.copy === 'copied' ? 'Copy again' : 'Copy prompt'} size="sm" variant="secondary"
+      onClick={() => void notes.copyAgain(batchId)} />
   </div>;
 }
 
@@ -228,7 +268,7 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
         <Button label="Find inline styles…" size="sm" variant="secondary" aria-haspopup="dialog"
           onClick={notes.scanInline} isDisabled={pending || !!composer || placing} />
       </div>
-      {notes.queuedBatchId && <AgentHandoff key={notes.queuedBatchId} batchId={notes.queuedBatchId} />}
+      {notes.queuedBatchId && <AgentHandoff key={notes.queuedBatchId} notes={notes} batchId={notes.queuedBatchId} />}
       {composer && (
         <form className="annotation-composer" onSubmit={event => {
           event.preventDefault();
@@ -252,7 +292,7 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
       <div className="annotation-list" ref={list}>
         {!annotations.length && !composer && <div className="annotation-empty">
           <Icon icon={MessagesSquare} size="md" />
-          <p>{placing ? 'Click the canvas to place a pin.' : 'Add notes or find inline styles to queue a request for your coding agent.'}</p>
+          <p>{placing ? 'Click the canvas to place a pin.' : 'Add notes or find inline styles, then copy a prompt for your coding agent.'}</p>
         </div>}
         {annotations.map((note, index) => (
           <article key={note.id} className="annotation-item" data-annotation-id={note.id} data-active={note.id === notes.focus}>
@@ -299,8 +339,8 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
       </div>
       {notes.error && <p className="annotation-error" role="alert">{notes.error}</p>}
       <footer className="annotation-footer">
-        <Button label={`Queue request (${selected.length})`} size="sm" width="100%"
-          onClick={() => notes.send({ action: 'submit', ids: selected })}
+        <Button label={`Copy agent prompt (${selected.length})`} size="sm" width="100%"
+          onClick={() => notes.requestAgent({ action: 'submit', ids: selected })}
           isDisabled={!selected.length || pending || !!composer || placing} />
       </footer>
     </div>
@@ -381,8 +421,8 @@ export function InlineStyleReview({ notes, viewport }: { notes: Annotations; vie
           changeSelection(new Set());
           notes.scanInline();
         }} />
-        <Button label={`Queue request (${sendable.length})`} size="sm" isDisabled={!sendable.length || overLimit || pending}
-          onClick={() => notes.send({ action: 'submit-inline', batchId: batchId.current ??= crypto.randomUUID(),
+        <Button label={`Copy agent prompt (${sendable.length})`} size="sm" isDisabled={!sendable.length || overLimit || pending}
+          onClick={() => notes.requestAgent({ action: 'submit-inline', batchId: batchId.current ??= crypto.randomUUID(),
             items: sendable.map(({ file, line, column, digest }) => ({ file, line, column, digest })), viewport })} />
       </footer>
     </div>

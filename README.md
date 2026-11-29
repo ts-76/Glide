@@ -220,8 +220,8 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 ## Design annotations
 
 1. Set a stable, randomly generated `GLIDE_MCP_TOKEN` when launching the editor. Connect your coding agent to Glide’s Streamable HTTP endpoint at `/__glide/mcp` using that value as its Bearer token.
-2. In **Annotations**, pin a note, annotate a selected layer, or choose **Find inline styles…** to scan the project for explicit JSX `style` attributes. Select the items you want to include and choose **Queue request**.
-3. Choose **Copy agent prompt** and paste it into the connected coding agent. The prompt identifies the queued batch. The agent reads the batch and its source through MCP and returns results with `report_annotation_results`.
+2. In **Annotations**, pin a note, annotate a selected layer, or choose **Find inline styles…** to scan the project for explicit JSX `style` attributes. Select the items you want to include and choose **Copy agent prompt**. Glide records them as one batch and copies a prompt that names it.
+3. Paste the prompt into the connected coding agent. The agent reads the batch and its source through MCP and returns results with `report_annotation_results`. Until it starts, **Copy again** copies the same prompt.
 4. In Glide, choose **Review changes** to see the diff, then **Apply changes** to accept it. The editor checks the source digests and records the changes as one Undo step.
 
 An agent can also list queued batches with `list_annotation_batches`. Proposals target existing files and use the digest returned by `read_annotation_source`. Glide stores annotation data per project under `$XDG_STATE_HOME/glide/annotations` (default `~/.local/state/glide/annotations`).
