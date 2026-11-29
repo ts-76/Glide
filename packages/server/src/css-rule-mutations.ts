@@ -1,4 +1,15 @@
 import postcss, { type AtRule, type Declaration, type Root, type Rule } from 'postcss';
+import * as scss from 'postcss-scss';
+
+export const editableStylesheet = /\.(?:css|scss)$/i;
+const sassIndentation = /\.sass$/i;
+
+export function parseStylesheet(source: string, file: string): Root {
+  if (sassIndentation.test(file)) {
+    throw new Error('UNSUPPORTED_OPERATION: Indented .sass syntax is read-only. Use .scss for Sass rule edits.');
+  }
+  return /\.scss$/i.test(file) ? scss.parse(source) : postcss.parse(source);
+}
 
 export interface CssRuleTarget {
   selector: string;
@@ -14,39 +25,167 @@ function mediaKey(condition: string): string {
     (match, colon) => colon ?? match);
 }
 
-function findRule(root: Root, target: CssRuleTarget): Rule {
+type RuleContainer = Rule | AtRule;
+
+const unsupportedSass = /^(?:mixin|include|extend|each|for|while|if|else|at-root|content)$/i;
+const unsupportedSelector = /#\{|(^|[^\\\w-])%[\w-]|:global\b/;
+const quotedToken = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\\[\s\S]/g;
+const protectedSelector = `${quotedToken.source}|\\[[^\\]]*\\]`;
+const maxSelectors = 256;
+
+function selectorKey(selector: string): string {
+  return selector.trim().replace(new RegExp(`${protectedSelector}|\\s*([,>+~])\\s*|\\s+`, 'g'),
+    (match, punctuation) => punctuation ?? (/^\s+$/.test(match) ? ' ' : match));
+}
+
+function nestedSelectors(parents: string[], selector: string): string[] {
+  const children = postcss.list.comma(selector);
+  if (Math.max(1, parents.length) * children.length > maxSelectors) {
+    throw new Error('UNSUPPORTED_OPERATION: The SCSS selector list is too large to resolve.');
+  }
+  if (!parents.length) return children;
+  return parents.flatMap(parent => children.map(child => {
+    let hasParent = false;
+    const replaced = child.replace(new RegExp(`${protectedSelector}|(&)`, 'g'), (match, ampersand) => {
+      if (!ampersand) return match;
+      hasParent = true;
+      return parent;
+    });
+    return hasParent ? replaced : `${parent} ${child}`;
+  }));
+}
+
+function moduleSelector(selector: string): string {
+  // CSS Modules strip these wrappers when constructing a browser selector. The
+  // inspection target carries local names and the rule stays read-only if global.
+  return selector.replace(/:(?:local|global)\(([^()]*)\)|:(?:local|global)\s+/g, '$1');
+}
+
+function findRule(root: Root, target: CssRuleTarget, file: string): RuleContainer {
   if (!target || typeof target.selector !== 'string' || !target.selector.trim() || target.selector.length > 4096
       || (target.media !== null && (typeof target.media !== 'string' || !target.media.trim() || target.media.length > 4096))) {
     throw new Error('INVALID_TARGET: Select a stylesheet rule and its media scope.');
   }
+  const isScss = /\.scss$/i.test(file);
+  const isModule = /\.module\.(?:css|scss)$/i.test(file);
+  if (isModule && /:global\b/.test(target.selector)) {
+    throw new Error('UNSUPPORTED_OPERATION: CSS Modules :global rules are read-only.');
+  }
   const media = target.media === null ? null : mediaKey(target.media);
-  const selector = target.selector.trim();
-  const containers = media === null ? [root] : root.nodes.filter((node): node is AtRule =>
-    node.type === 'atrule' && node.name.toLowerCase() === 'media' && mediaKey(node.params) === media);
-  const matches = containers.flatMap(container => (container.nodes ?? []).filter((node): node is Rule =>
-    node.type === 'rule' && node.selector.trim() === selector));
-  if (matches.length !== 1) throw new Error(matches.length
-    ? 'AMBIGUOUS_TARGET: More than one rule matches the selector and scope.'
-    : 'INVALID_TARGET: The stylesheet has no matching rule in that scope.');
-  return matches[0];
+  const selector = selectorKey(target.selector);
+  const matches: { container: RuleContainer; readOnly: boolean }[] = [];
+  let hasDynamicSass = false;
+
+  function add(container: RuleContainer, selectors: string[], condition: string | null, readOnly: boolean) {
+    if (condition === media && selectorKey(selectors.join(', ')) === selector) {
+      matches.push({ container, readOnly });
+    }
+  }
+
+  function visit(container: Root | RuleContainer, parents: string[], condition: string | null, readOnly: boolean) {
+    for (const node of container.nodes ?? []) {
+      if (node.type === 'rule') {
+        const unsafe = readOnly || ((isScss || isModule) && unsupportedSelector.test(node.selector));
+        hasDynamicSass ||= isScss && /#\{|%[\w-]/.test(node.selector);
+        const local = isModule ? moduleSelector(node.selector) : node.selector;
+        const selectors = isScss ? nestedSelectors(parents, local) : [local];
+        const generatedDeclarations = isScss && node.nodes.some(child =>
+          (child.type === 'atrule' && unsupportedSass.test(child.name))
+          || (child.type === 'decl' && child.prop.includes('#{')));
+        add(node, selectors, condition, unsafe || generatedDeclarations);
+        if (isScss) visit(node, selectors, condition, unsafe);
+      } else if (node.type === 'atrule') {
+        if (isScss && (unsupportedSass.test(node.name) || /#\{|\$/.test(node.params))) hasDynamicSass = true;
+        if (node.name.toLowerCase() !== 'media' || (!isScss && condition !== null)) continue;
+        const scope = mediaKey(node.params);
+        const combined = condition === null ? scope : `${condition} and ${scope}`;
+        const unsafe = readOnly || (isScss && (/#\{|\$/.test(scope)
+          || (condition !== null && !/^\([^,]+\)$/.test(scope))
+          || (condition !== null && !/^\([^,]+\)$/.test(condition))));
+        const generatedDeclarations = node.nodes?.some(child =>
+          (child.type === 'atrule' && unsupportedSass.test(child.name))
+          || (child.type === 'decl' && child.prop.includes('#{')));
+        const hasDirectDeclarations = node.nodes?.some(child => child.type === 'decl' && !child.prop.startsWith('$'));
+        const isLeaf = node.nodes?.every(child => child.type === 'comment' || child.type === 'decl');
+        if (isScss && parents.length && (hasDirectDeclarations || isLeaf || generatedDeclarations)) {
+          add(node, parents, combined, unsafe || !!generatedDeclarations);
+        }
+        visit(node, parents, combined, unsafe);
+      }
+    }
+  }
+
+  visit(root, [], null, false);
+  if (matches.length > 1) throw new Error('AMBIGUOUS_TARGET: More than one rule matches the selector and scope.');
+  if (matches[0]?.readOnly || (!matches.length && hasDynamicSass)) {
+    throw new Error('UNSUPPORTED_OPERATION: Rules generated by Sass mixins, @extend, control flow, interpolation, or placeholders, and CSS Modules :global rules, are read-only.');
+  }
+  if (!matches.length) {
+    // The CSSOM can contain generated rules from Tailwind, StyleX or a
+    // preprocessor. The caller must omit this candidate from authoring targets.
+    throw new Error('GENERATED_RULE: No authored rule matches this selector and scope.');
+  }
+  return matches[0].container;
 }
 
-export function inspectCssRule(source: string, target: CssRuleTarget) {
-  const rule = findRule(postcss.parse(source), target);
+// CSS calls retain their authored value in Sass. Unknown and namespaced calls
+// are treated conservatively since a local or loaded Sass function may own them.
+const cssFunctions = new Set(`var env calc min max clamp round mod rem sin cos tan asin acos atan atan2
+  pow sqrt hypot log exp abs sign rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark
+  url image image-set cross-fade element linear-gradient radial-gradient conic-gradient
+  repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient
+  matrix matrix3d translate translatex translatey translatez translate3d scale scalex scaley scalez scale3d
+  rotate rotatex rotatey rotatez rotate3d skew skewx skewy perspective blur brightness contrast
+  drop-shadow grayscale hue-rotate invert opacity saturate sepia inset circle ellipse polygon path
+  rect xywh shape repeat minmax fit-content cubic-bezier steps counter counters attr format local`.split(/\s+/));
+
+function sassValueReason(value: string, functions: Set<string>): string | undefined {
+  if (/#\{/.test(value)) return 'Sass interpolation is read-only.';
+  const tokens = value.replace(quotedToken, '');
+  const variable = tokens.match(/\$[\w-]+/);
+  if (variable) return `Sass variable ${variable[0]} is read-only.`;
+  const calls = tokens.matchAll(/([\w.-]+)\(/g);
+  for (const [, name] of calls) {
+    if (!cssFunctions.has(name.toLowerCase()) || functions.has(name.replace(/_/g, '-'))) {
+      return `Sass or unrecognized function ${name}() is read-only.`;
+    }
+  }
+}
+
+function sassFunctions(root: Root, file: string): Set<string> | undefined {
+  if (!/\.scss$/i.test(file)) return;
+  const names = new Set<string>();
+  root.walkAtRules('function', rule => {
+    const name = rule.params.match(/^[\w-]+/)?.[0];
+    if (name) names.add(name.replace(/_/g, '-'));
+  });
+  return names;
+}
+
+export function inspectCssRule(source: string, target: CssRuleTarget, file = 'style.css') {
+  const root = parseStylesheet(source, file);
+  const rule = findRule(root, target, file);
+  const functions = sassFunctions(root, file);
+  const readOnly: Record<string, string> = Object.create(null);
   const declarations = new Map<string, string>();
   const ambiguous = new Set<string>();
   const important = new Set<string>();
-  for (const node of rule.nodes) {
+  for (const node of rule.nodes ?? []) {
     if (node.type !== 'decl') continue;
     const property = node.prop.toLowerCase();
     if (!cssProperty.test(property)) continue;
     if (declarations.has(property)) ambiguous.add(property);
     declarations.set(property, node.value);
+    const reason = functions && sassValueReason(node.value, functions);
+    if (reason) readOnly[property] = reason;
     if (node.important) important.add(property);
   }
   return {
     declarations: Object.fromEntries([...declarations].filter(([property]) => !ambiguous.has(property))),
     important: [...important].filter(property => !ambiguous.has(property)),
+    ...(Object.keys(readOnly).length && {
+      readOnly: Object.fromEntries(Object.entries(readOnly).filter(([property]) => !ambiguous.has(property))),
+    }),
   };
 }
 
@@ -80,8 +219,11 @@ function createBaseRule(root: Root, target: CssRuleTarget): Rule {
   return rule;
 }
 
-export function transformCssRules(source: string, changes: unknown[]): string {
-  const root = postcss.parse(source);
+export function transformCssRules(source: string, changes: unknown[], file = 'style.css'): string {
+  const root = parseStylesheet(source, file);
+  const functions = sassFunctions(root, file);
+  const tailwind = root.nodes.some(node => node.type === 'atrule' && (node.name === 'tailwind'
+    || (node.name === 'import' && /^(['"])tailwindcss(?:[\/'"])/.test(node.params))));
   for (const value of changes) {
     const change = value as CssRuleTarget & { property?: unknown; value?: unknown; moveToEnd?: unknown; createBase?: unknown };
     const property = change?.property;
@@ -91,14 +233,25 @@ export function transformCssRules(source: string, changes: unknown[]): string {
     if (change.createBase === true && change.value === null) {
       throw new Error('INVALID_VALUE: Add a declaration to create a base rule.');
     }
-    const rule = change.createBase === true ? createBaseRule(root, change) : findRule(root, change);
+    if (change.createBase === true && (tailwind || /^\.x[a-z0-9]{5,}$/i.test(change.selector))) {
+      throw new Error('GENERATED_RULE: A generated CSS selector cannot become an authored rule.');
+    }
+    if (change.createBase === true && (functions || /\.module\.css$/i.test(file))) {
+      throw new Error('UNSUPPORTED_OPERATION: Select an existing CSS Modules or SCSS rule.');
+    }
+    const rule = change.createBase === true ? createBaseRule(root, change) : findRule(root, change, file);
     if (change.moveToEnd === true && change.media !== null) {
       throw new Error('INVALID_TARGET: Choose a base CSS rule for moved declarations.');
     }
-    const declarations = rule.nodes.filter((node): node is Declaration =>
+    const declarations = (rule.nodes ?? []).filter((node): node is Declaration =>
       node.type === 'decl' && node.prop.toLowerCase() === property);
     if (declarations.length > 1) throw new Error('AMBIGUOUS_TARGET: The rule declares that property more than once.');
     const declaration = declarations[0];
+    if (functions) {
+      const reason = (declaration && sassValueReason(declaration.value, functions))
+        || (typeof change.value === 'string' && sassValueReason(change.value, functions));
+      if (reason) throw new Error(`UNSUPPORTED_OPERATION: ${reason}`);
+    }
     if (change.value === null) declaration?.remove();
     else {
       checkDeclarationValue(property, change.value);
@@ -116,7 +269,7 @@ export function transformCssRules(source: string, changes: unknown[]): string {
       } else rule.append(postcss.decl({ prop: property, value }));
     }
   }
-  const code = root.toString();
-  postcss.parse(code);
+  const code = functions ? root.toString(scss.stringify) : root.toString();
+  parseStylesheet(code, file);
   return code;
 }

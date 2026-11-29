@@ -59,7 +59,15 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
     const tailwind = (values: Record<string, unknown>) => {
       let classes = current;
       for (const [property, value] of Object.entries(values)) {
-        classes = updateClassString(classes, property, value, change.breakpoint, change.pseudoState, theme);
+        const next = updateClassString(classes, property, value, change.breakpoint, change.pseudoState, theme);
+        if (property !== 'className') {
+          const literal = writer.label === 'Vue' || writer.label === 'Svelte' ? /["&]/ : /"/;
+          const previous = new Set(classes.split(/\s+/));
+          if (next.split(/\s+/).some(token => !previous.has(token) && literal.test(token))) {
+            throw new Error('UNSUPPORTED_OPERATION: The ' + property + ' utility would be escaped in this template.');
+          }
+        }
+        classes = next;
       }
       if (classes !== current) code = writer.setClass(code, line, column, classes);
     };

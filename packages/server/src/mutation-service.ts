@@ -4,12 +4,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { inspectInlineStyles, transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
 import { loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AnnotationFileChange, type SourcePreviewResult, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
-import postcss from 'postcss';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
 import { sourcePreview } from './source-preview.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
-import { inspectCssRule, transformCssRules, type CssRuleTarget } from './css-rule-mutations.js';
+import { editableStylesheet, inspectCssRule, parseStylesheet, transformCssRules, type CssRuleTarget } from './css-rule-mutations.js';
 
 export function contentDigest(content: string): string {
   return createHash('sha256').update(content).digest('hex');
@@ -145,7 +144,7 @@ export class MutationService {
   }
 
   private inspectSource<T extends { declarations: Record<string, string> }>(
-    relativeFile: string, fileType: RegExp, read: (code: string, digest: string) => T,
+    relativeFile: string, fileType: RegExp, read: (code: string, digest: string, file: string) => T,
   ) {
     const file = this.paths.sourceFile(relativeFile);
     if (!fileType.test(file)) throw new Error('UNSUPPORTED_OPERATION: Select a source file of the supported type.');
@@ -153,7 +152,7 @@ export class MutationService {
     const code = fs.readFileSync(file, 'utf8');
     if (Buffer.byteLength(code) > PREVIEW_SOURCE_BYTES) throw new Error('PREVIEW_LIMIT: The source file is too large to inspect.');
     const digest = contentDigest(code);
-    const result = read(code, digest);
+    const result = read(code, digest, file);
     if (Buffer.byteLength(JSON.stringify(result.declarations)) > DECLARATION_BYTES) {
       throw new Error('PREVIEW_LIMIT: The declarations are too large to inspect.');
     }
@@ -161,11 +160,13 @@ export class MutationService {
   }
 
   inspectCssRule(file: string, target: CssRuleTarget) {
-    return this.inspectSource(file, /\.css$/i, code => inspectCssRule(code, target));
+    if (/\.sass$/i.test(file)) parseStylesheet('', file);
+    return this.inspectSource(file, editableStylesheet, (code, _digest, canonical) => inspectCssRule(code, target, canonical));
   }
 
   inspectStylesheet(file: string) {
-    return this.inspectSource(file, /\.css$/i, () => ({ declarations: {} }));
+    if (/\.sass$/i.test(file)) parseStylesheet('', file);
+    return this.inspectSource(file, editableStylesheet, () => ({ declarations: {} }));
   }
 
   inspectInlineStyles(file: string, target: { line: number; column: number; expectedDigest: string }) {
@@ -200,8 +201,9 @@ export class MutationService {
   }
 
   private resolveFile(file: string): string {
+    if (/\.sass$/i.test(file)) parseStylesheet('', file);
     const resolved = this.paths.sourceFile(file);
-    if (!/\.(tsx|jsx|ts|js|vue|svelte|astro|html|css)$/i.test(resolved)) {
+    if (!/\.(tsx|jsx|ts|js|vue|svelte|astro|html|css|scss)$/i.test(resolved)) {
       throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
     }
     return resolved;
@@ -221,7 +223,7 @@ export class MutationService {
       let buffer = buffers.get(file);
       if (!buffer) {
         const stat = fs.statSync(file);
-        if (/\.css$/i.test(file) && stat.size > PREVIEW_SOURCE_BYTES) {
+        if (editableStylesheet.test(file) && stat.size > PREVIEW_SOURCE_BYTES) {
           throw new Error('PREVIEW_LIMIT: The stylesheet is too large to edit.');
         }
         if (preview && (buffers.size >= MAX_STAGED_FILES || sourceBytes + stat.size > PREVIEW_SOURCE_BYTES)) {
@@ -243,10 +245,10 @@ export class MutationService {
     const selectionRemaps: MutationResult['selectionRemaps'] = [];
     const deletedSourceIds: string[] = [];
     for (const buffer of buffers.values()) {
-      const styleSheet = /\.css$/i.test(buffer.file);
+      const styleSheet = editableStylesheet.test(buffer.file);
       if (restorationContents) {
         buffer.after = restorationContents[targets.indexOf(buffer)];
-        if (styleSheet) postcss.parse(buffer.after);
+        if (styleSheet) parseStylesheet(buffer.after, buffer.file);
         else if (!isTemplateFile(buffer.file)) parse(buffer.after, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
         continue;
       }
@@ -255,7 +257,7 @@ export class MutationService {
         if (edits.some(edit => edit.change?.type !== 'css-rule')) {
           throw new Error('UNSUPPORTED_OPERATION: A stylesheet requires a rule edit.');
         }
-        buffer.after = transformCssRules(buffer.before, edits.map(edit => edit.change.value));
+        buffer.after = transformCssRules(buffer.before, edits.map(edit => edit.change.value), buffer.file);
         continue;
       }
       for (const edit of edits) {

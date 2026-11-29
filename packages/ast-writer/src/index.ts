@@ -14,3 +14,7 @@ export type { VariantOption } from './class-expression.js';
 export { parseJSXElements } from './reorder.js';
 export type { JSXElementRecord } from './reorder.js';
 
+export { cssModuleSources, type CssModuleSource } from './css-modules.js';
+export { stylexSources, stylexPropertyValues, mutateStylex, updateStylexSource } from './stylex.js';
+export type { StylexRef, StylexValue, StylexPropertyValue, StylexCondition } from './stylex.js';
+export { tailwindClassProperties, type TailwindClassProperty } from './writer.js';

@@ -15,6 +15,8 @@ export interface TailwindTheme {
   spacing: Map<string, string>;
   /** v4 spacing multiplier (e.g. '0.25rem'): `p-6` is 6 steps. */
   spacingStep?: string;
+  /** Utility prefix → token → CSS value. An empty token denotes the bare utility. */
+  utilities?: Map<string, Map<string, string>>;
   /** Breakpoint name → CSS length, in ascending order. */
   breakpoints: Map<string, string>;
 }

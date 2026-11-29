@@ -71,18 +71,64 @@ function finishColor(value: string, vars: Map<string, string>): string {
   return resolveVars(value.replace(/\s*\/\s*<alpha-value>/g, '').replace(/<alpha-value>/g, '1'), vars);
 }
 
+const V4_UTILITY_SCALES: Record<string, string[]> = {
+  'font': ['font-'], 'font-weight': ['font-weight-'], 'leading': ['leading-'],
+  'tracking': ['tracking-'], 'shadow': ['shadow-'],
+  'radius': ['rounded-', 'rounded-tl-', 'rounded-tr-', 'rounded-br-', 'rounded-bl-'],
+  'container': ['max-w-', 'min-w-', 'w-', 'basis-'],
+};
+
+const V3_UTILITY_SCALES: Record<string, string[]> = {
+  fontFamily: ['font-'], fontWeight: ['font-weight-'], lineHeight: ['leading-'],
+  letterSpacing: ['tracking-'], boxShadow: ['shadow-'], backgroundImage: ['bg-'],
+  borderRadius: V4_UTILITY_SCALES.radius, borderWidth: ['border-'],
+  minWidth: ['min-w-'], maxWidth: ['max-w-'], minHeight: ['min-h-'], maxHeight: ['max-h-'],
+  width: ['w-'], height: ['h-'], flexGrow: ['grow-'], flexShrink: ['shrink-'],
+  flexBasis: ['basis-'], gridTemplateColumns: ['grid-cols-'], gridTemplateRows: ['grid-rows-'],
+  gap: ['gap-', 'gap-x-', 'gap-y-'], inset: ['top-', 'right-', 'bottom-', 'left-'],
+};
+
+function utilityScale(theme: TailwindTheme, prefix: string): Map<string, string> {
+  const scales = theme.utilities ??= new Map();
+  if (!scales.has(prefix)) scales.set(prefix, new Map());
+  return scales.get(prefix)!;
+}
+
 function applyThemeBlocks(css: Root, theme: TailwindTheme, vars: Map<string, string>, isProject: boolean): void {
   css.walkAtRules('theme', rule => {
     rule.each(node => {
       if (node.type !== 'decl' || !node.prop.startsWith('--')) return;
       const { prop, value } = node;
       vars.set(prop, value);
+      if (prop === '--*' && value.trim() === 'initial') {
+        for (const prefixes of Object.values(V4_UTILITY_SCALES)) {
+          for (const utility of prefixes) utilityScale(theme, utility).clear();
+        }
+      }
+      for (const [namespace, prefixes] of Object.entries(V4_UTILITY_SCALES)) {
+        const prefix = `--${namespace}-`;
+        if (!prop.startsWith(prefix) || (namespace === 'font' && prop.startsWith('--font-weight-'))) continue;
+        const name = prop.slice(prefix.length);
+        if (name.includes('--')) continue;
+        for (const utility of prefixes) {
+          const scale = utilityScale(theme, utility);
+          if (name === '*') scale.clear();
+          else if (value.trim() === 'initial') scale.delete(name);
+          else scale.set(name, value);
+        }
+      }
+      if (prop.startsWith('--spacing-') && prop !== '--spacing-*') {
+        const name = prop.slice('--spacing-'.length);
+        if (value.trim() === 'initial') theme.spacing.delete(name);
+        else theme.spacing.set(name, value);
+      }
       if (value.trim() === 'initial') {
         if (prop === '--*') { theme.colors.clear(); theme.fontSizes.clear(); theme.breakpoints.clear(); theme.spacing.clear(); delete theme.spacingStep; }
         if (prop === '--color-*') theme.colors.clear();
         if (prop === '--text-*') theme.fontSizes.clear();
         if (prop === '--breakpoint-*') theme.breakpoints.clear();
-        if (prop === '--spacing-*' || prop === '--spacing') { theme.spacing.clear(); delete theme.spacingStep; }
+        if (prop === '--spacing-*') theme.spacing.clear();
+        if (prop === '--spacing') delete theme.spacingStep;
         return;
       }
       const token = (prefix: string) => prop.startsWith(prefix) && !prop.slice(prefix.length).includes('--') ? prop.slice(prefix.length) : null;
@@ -115,6 +161,9 @@ function loadV4(pkgDir: string | null, cssFiles: string[]): TailwindTheme {
   for (const [name, value] of theme.fontSizes) theme.fontSizes.set(name, resolveVars(value, vars));
   for (const [name, value] of theme.breakpoints) theme.breakpoints.set(name, resolveVars(value, vars));
   if (theme.spacingStep) theme.spacingStep = resolveVars(theme.spacingStep, vars);
+  for (const scale of [theme.spacing, ...(theme.utilities?.values() ?? [])]) {
+    for (const [name, value] of scale) scale.set(name, resolveVars(value, vars));
+  }
   return theme;
 }
 
@@ -153,6 +202,17 @@ function loadV3(pkgDir: string, configPath: string | undefined, cssFiles: string
     spacing: new Map(),
     breakpoints: new Map(),
   };
+  for (const [key, prefixes] of Object.entries(V3_UTILITY_SCALES)) {
+    for (const prefix of prefixes) {
+      const scale = utilityScale(theme, prefix);
+      for (const [name, raw] of Object.entries(resolved[key] || {})) {
+        const value = Array.isArray(raw) ? raw.join(', ') : raw;
+        if (typeof value === 'string' || typeof value === 'number') {
+          scale.set(name === 'DEFAULT' ? '' : name, resolveVars(String(value), vars));
+        }
+      }
+    }
+  }
   flattenColors(resolved.colors, theme.colors);
   for (const [name, value] of theme.colors) theme.colors.set(name, finishColor(value, vars));
   const own = new Map<string, string>();

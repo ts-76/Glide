@@ -10,7 +10,7 @@ import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
 import { mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
-  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, computeNodeHash, type MutationScope, type TailwindTheme } from '@srivarsank/core';
+  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, computeNodeHash, type MutationScope, type TailwindTheme as CoreTailwindTheme } from '@srivarsank/core';
 
 const traverse = (traverseModule as any).default || traverseModule;
 const generate = (_generate as any).default || _generate;
@@ -66,165 +66,385 @@ export function findJSXElementAt(
   return targetNode;
 }
 
+interface TailwindTheme extends CoreTailwindTheme {
+  utilities?: Map<string, Map<string, string>>;
+}
+
 const DEFAULT_THEME = defaultTailwindTheme();
 const SPACING_PREFIXES: Record<string, string> = {
   marginLeft: 'ml-', marginRight: 'mr-', marginTop: 'mt-', marginBottom: 'mb-', margin: 'm-',
   paddingLeft: 'pl-', paddingRight: 'pr-', paddingTop: 'pt-', paddingBottom: 'pb-', padding: 'p-',
   paddingInline: 'px-', paddingBlock: 'py-', width: 'w-', height: 'h-', gap: 'gap-', rowGap: 'gap-y-',
+  columnGap: 'gap-x-', minWidth: 'min-w-', maxWidth: 'max-w-', minHeight: 'min-h-', maxHeight: 'max-h-',
+  flexBasis: 'basis-', top: 'top-', right: 'right-', bottom: 'bottom-', left: 'left-',
 };
 const COLOR_PREFIXES: Record<string, string> = { color: 'text-', backgroundColor: 'bg-', borderColor: 'border-' };
 const OTHER_PREFIXES: Record<string, string> = {
-  opacity: 'opacity-', borderTopLeftRadius: 'rounded-tl-', borderTopRightRadius: 'rounded-tr-',
+  opacity: 'opacity-', borderRadius: 'rounded-', borderTopLeftRadius: 'rounded-tl-', borderTopRightRadius: 'rounded-tr-',
   borderBottomRightRadius: 'rounded-br-', borderBottomLeftRadius: 'rounded-bl-', borderWidth: 'border-',
+  fontFamily: 'font-', fontWeight: 'font-', lineHeight: 'leading-', letterSpacing: 'tracking-',
+  boxShadow: 'shadow-', backgroundImage: 'bg-', flexGrow: 'grow-', flexShrink: 'shrink-',
+  gridTemplateColumns: 'grid-cols-', gridTemplateRows: 'grid-rows-', translate: 'translate-',
 };
 
-/** Only classes positively identified as setting `property` match, so unknown classes survive an edit. */
-function matchesProperty(c: string, property: string, theme: TailwindTheme = DEFAULT_THEME): boolean {
-  const parts = splitClassVariants(c);
-  const name = parts[parts.length - 1];
-  const unsigned = name.replace(/^-/, '');
+function keywords(prefix: string, words: string): Record<string, string> {
+  return Object.fromEntries(words.split(' ').map(word => [word, prefix + word]));
+}
 
+// start/end differ from flex-start/flex-end in a reversed flex container.
+const flexAlignment = (prefix: string) => ({
+  ...keywords(prefix, 'center stretch'), 'flex-start': prefix + 'start', 'flex-end': prefix + 'end',
+});
+const KEYWORDS: Record<string, Record<string, string>> = {
+  display: { ...keywords('', 'block inline-block inline flex inline-flex grid inline-grid contents flow-root list-item table inline-table table-caption table-cell table-column table-column-group table-footer-group table-header-group table-row-group table-row'), none: 'hidden' },
+  position: keywords('', 'static relative absolute fixed sticky'),
+  flexDirection: { row: 'flex-row', 'row-reverse': 'flex-row-reverse', column: 'flex-col', 'column-reverse': 'flex-col-reverse' },
+  flexWrap: { wrap: 'flex-wrap', 'wrap-reverse': 'flex-wrap-reverse', nowrap: 'flex-nowrap' },
+  justifyContent: { ...flexAlignment('justify-'), normal: 'justify-normal', 'space-between': 'justify-between',
+    'space-around': 'justify-around', 'space-evenly': 'justify-evenly' },
+  alignItems: { ...flexAlignment('items-'), baseline: 'items-baseline' },
+  alignSelf: { ...flexAlignment('self-'), baseline: 'self-baseline', auto: 'self-auto' },
+  gridAutoFlow: { row: 'grid-flow-row', column: 'grid-flow-col', dense: 'grid-flow-dense',
+    'row dense': 'grid-flow-row-dense', 'dense row': 'grid-flow-row-dense',
+    'column dense': 'grid-flow-col-dense', 'dense column': 'grid-flow-col-dense' },
+  overflow: keywords('overflow-', 'visible hidden clip scroll auto'),
+  textAlign: keywords('text-', 'left center right justify start end'),
+  borderStyle: keywords('border-', 'solid dashed dotted double hidden none'),
+  fontStyle: { italic: 'italic', normal: 'not-italic' },
+  textDecorationLine: { none: 'no-underline', underline: 'underline', overline: 'overline', 'line-through': 'line-through' },
+};
+
+const DEFAULT_LEADING = new Map([['none', '1'], ['tight', '1.25'], ['snug', '1.375'],
+  ['normal', '1.5'], ['relaxed', '1.625'], ['loose', '2']]);
+const DEFAULT_TRACKING = new Map([['tighter', '-0.05em'], ['tight', '-0.025em'], ['normal', '0em'],
+  ['wide', '0.025em'], ['wider', '0.05em'], ['widest', '0.1em']]);
+const WEIGHTS = new Map(['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black']
+  .map((name, index) => [name, String((index + 1) * 100)]));
+const SIZE_SUFFIXES = /^(auto|full|min|max|fit|screen|sv[wh]|lv[wh]|dv[wh]|none|prose|screen-(sm|md|lg|xl|2xl)|[1-9]\d*\/[1-9]\d*)$/;
+const NUMBER = /^-?(?:\d+\.?\d*|\.\d+)$/;
+const LENGTH = /^(?:-?(?:\d+\.?\d*|\.\d+)(?:%|px|r?em|r?ex|r?ch|r?cap|r?ic|r?lh|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max)|cm|mm|in|pt|pc|q)|0)$/i;
+const CSS_WIDE = /^(inherit|initial|unset|revert|revert-layer)$/;
+const FUNCTION = /^(var|env|calc|min|max|clamp|anchor|anchor-size)\(/;
+const IMAGE = /^(?:url|(?:repeating-)?(?:linear|radial|conic)-gradient|image|image-set|cross-fade|element)\(/i;
+const LINE_HEIGHT_MODIFIER = /\/(?:[\w.-]+|\[.+\])$/;
+const FLEX_SHORTHAND = /^flex-(?:auto|initial|none|\d+(?:\/\d+)?|\[.+\]|\(.+\))$/;
+
+function cssProperty(property: string): string {
+  return property.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+}
+
+function utilityName(c: string): string {
+  return splitClassVariants(c).at(-1)!.replace(/^!|!$/g, '');
+}
+
+function arbitraryPart(suffix: string): string | undefined {
+  return suffix.match(/^\[(.+)\](?:\/.+)?$/)?.[1] ?? suffix.match(/^\((.+)\)(?:\/.+)?$/)?.[1];
+}
+
+function utilityScale(property: string, prefix: string, theme: TailwindTheme): Map<string, string> | undefined {
+  return theme.utilities?.get(property === 'fontWeight' ? 'font-weight-' : prefix)
+    ?? (property === 'lineHeight' ? DEFAULT_LEADING : property === 'letterSpacing' ? DEFAULT_TRACKING : undefined);
+}
+
+function hasScaleToken(property: string, prefix: string, suffix: string, theme: TailwindTheme): boolean {
+  return !!utilityScale(property, prefix, theme)?.has(suffix);
+}
+
+/** Only positively identified utilities match, so unrelated classes survive an edit. */
+function matchesProperty(c: string, property: string, theme: TailwindTheme = DEFAULT_THEME): boolean {
+  const name = utilityName(c);
+  if (name.startsWith('[' + cssProperty(property) + ':') && name.endsWith(']')) return true;
+  if (Object.values(KEYWORDS[property] ?? {}).includes(name)) return true;
+  if (property === 'justifyContent') return /^justify-(?:baseline|(?:start|end|center|between|around|evenly|stretch)-safe)$/.test(name);
+  if (property === 'alignItems' || property === 'alignSelf') {
+    return new RegExp('^' + (property === 'alignItems' ? 'items' : 'self') + '-(?:baseline-last|(?:end|center)-safe)$').test(name);
+  }
+  const spacing = SPACING_PREFIXES[property];
+  const color = COLOR_PREFIXES[property];
+  const prefix = spacing ?? color ?? OTHER_PREFIXES[property] ?? (property === 'fontSize' ? 'text-' : undefined);
+  if (!prefix) return false;
+  if (!name.startsWith(prefix) && name === prefix.slice(0, -1)) {
+    return ['borderWidth', 'borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius',
+      'borderBottomRightRadius', 'boxShadow', 'flexGrow', 'flexShrink'].includes(property);
+  }
+  const unsigned = name.replace(/^-/, '');
+  if (!unsigned.startsWith(prefix)) return false;
+  const suffix = unsigned.slice(prefix.length);
+  const arbitrary = arbitraryPart(suffix);
+  if (spacing) {
+    return arbitrary !== undefined || hasScaleToken(property, prefix, suffix, theme)
+      || theme.spacing.has(suffix) || (theme.spacingStep !== undefined && /^\d+(?:\.\d+)?$/.test(suffix))
+      || (/^(?:w-|h-|m[trbl]?-|min-[wh]-|max-[wh]-|basis-|top-|right-|bottom-|left-)$/.test(prefix) && SIZE_SUFFIXES.test(suffix));
+  }
+  const isColor = isColorValue(suffix, theme);
+  const isSize = property === 'color' || property === 'fontSize';
+  if (color) {
+    return isColor && (!isSize || (!isFontSizeValue(suffix, theme) && !Object.values(KEYWORDS.textAlign).includes(name)))
+      && (property !== 'borderColor' || !matchesProperty(c, 'borderWidth', theme) && !matchesProperty(c, 'borderStyle', theme))
+      && (property !== 'backgroundColor' || !matchesProperty(c, 'backgroundImage', theme));
+  }
+  if (property === 'fontSize') return !isColor && isFontSizeValue(suffix, theme) && !Object.values(KEYWORDS.textAlign).includes(name);
+  if (property === 'backgroundImage') {
+    return hasScaleToken(property, prefix, suffix, theme) || /^(none|gradient-to-(?:t|tr|r|br|b|bl|l|tl)|(?:linear|radial|conic)(?:-to-(?:t|tr|r|br|b|bl|l|tl)|-\d+|-\[.+\]|-\(.+\))?(?:\/[\w-]+)?)$/.test(suffix)
+      || !!arbitrary && (/^(image|url):/.test(arbitrary) || IMAGE.test(arbitrary));
+  }
+  if (property === 'borderWidth') {
+    return /^\d+(?:\.\d+)?$/.test(suffix) || hasScaleToken(property, prefix, suffix, theme)
+      || !!arbitrary && (/^(length|line-width):/.test(arbitrary) || /^(calc|min|max|clamp)\(/.test(arbitrary) || LENGTH.test(arbitrary) || /^(thin|medium|thick)$/.test(arbitrary));
+  }
+  if (property === 'fontWeight' || property === 'fontFamily') {
+    const weight = WEIGHTS.has(suffix) || hasScaleToken('fontWeight', prefix, suffix, theme)
+      || !!arbitrary && (/^(number|integer):/.test(arbitrary) || NUMBER.test(arbitrary));
+    const family = /^(sans|serif|mono)$/.test(suffix) || hasScaleToken('fontFamily', prefix, suffix, theme)
+      || !!arbitrary && (/^(family-name|generic-name):/.test(arbitrary) || /^[\w"'][^:]*,[^:]*$/.test(arbitrary) || /^['"]/.test(arbitrary) || /^[a-zA-Z][\w-]*$/.test(arbitrary));
+    return property === 'fontWeight' ? weight && !family : family && !weight;
+  }
+  if (property === 'boxShadow') {
+    return !isColor && (/^(2xs|xs|sm|md|lg|xl|2xl|inner|none)$/.test(suffix) || hasScaleToken(property, prefix, suffix, theme)
+      || !!arbitrary && /^(?:(?:inset_)?-?(?:\d|\.)|var\(|--)/.test(arbitrary));
+  }
+  if (hasScaleToken(property, prefix, suffix, theme) || arbitrary !== undefined) return true;
   switch (property) {
-    case 'marginLeft': return unsigned.startsWith('ml-');
-    case 'marginRight': return unsigned.startsWith('mr-');
-    case 'marginTop': return unsigned.startsWith('mt-');
-    case 'marginBottom': return unsigned.startsWith('mb-');
-    case 'margin': return unsigned.split('-')[0] === 'm';
-    case 'paddingLeft': return name.startsWith('pl-');
-    case 'paddingRight': return name.startsWith('pr-');
-    case 'paddingTop': return name.startsWith('pt-');
-    case 'paddingBottom': return name.startsWith('pb-');
-    case 'padding': return name.split('-')[0] === 'p';
-    case 'paddingInline': return name.startsWith('px-');
-    case 'paddingBlock': return name.startsWith('py-');
-    case 'width': return name.startsWith('w-');
-    case 'height': return name.startsWith('h-');
-    case 'gap': return name.startsWith('gap-') && !name.startsWith('gap-y') && !name.startsWith('gap-x');
-    case 'rowGap': return name.startsWith('gap-y-');
-    case 'opacity': return name.startsWith('opacity-');
-    case 'borderTopLeftRadius': return name.startsWith('rounded-tl');
-    case 'borderTopRightRadius': return name.startsWith('rounded-tr');
-    case 'borderBottomRightRadius': return name.startsWith('rounded-br');
-    case 'borderBottomLeftRadius': return name.startsWith('rounded-bl');
-    case 'flexDirection': return name === 'flex-row' || name === 'flex-col';
-    case 'justifyContent': return name.startsWith('justify-') && !name.startsWith('justify-items-') && !name.startsWith('justify-self-');
-    case 'alignItems': return name.startsWith('items-');
-    case 'borderStyle': return ['border-solid', 'border-dashed', 'border-dotted', 'border-none'].includes(name);
-    // `text-*` is a color or a font size depending on the theme; a class that is both stays put.
-    case 'fontSize':
-      return name.startsWith('text-') && isFontSizeValue(name.slice(5), theme) && !isColorValue(name.slice(5), theme);
-    case 'textAlign':
-      return ['text-left', 'text-center', 'text-right', 'text-justify', 'text-start', 'text-end'].includes(name);
-    case 'color':
-      return name.startsWith('text-') && isColorValue(name.slice(5), theme) && !isFontSizeValue(name.slice(5), theme);
-    case 'backgroundColor':
-      return name.startsWith('bg-') && isColorValue(name.slice(3), theme);
-    case 'borderColor':
-      return name.startsWith('border-') && isColorValue(name.slice(7), theme);
-    case 'borderWidth':
-      return name.startsWith('border-') && (/^border-\[\d+px\]$/.test(name) || /^border-\d+$/.test(name) || name === 'border');
-    case 'position': return ['static','relative','absolute','fixed','sticky'].includes(name);
-    case 'left': return name.startsWith('left-');
-    case 'top': return name.startsWith('top-');
-    case 'right': return name.startsWith('right-');
-    case 'bottom': return name.startsWith('bottom-');
-    default:
-      return false;
+    case 'lineHeight': return /^(none|tight|snug|normal|relaxed|loose|[3-9]|10)$/.test(suffix) || !!theme.spacingStep && /^\d+(?:\.\d+)?$/.test(suffix);
+    case 'letterSpacing': return /^(tighter|tight|normal|wide|wider|widest)$/.test(suffix);
+    case 'opacity': case 'flexGrow': case 'flexShrink': return /^\d+(?:\.\d+)?$/.test(suffix);
+    case 'gridTemplateColumns': case 'gridTemplateRows': return /^(none|subgrid|[1-9]\d*)$/.test(suffix);
+    case 'translate': return /^(none|full|px|\d+(?:\.\d+)?|\d+\/\d+)$/.test(suffix);
+    default: return property.startsWith('border') && /^(none|2xs|xs|sm|md|lg|xl|2xl|3xl|4xl|full)$/.test(suffix);
   }
 }
 
 /** The token part of a matching class (`bg-primary/50` → `primary`). */
 function classToken(c: string, prefix: string): string | null {
-  const parts = splitClassVariants(c);
-  const name = parts[parts.length - 1].replace(/^-/, '');
+  const name = utilityName(c).replace(/^-/, '');
   if (!name.startsWith(prefix)) return null;
   const token = name.slice(prefix.length);
-  return token.startsWith('[') ? null : token.split('/')[0];
+  return arbitraryPart(token) === undefined ? token.split('/')[0] : null;
 }
 
-/**
- * The class for `property: value`. Uses the theme's token when the value
- * equals one exactly; otherwise an arbitrary value. `existing` holds the tokens
- * this property already uses in the edited scope.
- */
-function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAULT_THEME, existing: string[] = []): string {
-  const clean = String(value).trim().replace(/^["']|["']$/g, '');
-  // Tailwind splits classes on whitespace; arbitrary values use underscores.
-  const arbitraryValue = clean.replace(/\s+/g, '_');
-  const isNumber = /^-?\d*\.?\d+$/.test(clean);
+function unsupportedValue(property: string, value: string): never {
+  throw new Error('UNSUPPORTED_OPERATION: No exact Tailwind value for ' + property + ': ' + JSON.stringify(value) + '.');
+}
 
-  switch (property) {
-    case 'flexDirection':
-      return clean === 'column' ? 'flex-col' : 'flex-row';
-    case 'justifyContent':
-      return `justify-${clean}`;
-    case 'alignItems':
-      return `items-${clean}`;
-    case 'textAlign':
-      return `text-${clean}`;
-    case 'borderStyle':
-      return `border-${clean}`;
-    case 'position':
-      return ['static','relative','absolute','fixed','sticky'].includes(clean) ? clean : 'relative';
-    case 'left':
-    case 'top':
-    case 'right':
-    case 'bottom': {
-      let v = clean;
-      if (/^-?\d+px$/.test(v)) v = v.slice(0, -2);
-      return `${property}-[${v}px]`;
+/** Encode a single balanced CSS value as a Tailwind arbitrary value. */
+function encodeValue(property: string, value: string): string {
+  const stack: string[] = [];
+  let encoded = '', quote = '';
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (char === '\\' || /[\x00-\x1f\x7f{}]/.test(char)) unsupportedValue(property, value);
+    if (quote) {
+      if (char === quote) quote = '';
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '(' || char === '[') {
+      stack.push(char === '[' ? ']' : /url$/i.test(value.slice(0, i)) ? 'url' : ')');
+    } else if (char === ')' || char === ']') {
+      const open = stack.pop();
+      if (open !== char && !(open === 'url' && char === ')')) unsupportedValue(property, value);
+    } else if (char === ';' || char === '!' || char === '<' || char === '>') {
+      unsupportedValue(property, value);
+    }
+    if (/\s/.test(char)) {
+      if (stack.includes('url')) unsupportedValue(property, value);
+      encoded += '_';
+    } else if (char === '_' && !stack.includes('url') && !/var\(\s*--[^\s,()]*$/.test(value.slice(0, i))) {
+      encoded += '\\_';
+    } else {
+      encoded += char;
     }
   }
+  if (!encoded || quote || stack.length) unsupportedValue(property, value);
+  return encoded;
+}
 
-  const colorPrefix = COLOR_PREFIXES[property];
-  if (colorPrefix) {
+function matchingScaleValue(scale: Map<string, string> | undefined, value: string): string | undefined {
+  const normalize = (raw: string) => raw.trim().replace(/"[^"]*"|'[^']*'|\s*,\s*|\s+/g, part =>
+    part.startsWith('"') || part.startsWith("'") ? part : part.includes(',') ? ',' : ' ');
+  for (const [name, css] of scale ?? []) if (normalize(css) === normalize(value)) return name;
+  return undefined;
+}
+
+function namedUtility(prefix: string, token: string): string {
+  return token ? prefix + token : prefix.slice(0, -1);
+}
+
+/** The class for the exact edited value, using known theme tokens where possible. */
+function getNewClass(property: string, value: unknown, theme: TailwindTheme, existing: string[] = []): string {
+  const clean = String(value ?? '').trim();
+  const spacing = SPACING_PREFIXES[property];
+  const color = COLOR_PREFIXES[property];
+  const keywords = KEYWORDS[property];
+  const prefix = spacing ?? color ?? OTHER_PREFIXES[property] ?? (property === 'fontSize' ? 'text-' : '');
+  if (!prefix && !keywords) throw new Error('UNSUPPORTED_OPERATION: No Tailwind authoring rule for ' + property + '.');
+  const arbitrary = () => encodeValue(property, clean.replace(/"[^"]*"|'[^']*'/g, quoted =>
+    quoted.startsWith('"') && !quoted.includes("'") ? "'" + quoted.slice(1, -1) + "'" : quoted));
+  const declaration = () => '[' + cssProperty(property) + ':' + arbitrary() + ']';
+
+  if (CSS_WIDE.test(clean)) return declaration();
+  if (keywords) {
+    if (Object.hasOwn(keywords, clean)) return keywords[clean];
+    const extra = property === 'justifyContent' || property === 'alignItems' || property === 'alignSelf'
+      ? /^(?:(?:safe|unsafe) )?(?:start|end|center|flex-start|flex-end|self-start|self-end|left|right)$|^(?:normal|baseline|first baseline|last baseline|auto|stretch)$/
+      : property === 'borderStyle' ? /^(groove|ridge|inset|outset)$/
+      : property === 'fontStyle' ? /^oblique(?: -?\d+(?:\.\d+)?deg)?$/
+      : property === 'textDecorationLine' ? /^(?:underline|overline|line-through)(?: (?:underline|overline|line-through))+$/
+      : property === 'overflow' ? /^(?:auto|visible|hidden|clip|scroll) (?:auto|visible|hidden|clip|scroll)$/
+      : property === 'display' ? /^(?:block|inline) (?:flow|flow-root|flex|grid|table)$/
+      : /^(?!)$/;
+    if (extra.test(clean) || /^var\(/.test(clean)) return declaration();
+    unsupportedValue(property, clean);
+  }
+  const scale = utilityScale(property, prefix, theme);
+  const unitlessLength = !!spacing || property === 'fontSize' || property === 'borderWidth'
+    || property.startsWith('border') && property.endsWith('Radius') || property === 'letterSpacing';
+  const length = unitlessLength && NUMBER.test(clean) ? clean + 'px' : clean;
+  const token = matchingScaleValue(scale, length);
+  if (token !== undefined) {
+    const utility = namedUtility(prefix, token);
+    if (matchesProperty(utility, property, theme)) return utility;
+  }
+  if (color) {
     const token = colorToken(clean, theme, existing);
-    return token ? `${colorPrefix}${token}` : `${colorPrefix}[${arbitraryValue}]`;
+    if (token && matchesProperty(prefix + token, property, theme)) return prefix + token;
+    if (!/^(?:#[\da-f]{3,8}|[a-z-]+|(?:var|env|rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk)\(.*\))$/i.test(clean)) {
+      unsupportedValue(property, clean);
+    }
+    const suffix = '[' + arbitrary() + ']';
+    return prefix + (isColorValue(suffix, theme) ? suffix : '[color:' + arbitrary() + ']');
   }
-
-  const spacingPrefix = SPACING_PREFIXES[property];
-  if (spacingPrefix) {
-    const px = lengthToPx(clean);
-    const token = px === null ? null : spacingToken(Math.abs(px), theme);
-    if (token && px !== null && (px >= 0 || property.startsWith('margin'))) return `${px < 0 ? '-' : ''}${spacingPrefix}${token}`;
-    return isNumber ? `${spacingPrefix}[${clean}px]` : `${spacingPrefix}[${arbitraryValue}]`;
+  if (spacing) {
+    const flags: Record<string, string> = { '100%': 'full', 'min-content': 'min', 'max-content': 'max', 'fit-content': 'fit', auto: 'auto', none: 'none' };
+    const flag = flags[clean];
+    const usesSizeKeywords = /^(?:[wh]|m(?:in|ax)-[wh])-$/.test(prefix);
+    if (flag && !(theme.version === 3 && scale) && (flag === 'none' ? /^max-[wh]-$/.test(prefix) : usesSizeKeywords && flag !== 'auto'
+      || flag === 'auto' && /^(?:[wh]|m[trbl]?|basis|top|right|bottom|left)-$/.test(prefix)
+      || flag === 'full' && prefix === 'basis-')) return prefix + flag;
+    const negative = /^m[trbl]?-|^(top|right|bottom|left)-$/.test(prefix);
+    const validKeyword = /^(?:w-|h-|m(?:in|ax)-[wh]-|basis-)$/.test(prefix)
+      && /^(?:min-content|max-content|fit-content(?:\(.*\))?|stretch|content)$/.test(length)
+      || (negative || /^(?:[wh]-|min-[wh]-|basis-)$/.test(prefix)) && length === 'auto'
+      || /^gap-/.test(prefix) && length === 'normal'
+      || /^max-[wh]-$/.test(prefix) && length === 'none';
+    if (!LENGTH.test(length) && !FUNCTION.test(length) && !validKeyword
+      || !negative && /^-/.test(length)) unsupportedValue(property, clean);
+    const px = lengthToPx(length);
+    const customSpacing = theme.version === 4 && matchingScaleValue(theme.spacing, length);
+    if (customSpacing) return prefix + customSpacing;
+    const themeToken = scale === undefined && px !== null ? spacingToken(Math.abs(px), theme) : null;
+    if (themeToken && px !== null && (px >= 0 || negative)) return (px < 0 ? '-' : '') + prefix + themeToken;
+    return prefix + '[' + encodeValue(property, length) + ']';
   }
-
   if (property === 'fontSize') {
-    // Font-size tokens also set line-height, so only stay on tokens when the element already uses one.
-    const usesTokens = existing.some(token => theme.fontSizes.has(token));
-    const px = lengthToPx(clean);
-    const token = usesTokens && px !== null ? fontSizeToken(px, theme) : null;
-    if (token) return `text-${token}`;
-    return isNumber ? `text-[${clean}px]` : `text-[${arbitraryValue}]`;
+    const px = lengthToPx(length);
+    // A font-size token sets line-height as well. Preserve token authoring where already used.
+    const token = existing.some(name => theme.fontSizes.has(name)) && px !== null ? fontSizeToken(px, theme) : null;
+    if (token && matchesProperty(prefix + token, property, theme)) return prefix + token;
+    if (LENGTH.test(length) || FUNCTION.test(length)) {
+      return prefix + '[' + (FUNCTION.test(length) ? 'length:' : '') + encodeValue(property, length) + ']';
+    }
+    if (/^(xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|smaller|larger|math)$/.test(clean)) return declaration();
+    unsupportedValue(property, clean);
   }
-
-  const prefix = OTHER_PREFIXES[property];
-  if (!prefix) return '';
-  const val = /^\d+px$/.test(clean) ? clean.slice(0, -2) : arbitraryValue;
-  if (property !== 'opacity' && /^\d+$/.test(val)) return `${prefix}[${val}px]`;
-  return `${prefix}[${val}]`;
+  if (property === 'fontFamily') {
+    if (/^var\(/.test(clean)) return declaration();
+    if (!/^(?:[a-z_-]|['"])/i.test(clean)) unsupportedValue(property, clean);
+    return prefix + '[family-name:' + arbitrary() + ']';
+  }
+  if (property === 'fontWeight') {
+    const numeric = clean === 'normal' ? '400' : clean === 'bold' ? '700' : clean;
+    const weights = scale ?? WEIGHTS;
+    if (weights.has(clean) && !/^(normal|bold|bolder|lighter)$/.test(clean) && !NUMBER.test(clean)) {
+      const utility = prefix + clean;
+      if (matchesProperty(utility, property, theme)) return utility;
+    }
+    const weight = matchingScaleValue(weights, numeric);
+    if (weight && matchesProperty(prefix + weight, property, theme)) return prefix + weight;
+    if (NUMBER.test(numeric) && +numeric >= 1 && +numeric <= 1000) return prefix + '[' + numeric + ']';
+    if (/^(bolder|lighter|var\(.+\))$/.test(clean)) return declaration();
+    unsupportedValue(property, clean);
+  }
+  if (property === 'backgroundImage') {
+    if (clean === 'none') return 'bg-none';
+    if (IMAGE.test(clean)) return prefix + '[' + arbitrary() + ']';
+    if (/^var\(/.test(clean)) return declaration();
+    unsupportedValue(property, clean);
+  }
+  if (property === 'boxShadow') {
+    if (clean === 'none') return 'shadow-none';
+    if (/^(inset\s+)?-?(?:\d|\.)/.test(clean)) return prefix + '[' + arbitrary() + ']';
+    if (/^(?:var\(|inset\s|[\w-]+\(|#[\da-f]+\s|[a-z]+\s)/i.test(clean)) return declaration();
+    unsupportedValue(property, clean);
+  }
+  if (property === 'gridTemplateColumns' || property === 'gridTemplateRows') {
+    const count = NUMBER.test(clean) ? Number(clean) : Number(clean.match(/^repeat\(\s*(\d+)\s*,\s*minmax\(\s*0\s*,\s*1fr\s*\)\s*\)$/)?.[1]);
+    if (Number.isSafeInteger(count) && count > 0) {
+      const configured = scale?.get(String(count));
+      if (configured && /^repeat\(\s*\d+\s*,\s*minmax\(\s*0\s*,\s*1fr\s*\)\s*\)$/.test(configured)
+        && Number(configured.match(/\d+/)?.[0]) === count || scale === undefined && (count <= 12 || theme.version === 4)) return prefix + count;
+      return prefix + '[repeat(' + count + ',minmax(0,1fr))]';
+    }
+    if (NUMBER.test(clean)) unsupportedValue(property, clean);
+    if (clean === 'none') return theme.version === 3 && scale ? prefix + '[none]' : prefix + clean;
+    if (/^(?:subgrid|masonry)$/.test(clean)) return declaration();
+    if (/^(?:\[|(?:repeat|minmax|fit-content|var|calc|min|max|clamp)\(|(?:auto|min-content|max-content)(?:\s|$)|(?:\d|\.))/.test(clean)) return prefix + '[' + arbitrary() + ']';
+    unsupportedValue(property, clean);
+  }
+  if (property === 'translate') {
+    // v3 axis utilities write transform, which would compose with the individual translate property.
+    if (clean === 'none' || FUNCTION.test(clean) || clean.split(/\s+/).length <= 3 && clean.split(/\s+/).every(part => LENGTH.test(part))) return declaration();
+    unsupportedValue(property, clean);
+  }
+  if (property === 'flexGrow' || property === 'flexShrink') {
+    if (NUMBER.test(clean) && +clean >= 0) {
+      if (scale === undefined && +clean <= 1 && Number.isInteger(+clean)) return +clean ? prefix.slice(0, -1) : prefix + '0';
+      return prefix + '[' + clean + ']';
+    }
+    if (FUNCTION.test(clean)) return declaration();
+    unsupportedValue(property, clean);
+  }
+  if (property === 'opacity' || property === 'lineHeight') {
+    if (property === 'lineHeight' && clean === 'normal') return 'leading-[normal]';
+    const valid = property === 'lineHeight' ? (NUMBER.test(clean) || LENGTH.test(clean)) && !clean.startsWith('-')
+      : NUMBER.test(clean) || /^-?(?:\d+\.?\d*|\.\d+)%$/.test(clean);
+    if (valid || FUNCTION.test(clean)) return prefix + '[' + arbitrary() + ']';
+    unsupportedValue(property, clean);
+  }
+  if (property === 'letterSpacing' && clean === 'normal') return declaration();
+  if (property === 'borderWidth') {
+    const widths = clean.split(/\s+/);
+    const width = (part: string) => /^(thin|medium|thick)$/.test(part)
+      || LENGTH.test(part) && !part.startsWith('-') && !part.endsWith('%');
+    if (/^(thin|medium|thick)$/.test(clean) || FUNCTION.test(clean)
+      || widths.length > 1 && widths.length <= 4 && widths.every(width)) return declaration();
+    if (LENGTH.test(length) && !length.startsWith('-') && !length.endsWith('%')) {
+      if (scale === undefined && /^(?:0|1|2|4|8)px$/.test(length)) return namedUtility(prefix, length === '1px' ? '' : length.slice(0, -2));
+      return prefix + '[' + length + ']';
+    }
+    unsupportedValue(property, clean);
+  }
+  if (property.startsWith('border') && property.endsWith('Radius')) {
+    if (length.split(/[\s/]+/).every(part => LENGTH.test(part) && !part.startsWith('-')) || FUNCTION.test(length)) {
+      return prefix + '[' + encodeValue(property, length) + ']';
+    }
+    unsupportedValue(property, clean);
+  }
+  if (LENGTH.test(length) && !length.endsWith('%') || FUNCTION.test(length)) return prefix + '[' + encodeValue(property, length) + ']';
+  unsupportedValue(property, clean);
 }
 
-function getExistingValue(existingClasses: string, property: string, theme: TailwindTheme = DEFAULT_THEME): number {
-  const classes = existingClasses.split(/\s+/).filter(Boolean);
-  for (const c of classes) {
-    if (matchesProperty(c, property, theme)) {
-      const parts = splitClassVariants(c);
-      const name = parts[parts.length - 1];
-
-      const jitMatch = name.match(/-\[([-\d]+)(?:px)?\]$/);
-      if (jitMatch) {
-        return Number(jitMatch[1]);
-      }
-
-      const prefix = SPACING_PREFIXES[property];
-      const token = prefix ? classToken(c, prefix) : null;
-      const px = token === null ? null : spacingTokenPx(token, theme);
-      if (px !== null) return name.startsWith('-') ? -px : px;
-    }
-  }
-  return 0;
+function getExistingValue(classes: string[], property: string, theme: TailwindTheme): number | null {
+  const current = classes.find(name => matchesProperty(name, property, theme));
+  if (!current) return 0;
+  const name = utilityName(current);
+  const arbitrary = name.match(/-\[(-?(?:\d+\.?\d*|\.\d+)(?:px)?)\]$/)?.[1];
+  if (arbitrary !== undefined) return lengthToPx(arbitrary);
+  const prefix = SPACING_PREFIXES[property];
+  const token = prefix && classToken(current, prefix);
+  if (!prefix || !token) return null;
+  const configured = utilityScale(property, prefix, theme)?.get(token);
+  const px = configured === undefined ? spacingTokenPx(token, theme) : lengthToPx(configured);
+  return px === null ? null : name.startsWith('-') ? -px : px;
 }
 
 export function updateClassString(
@@ -243,7 +463,6 @@ export function updateClassString(
 
   const classes = existingClasses.split(/\s+/).filter(Boolean);
   const plan = planClassEdit(classes, property, value, breakpoint, pseudoState, theme);
-  if (!plan) return existingClasses;
   return [...classes.filter(c => !plan.replaces(c)), plan.added].join(' ');
 }
 
@@ -264,7 +483,15 @@ function overlappingProperties(property: string): string[] {
 /** Classes that set part of a property without being one of its own, such as `size-9` for width. */
 const ALSO_SETS: Record<string, RegExp> = {
   width: /^size-/, height: /^size-/,
-  gap: /^gap-[xy]-/, rowGap: /^gap-(?!x-)/,
+  gap: /^gap-[xy]-/, rowGap: /^gap-(?![xy]-)/, columnGap: /^gap-(?![xy]-)/,
+  flexGrow: FLEX_SHORTHAND, flexShrink: FLEX_SHORTHAND, flexBasis: FLEX_SHORTHAND,
+  overflow: /^overflow-[xy]-(?:auto|visible|hidden|clip|scroll|\[.+\])$/,
+  translate: /^-?translate-[xyz]-(?:full|px|\d+(?:\.\d+)?|\d+\/\d+|\[.+\])$/,
+  borderRadius: /^rounded-(?:[trblse]|tl|tr|br|bl|ss|se|es|ee)(?:-|$)/,
+  borderTopLeftRadius: /^rounded(?:-|$)(?![trblse](?:-|$)|[tb][lr](?:-|$))/,
+  borderTopRightRadius: /^rounded(?:-|$)(?![trblse](?:-|$)|[tb][lr](?:-|$))/,
+  borderBottomLeftRadius: /^rounded(?:-|$)(?![trblse](?:-|$)|[tb][lr](?:-|$))/,
+  borderBottomRightRadius: /^rounded(?:-|$)(?![trblse](?:-|$)|[tb][lr](?:-|$))/,
   margin: /^m[xy]-/, marginTop: /^my-/, marginBottom: /^my-/, marginLeft: /^mx-/, marginRight: /^mx-/,
 };
 
@@ -280,9 +507,11 @@ const NOT_COLOR: Record<string, RegExp> = {
  */
 function mayBeColor(c: string, property: string, theme: TailwindTheme): boolean {
   const prefix = COLOR_PREFIXES[property];
-  const name = splitClassVariants(c).pop()!;
+  const name = utilityName(c);
   if (!prefix || !name.startsWith(prefix) || NOT_COLOR[property].test(name)) return false;
-  return !(property === 'color' && isFontSizeValue(name.slice(prefix.length), theme));
+  return !(property === 'color' && isFontSizeValue(name.slice(prefix.length), theme))
+    && !(property === 'backgroundColor' && matchesProperty(c, 'backgroundImage', theme))
+    && !(property === 'borderColor' && matchesProperty(c, 'borderWidth', theme));
 }
 
 interface ClassEditPlan {
@@ -296,44 +525,142 @@ interface ClassEditPlan {
 }
 
 function planClassEdit(classes: string[], property: string, value: any, breakpoint?: string, pseudoState?: string,
-  theme: TailwindTheme = DEFAULT_THEME): ClassEditPlan | null {
+  theme: TailwindTheme = DEFAULT_THEME): ClassEditPlan {
   const variants = mutationVariants({ breakpoint, pseudoState }, [...theme.breakpoints.keys()]);
   const inScope = (token: string) => {
     const prefixes = splitClassVariants(token).slice(0, -1);
     return prefixes.length === variants.length && variants.every(variant => prefixes.includes(variant));
   };
 
+  const scopedClasses = classes.filter(inScope);
   let finalValue = value;
   const valStr = String(value).trim();
-  if (valStr.startsWith('+=') || valStr.startsWith('-=')) {
-    const isNegative = valStr.startsWith('-=');
-    const change = Number(valStr.slice(2).replace('px', ''));
-    if (!isNaN(change)) {
-      const current = getExistingValue(classes.filter(inScope).join(' '), property, theme);
-      finalValue = isNegative ? (current - change) : (current + change);
-    }
+  if (/^[+-]=/.test(valStr)) {
+    const delta = valStr.slice(2).trim().replace(/px$/, '');
+    const current = getExistingValue(scopedClasses, property, theme);
+    if (!NUMBER.test(delta) || current === null) unsupportedValue(property, valStr);
+    finalValue = current + (valStr[0] === '-' ? -Number(delta) : Number(delta));
   }
 
-  const replaces = (c: string) => inScope(c) && matchesProperty(c, property, theme);
+  const replaces = (c: string) => inScope(c) && (matchesProperty(c, property, theme)
+    || property === 'translate' && theme.version === 4 && !!ALSO_SETS.translate.test(utilityName(c)));
   const prefix = COLOR_PREFIXES[property] || (property === 'fontSize' ? 'text-' : '');
   const existingTokens = prefix ? classes.filter(replaces).flatMap(c => classToken(c, prefix) ?? []) : [];
   const newClass = getNewClass(property, finalValue, theme, existingTokens);
-  if (!newClass) return null;
+
+  const retainedConflict = scopedClasses.find(c => {
+    const name = utilityName(c);
+    if (property === 'lineHeight' && LINE_HEIGHT_MODIFIER.test(name)) return matchesProperty(c, 'fontSize', theme);
+    return (property === 'translate' || property === 'overflow' || property === 'borderRadius') &&
+      !replaces(c) && !!ALSO_SETS[property]?.test(name);
+  });
+  if (retainedConflict) {
+    throw new Error('UNSUPPORTED_OPERATION: ' + property + ' also depends on ' + retainedConflict + '. Edit that utility in source.');
+  }
+  const replaced = scopedClasses.filter(replaces);
+  const explicitLeading = replaced.find(c => property === 'fontSize' && LINE_HEIGHT_MODIFIER.test(utilityName(c)));
+  const leading = explicitLeading && utilityName(explicitLeading).match(LINE_HEIGHT_MODIFIER)?.[0];
+  if (leading && !newClass.startsWith('text-')) {
+    throw new Error('UNSUPPORTED_OPERATION: The font size shares a utility with line height.');
+  }
+  const important = replaced.find(c => /^!|!$/.test(splitClassVariants(c).at(-1)!));
+  const replacement = newClass + (leading ?? '');
+  const added = important
+    ? splitClassVariants(important).at(-1)!.startsWith('!') ? '!' + replacement : replacement + '!'
+    : replacement;
 
   const related = overlappingProperties(property);
-  const relatedPrefixes = related.flatMap(p => SPACING_PREFIXES[p] || COLOR_PREFIXES[p] || OTHER_PREFIXES[p]
-    || (p === 'fontSize' ? 'text-' : []));
-  const alsoSets = (c: string) => !!ALSO_SETS[property]?.test(splitClassVariants(c).pop()!.replace(/^-/, ''));
+  const relatedPrefixes = related.flatMap(p => [
+    '[' + cssProperty(p) + ':',
+    ...[SPACING_PREFIXES[p] || COLOR_PREFIXES[p] || OTHER_PREFIXES[p] || (p === 'fontSize' ? 'text-' : '')].filter(Boolean),
+    ...Object.values(KEYWORDS[p] ?? {}),
+  ]);
+  const alsoSets = (c: string) => !!ALSO_SETS[property]?.test(utilityName(c).replace(/^-/, ''));
   return {
-    added: [...variants, newClass].join(':'),
+    added: [...(replaced.length ? splitClassVariants(replaced[0]).slice(0, -1) : variants), added].join(':'),
     replaces,
     overlaps: c => inScope(c)
       && (related.some(p => matchesProperty(c, p, theme)) || alsoSets(c) || mayBeColor(c, property, theme)),
     overlapsPartial: start => {
       const name = splitClassVariants(start).pop()!.replace(/^-/, '');
-      return inScope(start) && (relatedPrefixes.some(p => name.startsWith(p)) || alsoSets(start));
+      return inScope(start) && (relatedPrefixes.some(p => name.startsWith(p) || p.startsWith(name)) || alsoSets(start));
     },
   };
+}
+
+const PANEL_PROPERTIES = [
+  'width', 'height', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+  'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'display', 'flexDirection', 'flexWrap',
+  'justifyContent', 'alignItems', 'rowGap', 'columnGap', 'flexGrow', 'flexShrink', 'flexBasis',
+  'gridTemplateColumns', 'gridTemplateRows', 'gridAutoFlow', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight',
+  'alignSelf', 'overflow', 'borderColor', 'borderWidth', 'borderStyle', 'borderTopLeftRadius',
+  'borderTopRightRadius', 'borderBottomRightRadius', 'borderBottomLeftRadius', 'boxShadow', 'backgroundImage',
+  'fontFamily', 'letterSpacing', 'fontStyle', 'textDecorationLine', 'translate', 'position',
+  'top', 'right', 'bottom', 'left', 'fontSize', 'fontWeight', 'lineHeight', 'textAlign', 'color',
+  'backgroundColor', 'borderRadius', 'opacity',
+] as const;
+
+export interface TailwindClassProperty {
+  property: typeof PANEL_PROPERTIES[number];
+  className: string;
+  variants: string[];
+  origin: 'literal' | 'expression' | 'cva-base' | 'cva-variant' | 'conditional';
+}
+
+function reportsProperty(className: string, property: TailwindClassProperty['property'], theme: TailwindTheme): boolean {
+  if (matchesProperty(className, property, theme)) return true;
+  const name = utilityName(className).replace(/^-/, '');
+  if (property === 'lineHeight' && matchesProperty(className, 'fontSize', theme)) {
+    return LINE_HEIGHT_MODIFIER.test(name);
+  }
+  if ((property === 'width' || property === 'height') && name.startsWith('size-')) {
+    return matchesProperty(SPACING_PREFIXES[property] + name.slice(5), property, theme);
+  }
+  if (property === 'rowGap' || property === 'columnGap') return matchesProperty(className, 'gap', theme);
+  if (property.startsWith('padding') || property.startsWith('margin')) {
+    return overlappingProperties(property).some(other => other !== property && matchesProperty(className, other, theme))
+      || !!ALSO_SETS[property]?.test(name);
+  }
+  if (/^border(?:Top|Bottom)(?:Left|Right)Radius$/.test(property)) {
+    if (matchesProperty(className, 'borderRadius', theme)) return true;
+    const corner = OTHER_PREFIXES[property].slice(8, 10);
+    const side = name.match(/^rounded-([trbl])(?:-(.+))?$/);
+    return !!side && corner.includes(side[1]) && matchesProperty(namedUtility(OTHER_PREFIXES[property], side[2] ?? ''), property, theme);
+  }
+  return !!ALSO_SETS[property]?.test(name) && (property !== 'translate' || theme.version !== 3);
+}
+
+/** Report statically identifiable utilities on the JSX element at a 1-based source location. */
+export function tailwindClassProperties(code: string, line: number, column: number,
+  theme: TailwindTheme = DEFAULT_THEME): TailwindClassProperty[] {
+  const ast = babelParse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  const result: TailwindClassProperty[] = [];
+  const report = (className: string, origin: TailwindClassProperty['origin']) => {
+    const variants = splitClassVariants(className).slice(0, -1);
+    for (const property of PANEL_PROPERTIES) {
+      if (reportsProperty(className, property, theme)) result.push({ property, className, variants, origin });
+    }
+  };
+  traverse(ast, {
+    JSXOpeningElement(path: { node: t.JSXOpeningElement; scope: BindingScope; stop(): void }) {
+      const { loc, attributes } = path.node;
+      if (loc?.start.line !== line || loc.start.column !== column - 1) return;
+      for (const attr of attributes) {
+        if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name, { name: 'className' })) continue;
+        if (t.isStringLiteral(attr.value)) {
+          attr.value.value.split(/\s+/).filter(Boolean).forEach(name => report(name, 'literal'));
+        } else if (t.isJSXExpressionContainer(attr.value) && !t.isJSXEmptyExpression(attr.value.expression)) {
+          for (const piece of readClassExpression(attr.value.expression, path.scope).pieces) {
+            const origin = piece.cvaVariant ? 'cva-variant' : piece.condition ? 'conditional'
+              : piece.shared ? 'cva-base' : 'expression';
+            for (const token of piece.tokens) if (!token.partial) report(token.name, origin);
+          }
+        }
+      }
+      path.stop();
+    },
+  });
+  return result;
 }
 
 /** Whether a spread is the rest of an object that already took `name` out, as in `({ className, ...props })`. */
@@ -387,7 +714,6 @@ function mutateClassExpression(expression: t.Expression, property: string, value
   const always = pieces.filter(piece => !piece.condition);
   const plan = planClassEdit(always.flatMap(piece => piece.tokens.filter(token => !token.partial).map(token => token.name)),
     property, value, breakpoint, pseudoState, theme);
-  if (!plan) return;
   const label = property.replace(/[A-Z]/g, letter => ' ' + letter.toLowerCase());
   for (const piece of pieces) {
     for (const token of piece.tokens) {
@@ -436,7 +762,6 @@ function mutateVariant(pieces: ClassPiece[], property: string, value: any, break
   if (!own.length) throw new Error(`UNSUPPORTED_OPERATION: The \`${variant.group}\` variant has no "${variant.option}" class string.`);
   const plan = planClassEdit(own.flatMap(piece => piece.tokens.filter(token => !token.partial).map(token => token.name)),
     property, value, breakpoint, pseudoState, theme);
-  if (!plan) return;
   const label = property.replace(/[A-Z]/g, letter => ' ' + letter.toLowerCase());
   for (const piece of pieces) {
     if (own.includes(piece) || piece.variant?.group === variant.group) continue;
@@ -459,9 +784,6 @@ function mutateVariant(pieces: ClassPiece[], property: string, value: any, break
 /** With `scope`, className may be a cn/clsx/template/cva expression; without it, only a string. */
 function mutateClass(node: t.JSXElement, property: string, value: any, breakpoint?: string, pseudoState?: string,
   theme: TailwindTheme = DEFAULT_THEME, scope?: BindingScope, variant?: VariantOption): string {
-  if (property !== 'className' && !getNewClass(property, value, theme)) {
-    throw new Error(`UNSUPPORTED_OPERATION: No Tailwind authoring rule for ${property}.`);
-  }
   const openingEl = node.openingElement;
   const classAttr = getStaticAttribute(openingEl, 'className', scope);
   const expression = t.isJSXExpressionContainer(classAttr?.value) ? classAttr.value.expression : null;

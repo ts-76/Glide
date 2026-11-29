@@ -31,6 +31,7 @@ export interface ClassPiece {
   lockedBy?: string;
   /** The cva variant option the piece belongs to, such as `size: "lg"`. */
   variant?: VariantOption;
+  cvaVariant?: boolean;
   /** Whether a new class can be written into this piece. */
   canAdd: boolean;
   /** Drop the classes `keep` rejects. `add` takes the first dropped class's place, or joins the piece. */
@@ -86,7 +87,7 @@ function setString(node: t.StringLiteral, value: string): void {
 }
 
 /** Where a piece sits: under a condition, inside a cva definition, or in one that other code uses. */
-interface Origin { condition?: string; shared: boolean; lockedBy?: string; variant?: VariantOption }
+interface Origin { condition?: string; shared: boolean; lockedBy?: string; variant?: VariantOption; cvaVariant?: boolean }
 
 function literalPiece(node: t.StringLiteral, origin: Origin, list?: any[]): ClassPiece {
   return {
@@ -143,7 +144,7 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
     condition: string | undefined) => {
     if (seen.has(call)) return;
     seen.add(call);
-    const at = (when?: string, variant?: VariantOption): Origin => ({ condition: when, shared: true,
+    const at = (when?: string, variant?: VariantOption, cvaVariant = false): Origin => ({ condition: when, shared: true, cvaVariant,
       ...(usedElsewhere ? { lockedBy: name } : {}), ...(variant ? { variant } : {}) });
     const [base, config] = call.arguments;
     if (base) visit(base, at(condition));
@@ -159,7 +160,7 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
           for (const option of group.value.properties) {
             const optionName = t.isObjectProperty(option) ? propertyName(option) : null;
             if (t.isObjectProperty(option)) {
-              visit(option.value, at(label, optionName === null ? undefined : { group: groupName, option: optionName }));
+              visit(option.value, at(label, optionName === null ? undefined : { group: groupName, option: optionName }, true));
             }
           }
         }
@@ -168,7 +169,7 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
           if (!t.isObjectExpression(entry)) continue;
           for (const field of entry.properties) {
             if (t.isObjectProperty(field) && ['class', 'className'].includes(propertyName(field) ?? '')) {
-              visit(field.value, at(condition ?? 'by a compound variant'));
+              visit(field.value, at(condition ?? 'by a compound variant', undefined, true));
             }
           }
         }
@@ -184,7 +185,12 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
       result.pieces.push(literalPiece(node, origin, list));
     } else if (t.isTemplateLiteral(node)) {
       node.quasis.forEach((_, index) => result.pieces.push(quasiPiece(node as t.TemplateLiteral, index, origin)));
-      node.expressions.forEach(inner => visit(inner, origin));
+      node.expressions.forEach((inner, index) => {
+        const before = node.quasis[index].value.cooked ?? node.quasis[index].value.raw;
+        const after = node.quasis[index + 1].value.cooked ?? node.quasis[index + 1].value.raw;
+        if ((index === 0 && !before || /\s$/.test(before))
+          && (index === node.expressions.length - 1 && !after || /^\s/.test(after))) visit(inner, origin);
+      });
     } else if (t.isCallExpression(node) && t.isIdentifier(node.callee) && CLASS_HELPERS.has(node.callee.name)) {
       const args = node.arguments;
       if (!origin.condition && !origin.shared && !result.prepend) {

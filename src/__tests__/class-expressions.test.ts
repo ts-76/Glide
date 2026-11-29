@@ -189,7 +189,7 @@ test('a cva definition only this element uses is edited in place', () => {
   // `typeof buttonVariants` names the type only, so the JSX call is the one use.
   const local = BUTTON.replace('export { Button, buttonVariants }', 'export { Button }');
   expect(edit(local, '<Comp', { type: 'class', property: 'justifyContent', value: 'start' }))
-    .toBe(local.replace('justify-center gap-2', 'justify-start gap-2'));
+    .toBe(local.replace('justify-center gap-2', '[justify-content:start] gap-2'));
 });
 
 test('shadcn-style button never changes an exported cva definition for one element', () => {
