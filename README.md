@@ -219,15 +219,12 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 ## Design annotations
 
-Open the editor and switch the right panel to **Annotations**. Pin a note to the canvas or add it to a selected layer. Select the drafts you want to collect and press **Send to agent**.
+1. Set a stable, randomly generated `GLIDE_MCP_TOKEN` when launching the editor. Connect your coding agent to Glide’s Streamable HTTP endpoint at `/__glide/mcp` using that value as its Bearer token.
+2. In **Annotations**, pin a note, annotate a selected layer, or choose **Find inline styles…** to scan the project for explicit JSX `style` attributes. Select the items you want to include and choose **Queue request**.
+3. Choose **Copy agent prompt** and paste it into the connected coding agent. The prompt identifies the queued batch. The agent reads the batch and its source through MCP and returns results with `report_annotation_results`.
+4. In Glide, choose **Review changes** to see the diff, then **Apply changes** to accept it. The editor checks the source digests and records the changes as one Undo step.
 
-To review inline styles across the project, choose **Find inline styles…** in **Annotations**. The list shows explicit JSX `style` attributes with their source locations and snippets. Check the locations you want the agent to review, then press **Send to agent**. Glide sends those locations as one annotation batch.
-
-Set a stable, randomly generated `GLIDE_MCP_TOKEN` when launching the editor. Connect the agent to the Streamable HTTP endpoint at `/__glide/mcp` with that value as its Bearer token. The workspace can use one editor instance with this token to manage its webhook subscriptions.
-
-The agent can discover `annotation_batch.submitted` with `events/list` and subscribe to signed HTTPS webhook delivery. The event contains a project ID and batch ID. An agent connecting on demand can find the same work with `list_annotation_batches`. It can read the selected notes and their source, mark the batch in progress, and return results and proposed file contents with `report_annotation_results`. [MCP Events documentation](https://developers.openai.com/plugins/build/mcp-events)
-
-The panel shows each result and lets you review and apply a proposed source diff. Proposals target existing files and include the digest from `read_annotation_source`. The editor rechecks the source when applying and records the changes as one Undo step. Local annotation and subscription data are stored per project under `$XDG_STATE_HOME/glide/annotations` (default `~/.local/state/glide/annotations`).
+An agent can also list queued batches with `list_annotation_batches`. Proposals target existing files and use the digest returned by `read_annotation_source`. Glide stores annotation data per project under `$XDG_STATE_HOME/glide/annotations` (default `~/.local/state/glide/annotations`).
 
 ## Features
 

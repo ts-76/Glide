@@ -88,7 +88,6 @@
     "chokidar": "^3.6.0",
     "hono": "4.13.23",
     "html-dom-parser": "^8.0.0",
-    "ipaddr.js": "2.5.0",
     "magic-string": "^0.30.21",
     "picocolors": "^1.0.0",
     "postcss": "^8.4.0",

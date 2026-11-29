@@ -1,26 +1,20 @@
-import { createHmac } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
 import { createAnnotationRoutes } from '../../packages/server/src/annotation-routes.js';
-import { sendAnnotationWebhook, type SendAnnotationWebhook } from '../../packages/server/src/annotation-events.js';
 import { AnnotationStore } from '../../packages/server/src/annotation-store.js';
 import { MutationService } from '../../packages/server/src/mutation-service.js';
 
 const editorToken = 'editor-test';
 const mcpToken = 'mcp-test';
-const key = Buffer.alloc(32, 5);
-const secret = 'whsec_' + key.toString('base64');
-const callbackUrl = 'https://events.example.com/callback';
 const uiPath = '/__glide/api/annotations';
 const mcpPath = '/__glide/mcp';
-const eventName = 'annotation_batch.submitted';
 const source = 'export const Header = () => <header>Hero</header>;\n';
 const disposals: (() => void)[] = [];
 afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); });
 
-function fixture(sendWebhook?: SendAnnotationWebhook) {
+function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-annotation-routes-'));
   disposals.push(() => fs.rmSync(root, { force: true, recursive: true }));
   const filename = path.join(root, 'App.tsx');
@@ -28,12 +22,9 @@ function fixture(sendWebhook?: SendAnnotationWebhook) {
   const store = new AnnotationStore(root, new MutationService(root));
   let app: ReturnType<typeof createAnnotationRoutes>;
   function restart() {
-    app?.close();
-    app = createAnnotationRoutes({ store, editorToken, mcpToken, sendWebhook,
-      subscriptionsPath: path.join(root, 'subscriptions.json') });
+    app = createAnnotationRoutes({ store, editorToken, mcpToken });
   }
   restart();
-  disposals.push(() => app.close());
   function post(endpoint: string, token: string, body: unknown, headers?: Record<string, string>) {
     return app.request(endpoint, { method: 'POST', body: JSON.stringify(body), headers: {
       'content-type': 'application/json', 'authorization': 'Bearer ' + token,
@@ -50,46 +41,31 @@ function fixture(sendWebhook?: SendAnnotationWebhook) {
   }
   return {
     store, restart, filename, rpc,
-    subscriptionsPath: path.join(root, 'subscriptions.json'),
     request: (url: string, init?: RequestInit) => app.request(url, init),
     ui: (input: unknown, token = editorToken) => post(uiPath, token, input),
     tool: (name: string, args: Record<string, unknown>) => rpc('tools/call', { name, arguments: args }),
   };
 }
 
-function signedReceiver(messages: Record<string, unknown>[], failFirst = false): SendAnnotationWebhook {
-  return async (url, body, headers) => {
-    expect(url.href).toBe(callbackUrl);
-    const signature = createHmac('sha256', key)
-      .update([headers['webhook-id'], headers['webhook-timestamp'], body].join('.')).digest('base64');
-    expect(headers['webhook-signature']).toBe('v1,' + signature);
-    expect(headers['x-mcp-subscription-id']).toMatch(/^sub_/);
-    const message = JSON.parse(body);
-    if (message.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: message.challenge }) };
-    messages.push(message);
-    expect(headers['webhook-id']).toBe(message.eventId);
-    return { status: failFirst && messages.length === 1 ? 503 : 204, body: '' };
-  };
-}
-
 const pin = { url: '/', x: 12, y: 24, viewportWidth: 700, viewportHeight: 600, source: 'App.tsx:1:29' };
-function subscribe(f: ReturnType<typeof fixture>, url = callbackUrl) {
-  return f.rpc('events/subscribe', { name: eventName, delivery: { mode: 'webhook', url, secret } });
-}
 
-test('uses the official MCP transport and advertises its annotation event', async () => {
+test('advertises the annotation tools over authenticated MCP', async () => {
   const f = fixture();
   const initialize = await f.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {},
     clientInfo: { name: 'glide-test', version: '1.0.0' } });
-  expect(initialize.result?.capabilities).toMatchObject({ events: {}, tools: {} });
+  expect(initialize.result?.capabilities).toMatchObject({ tools: {} });
+  expect(initialize.result?.capabilities.events).toBeUndefined();
+  expect(initialize.result?.instructions).toContain('list_annotation_batches');
   const modern = (method: string) => f.rpc(method, { _meta: {
     'io.modelcontextprotocol/protocolVersion': '2026-07-28',
     'io.modelcontextprotocol/clientCapabilities': {},
   } }, { 'Mcp-Protocol-Version': '2026-07-28', 'Mcp-Method': method });
-  expect((await modern('server/discover')).result?.capabilities).toMatchObject({ events: {}, tools: {} });
-  expect((await modern('events/list')).result?.events).toMatchObject([{ name: eventName }]);
-  const catalog = await f.rpc('events/list');
-  expect(catalog.result.events).toMatchObject([{ name: eventName, delivery: ['webhook'] }]);
+  const discovery = await modern('server/discover');
+  expect(discovery.result?.capabilities).toMatchObject({ tools: {} });
+  expect(discovery.result?.capabilities.events).toBeUndefined();
+  for (const method of ['events/list', 'events/subscribe', 'events/unsubscribe']) {
+    expect((await f.rpc(method)).error?.code).toBe(-32601);
+  }
   const tools = await f.rpc('tools/list');
   expect(tools.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
     'list_annotation_batches', 'get_annotation_batch', 'begin_annotation_batch', 'read_annotation_source', 'report_annotation_results',
@@ -101,22 +77,18 @@ test('uses the official MCP transport and advertises its annotation event', asyn
     .toBe(403);
 });
 
-test('sends a single explicit batch, retries the same event, and accepts per-note code review results', async () => {
-  const messages: Record<string, unknown>[] = [];
-  const f = fixture(signedReceiver(messages, true));
-  const subscription = await subscribe(f);
-  expect(subscription.result).toMatchObject({ cursor: null, truncated: false, id: expect.stringMatching(/^sub_/) });
-  expect((await subscribe(f)).result.id).toBe(subscription.result.id);
+test('queues one explicit batch for MCP pickup and accepts per-note code review results', async () => {
+  const f = fixture();
   const drafts = await Promise.all(['Change the title', 'Change the animation'].map(text =>
     f.ui({ action: 'create', text, anchor: pin }).then(response => response.json())));
-  expect(messages).toHaveLength(0);
+  expect((await f.tool('list_annotation_batches', {})).result.structuredContent.batches).toEqual([]);
   const ids = drafts.map(response => response.annotation.id as string);
   const { batchId } = await (await f.ui({ action: 'submit', ids })).json();
-  await vi.waitFor(() => expect(messages).toHaveLength(1), { timeout: 3000 });
   f.restart();
-  await vi.waitFor(() => expect(messages).toHaveLength(2), { timeout: 3000 });
-  expect(messages[0]).toEqual(messages[1]);
-  expect(messages[0].data).toEqual({ batchId, projectId: f.store.projectId });
+  expect((await f.tool('list_annotation_batches', {})).result.structuredContent.batches)
+    .toEqual([expect.objectContaining({ batchId, annotationCount: 2 })]);
+  expect((await f.tool('get_annotation_batch', { batchId })).result.structuredContent.annotations)
+    .toEqual(ids.map(id => expect.objectContaining({ id, status: 'queued' })));
   expect((await (await f.ui({ action: 'submit', ids })).json()).batchId).toBe(batchId);
   expect((await f.tool('begin_annotation_batch', { batchId })).result.structuredContent.annotations[1].status).toBe('running');
   const sourceInfo = (await f.tool('read_annotation_source', { batchId, file: 'App.tsx' })).result.structuredContent;
@@ -134,26 +106,7 @@ test('sends a single explicit batch, retries the same event, and accepts per-not
   expect(review.files).toHaveLength(1);
   expect((await f.ui({ action: 'apply', batchId })).status).toBe(200);
   expect(fs.readFileSync(f.filename, 'utf8')).toBe(changed);
-  expect(messages).toHaveLength(2);
-  expect((await f.rpc('events/unsubscribe', { name: eventName, delivery: { mode: 'webhook', url: callbackUrl } })).result).toEqual({});
-});
-
-test('rejects loopback callbacks without making a connection', async () => {
-  const f = fixture();
-  expect((await subscribe(f, 'https://127.0.0.1/')).error).toMatchObject({ code: -32015, data: { reason: 'invalid_url' } });
-  await expect(sendAnnotationWebhook(new URL('https://[::1]/'), '{}', {})).rejects.toMatchObject({ reason: 'invalid_url' });
-});
-
-test('leaves annotations and MCP tools available when webhook storage is corrupt', async () => {
-  const f = fixture();
-  fs.writeFileSync(f.subscriptionsPath, '{ interrupted');
-  f.restart();
-  expect((await f.rpc('tools/list')).result.tools).toHaveLength(5);
-  expect((await f.rpc('events/list')).result.events).toEqual([]);
-  expect((await subscribe(f)).error.data.reason).toBe('storage_unavailable');
-  const created = await f.ui({ action: 'create', text: 'Keep the source text.', anchor: pin });
-  expect(created.status).toBe(200);
-  expect(fs.readFileSync(f.subscriptionsPath, 'utf8')).toBe('{ interrupted');
+  expect((await f.tool('list_annotation_batches', {})).result.structuredContent.batches).toEqual([]);
 });
 
 test('scans explicit JSX style attributes and queues only the selected source revision', async () => {

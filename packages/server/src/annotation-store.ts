@@ -132,7 +132,7 @@ export class AnnotationStore {
   submitInlineStyles(batchId: string, targets: InlineStyleReference[], viewport: AnnotationViewport) {
     const locations = targets.map(({ file, line, column }) => `${file}:${line}:${column}`);
     if (!locations.length || locations.length > 100 || new Set(locations).size !== locations.length) {
-      throw new Error('Select 1–100 distinct inline styles to send.');
+      throw new Error('Select 1–100 distinct inline styles per request.');
     }
     const signature = contentDigest(JSON.stringify(targets));
     return this.change(state => {
@@ -188,7 +188,7 @@ export class AnnotationStore {
 
   submit(ids: string[]) {
     if (!Array.isArray(ids) || !ids.length || ids.length > 100 || new Set(ids).size !== ids.length) {
-      throw new Error('Select 1–100 distinct annotations to send.');
+      throw new Error('Select 1–100 distinct annotations per request.');
     }
     return this.change(state => {
       const notes = ids.map(id => state.annotations.find(note => note.id === id));

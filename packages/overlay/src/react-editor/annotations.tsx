@@ -1,7 +1,7 @@
 import { startTransition, useActionState, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { Icon } from '@astryxdesign/core/Icon';
-import { Check, MessageSquarePlus, MessagesSquare, Send, SquareMousePointer } from 'lucide-react';
+import { Check, MessageSquarePlus, MessagesSquare, SquareMousePointer } from 'lucide-react';
 import type { Annotation, AnnotationAnchor, AnnotationViewport, InlineStyleReference, InlineStyleScan, SourcePreviewFile } from '@srivarsank/core';
 import type { EditorConfig } from '../editor-html.js';
 import { SourceDiff } from './staged-controls.js';
@@ -21,6 +21,7 @@ type Reply = {
   annotation?: Annotation;
   files?: SourcePreviewFile[];
   scan?: InlineStyleScan;
+  batchId?: string;
   error?: string;
 };
 
@@ -29,7 +30,7 @@ type Review = { batchId: string; files: SourcePreviewFile[] };
 
 const labels: Record<Annotation['status'], string> = {
   draft: 'Draft',
-  queued: 'Sent',
+  queued: 'Queued',
   running: 'In progress',
   done: 'Done',
   needs_review: 'Needs attention',
@@ -45,6 +46,7 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
   const [inlineScan, setInlineScan] = useState<InlineStyleScan>();
   const [scanOpen, setScanOpen] = useState(false);
   const [checked, setChecked] = useState<ReadonlySet<string> | null>(null);
+  const [lastQueuedBatch, setLastQueuedBatch] = useState<string>();
   const version = useRef(0);
   const dispatching = useRef(false);
   const received = useRef('');
@@ -95,10 +97,12 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
         }
       } else if (command.action === 'submit') {
         setChecked(null);
+        setLastQueuedBatch(result.batchId);
       } else if (command.action === 'scan-inline') {
         setInlineScan(result.scan);
       } else if (command.action === 'submit-inline') {
         setScanOpen(false);
+        setLastQueuedBatch(result.batchId);
       } else if (command.action === 'review') {
         setReview({ batchId: command.batchId, files: result.files ?? [] });
       } else if (command.action === 'apply') {
@@ -140,6 +144,8 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
 
   const drafts = annotations.filter(note => note.status === 'draft').map(note => note.id);
   const selected = checked ? drafts.filter(id => checked.has(id)) : drafts;
+  const queued = annotations.filter(note => note.status === 'queued');
+  const queuedBatchId = queued.some(note => note.batchId === lastQueuedBatch) ? lastQueuedBatch : queued.at(-1)?.batchId;
   function toggleDraft(id: string) {
     const next = new Set(selected);
     if (next.has(id)) next.delete(id);
@@ -161,11 +167,33 @@ export function useAnnotations(config: EditorConfig, visible: boolean) {
       setScanOpen(true);
       send({ action: 'scan-inline' });
     },
-    error: error ?? loadError, pending, selected, toggleDraft, send,
+    error: error ?? loadError, pending, selected, queuedBatchId, toggleDraft, send,
   };
 }
 
 type Annotations = ReturnType<typeof useAnnotations>;
+
+function AgentHandoff({ batchId }: { batchId: string }) {
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
+  const prompt = `Use the Glide MCP server to process annotation batch ${batchId}. Read the selected items and their source, then return proposed changes to Glide for my review.`;
+
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('failed');
+    }
+  }
+
+  return <div className="annotation-handoff">
+    <p>Paste the prompt into your MCP-connected coding agent to start the request.</p>
+    <Button label="Copy agent prompt" size="sm" variant="secondary" onClick={() => void copyPrompt()} />
+    {copyStatus === 'copied' && <p role="status">Prompt copied.</p>}
+    {copyStatus === 'failed' && <textarea aria-label="Agent prompt" value={prompt} readOnly rows={3}
+      onFocus={event => event.currentTarget.select()} />}
+  </div>;
+}
 
 export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSelection, onFocus }: {
   notes: Annotations;
@@ -200,6 +228,7 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
         <Button label="Find inline styles…" size="sm" variant="secondary" aria-haspopup="dialog"
           onClick={notes.scanInline} isDisabled={pending || !!composer || placing} />
       </div>
+      {notes.queuedBatchId && <AgentHandoff key={notes.queuedBatchId} batchId={notes.queuedBatchId} />}
       {composer && (
         <form className="annotation-composer" onSubmit={event => {
           event.preventDefault();
@@ -223,7 +252,7 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
       <div className="annotation-list" ref={list}>
         {!annotations.length && !composer && <div className="annotation-empty">
           <Icon icon={MessagesSquare} size="md" />
-          <p>{placing ? 'Click the canvas to place a pin.' : 'Pin a note to the canvas or a selected layer, then send the notes to your agent together.'}</p>
+          <p>{placing ? 'Click the canvas to place a pin.' : 'Add notes or find inline styles to queue a request for your coding agent.'}</p>
         </div>}
         {annotations.map((note, index) => (
           <article key={note.id} className="annotation-item" data-annotation-id={note.id} data-active={note.id === notes.focus}>
@@ -270,8 +299,7 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
       </div>
       {notes.error && <p className="annotation-error" role="alert">{notes.error}</p>}
       <footer className="annotation-footer">
-        <Button label={`Send to agent (${selected.length})`} size="sm" width="100%"
-          icon={<Icon icon={Send} size="sm" />}
+        <Button label={`Queue request (${selected.length})`} size="sm" width="100%"
           onClick={() => notes.send({ action: 'submit', ids: selected })}
           isDisabled={!selected.length || pending || !!composer || placing} />
       </footer>
@@ -326,7 +354,7 @@ export function InlineStyleReview({ notes, viewport }: { notes: Annotations; vie
           <Button label="Clear selection" size="sm" variant="ghost" isDisabled={pending || !sendable.length}
             onClick={() => changeSelection(new Set())} />
         </div>}
-        {overLimit && <p role="status">Select up to {maxInlineBatchSize} locations per send.</p>}
+        {overLimit && <p role="status">Select up to {maxInlineBatchSize} locations per request.</p>}
         {!!items.length && <fieldset className="inline-style-findings" aria-label="Inline style locations" disabled={pending}>
           {items.map(item => {
             const key = location(item);
@@ -353,7 +381,7 @@ export function InlineStyleReview({ notes, viewport }: { notes: Annotations; vie
           changeSelection(new Set());
           notes.scanInline();
         }} />
-        <Button label={`Send to agent (${sendable.length})`} size="sm" isDisabled={!sendable.length || overLimit || pending}
+        <Button label={`Queue request (${sendable.length})`} size="sm" isDisabled={!sendable.length || overLimit || pending}
           onClick={() => notes.send({ action: 'submit-inline', batchId: batchId.current ??= crypto.randomUUID(),
             items: sendable.map(({ file, line, column, digest }) => ({ file, line, column, digest })), viewport })} />
       </footer>

@@ -76,6 +76,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
   page.setDefaultTimeout(10000);
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
@@ -102,10 +103,10 @@ try {
 
   const hello = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {},
     clientInfo: { name: 'glide-annotation-acceptance', version: '1.0.0' } });
-  assert.deepEqual(hello.capabilities.events, {});
+  assert.equal(hello.capabilities.events, undefined);
   assert.equal((await tool('list_annotation_batches', {})).batches.length, 0);
-  await page.getByRole('button', { name: 'Send to agent (2)', exact: true }).click();
-  await page.getByRole('button', { name: 'Annotation 2, Sent', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Queue request (2)', exact: true }).click();
+  await page.getByRole('button', { name: 'Annotation 2, Queued', exact: true }).waitFor();
   const { batches } = await tool('list_annotation_batches', {});
   assert.equal(batches.length, 1);
   assert.equal(batches[0].annotationCount, 2);
@@ -151,30 +152,35 @@ try {
   const second = rows.filter({ hasText: 'style="color: blue"' }).getByRole('checkbox');
   await first.waitFor();
   assert.equal(await rows.count(), 2);
-  assert.ok(await inline.getByRole('button', { name: 'Send to agent (0)', exact: true }).isDisabled());
+  assert.ok(await inline.getByRole('button', { name: 'Queue request (0)', exact: true }).isDisabled());
   const selectAll = inline.getByRole('button', { name: 'Select all', exact: true });
   const clearSelection = inline.getByRole('button', { name: 'Clear selection', exact: true });
   await selectAll.click();
   assert.ok(await first.isChecked() && await second.isChecked());
-  assert.ok(await inline.getByRole('button', { name: 'Send to agent (2)', exact: true }).isEnabled());
+  assert.ok(await inline.getByRole('button', { name: 'Queue request (2)', exact: true }).isEnabled());
   await clearSelection.click();
   assert.ok(!(await first.isChecked()) && !(await second.isChecked()));
   await selectAll.click();
   await second.uncheck();
   assert.ok(!(await second.isChecked()));
   assert.equal((await tool('list_annotation_batches', {})).batches.length, 0);
-  await inline.getByRole('button', { name: 'Send to agent (1)', exact: true }).click();
+  await inline.getByRole('button', { name: 'Queue request (1)', exact: true }).click();
   await inline.waitFor({ state: 'hidden' });
   const [inlineBatch] = (await tool('list_annotation_batches', {})).batches;
   assert.equal(inlineBatch.annotationCount, 1);
+  await page.getByRole('button', { name: 'Copy agent prompt', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Prompt copied.' }).waitFor();
+  const agentPrompt = await page.evaluate(() => navigator.clipboard.readText());
+  assert.ok(agentPrompt.includes(inlineBatch.batchId));
+  assert.match(agentPrompt, /return proposed changes to Glide for my review/);
   const { annotations: [style] } = await tool('get_annotation_batch', { batchId: inlineBatch.batchId });
   assert.equal(style.anchor.kind, 'source');
   assert.match(style.anchor.source, /^App\.tsx:\d+:\d+$/);
   assert.match(style.text, /style="color: red"/);
   assert.doesNotMatch(style.text, /color: blue/);
   assert.equal(await readFile(filename, 'utf8'), original);
-  await page.getByRole('article').filter({ hasText: 'style="color: red"' }).getByText('Sent', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Annotation 3, Sent', exact: true }).count(), 0);
+  await page.getByRole('article').filter({ hasText: 'style="color: red"' }).getByText('Queued', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Annotation 3, Queued', exact: true }).count(), 0);
   const inlineSource = await tool('read_annotation_source', { batchId: inlineBatch.batchId, file: 'App.tsx' });
   await tool('report_annotation_results', {
     batchId: inlineBatch.batchId,
@@ -191,10 +197,10 @@ try {
   await page.getByRole('button', { name: 'Find inline styles…', exact: true }).click();
   await selectAll.click();
   assert.equal(await rows.getByRole('checkbox', { checked: true }).count(), 101);
-  await inline.getByRole('status').filter({ hasText: 'Select up to 100 locations per send.' }).waitFor();
-  assert.ok(await inline.getByRole('button', { name: 'Send to agent (101)', exact: true }).isDisabled());
+  await inline.getByRole('status').filter({ hasText: 'Select up to 100 locations per request.' }).waitFor();
+  assert.ok(await inline.getByRole('button', { name: 'Queue request (101)', exact: true }).isDisabled());
   await rows.getByRole('checkbox', { checked: true }).first().uncheck();
-  assert.ok(await inline.getByRole('button', { name: 'Send to agent (100)', exact: true }).isEnabled());
+  assert.ok(await inline.getByRole('button', { name: 'Queue request (100)', exact: true }).isEnabled());
   await inline.getByRole('button', { name: 'Close', exact: true }).click();
   console.log('PASS: select all, clear selection, and respect the send limit');
   console.log('PASS: JSX style list, opt-in selection, selected locations via MCP, and proposal review');

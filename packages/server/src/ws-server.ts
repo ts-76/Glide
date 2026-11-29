@@ -282,7 +282,6 @@ export class GlideServer {
   private editCallbacks: EditCallback[] = [];
   private projectPaths: ProjectPaths;
   private mutations: MutationService;
-  private annotationRoutes: ReturnType<typeof createAnnotationRoutes> | null = null;
   private history = new HistoryStore();
   private notifiedTransactions = new Set<string>();
   private fileGenerations = new Map<string, number>();
@@ -366,18 +365,18 @@ export class GlideServer {
         const storageBase = process.env.GLIDE_ANNOTATION_STATE_DIR
           || path.join(process.env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state'), 'glide', 'annotations');
         const stateDirectory = path.join(storageBase, contentDigest(this.projectPaths.root).slice(0, 24));
+        let annotationListener: ReturnType<typeof getRequestListener> | undefined;
         try {
           fs.mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
-          this.annotationRoutes = createAnnotationRoutes({
+          const routes = createAnnotationRoutes({
             store: new AnnotationStore(this.projectPaths.root, this.mutations, stateDirectory),
             editorToken: this.sessionToken,
             mcpToken,
-            subscriptionsPath: path.join(stateDirectory, '.glide-annotation-subscriptions.json.' + contentDigest(mcpToken).slice(0, 16)),
           });
+          annotationListener = getRequestListener(routes.fetch);
         } catch {
           console.warn('[Glide] Annotation storage could not be opened.');
         }
-        const annotationListener = this.annotationRoutes && getRequestListener(this.annotationRoutes.fetch);
 
         this.requestHandler = (req, res, next) => {
           const url = req.url || '/';
@@ -719,8 +718,6 @@ export class GlideServer {
   }
 
   public async stop(): Promise<void> {
-    this.annotationRoutes?.close();
-    this.annotationRoutes = null;
     // An attached dev server belongs to its owner; only stop listening for Glide's socket on it.
     if (this.hosted?.onUpgrade) this.hosted.httpServer.off('upgrade', this.hosted.onUpgrade);
     if (this.stopRegistry) {

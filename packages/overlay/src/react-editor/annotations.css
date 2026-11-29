@@ -80,7 +80,7 @@
 
 .annotation-composer textarea:focus { border-color: var(--color-accent); background: var(--editor-panel); outline: none; }
 
-.annotation-composer textarea {
+.annotation-composer textarea, .annotation-handoff textarea {
   box-sizing: border-box;
   width: 100%;
   min-block-size: 72px;
@@ -91,6 +91,20 @@
   color: var(--color-text-primary);
   font: inherit;
   resize: vertical;
+}
+
+.annotation-handoff {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 10px 12px;
+  border-block-end: 1px solid var(--editor-border);
+}
+
+.annotation-handoff p {
+  margin: 0;
+  color: var(--editor-muted);
+  font-size: 12px;
 }
 
 .annotation-list {

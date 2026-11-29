@@ -30,7 +30,6 @@ const externals = [
   'chokidar',
   'hono',
   'html-dom-parser',
-  'ipaddr.js',
   'magic-string',
   'picocolors',
   'recast',

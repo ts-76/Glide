@@ -1,9 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { createMcpHandler, McpServer, ProtocolError, type ServerCapabilities } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { batchEvent, CallbackError, createAnnotationEvents, type SendAnnotationWebhook } from './annotation-events.js';
 import type { AnnotationBatch, AnnotationStore } from './annotation-store.js';
 
 const editorPath = '/__glide/api/annotations';
@@ -70,27 +69,11 @@ export function createAnnotationRoutes(options: {
   editorToken: string;
   mcpToken: string;
   editorOrigin?: string;
-  subscriptionsPath: string;
-  sendWebhook?: SendAnnotationWebhook;
 }) {
   const { store } = options;
   const app = new Hono();
   const editorKey = digest(options.editorToken);
   const mcpKey = digest(options.mcpToken);
-  let events: ReturnType<typeof createAnnotationEvents> | undefined;
-  try {
-    events = createAnnotationEvents({ file: options.subscriptionsPath, token: options.mcpToken,
-      projectId: store.projectId, send: options.sendWebhook });
-  } catch {
-    console.error('[Glide] Annotation event storage could not be opened. MCP webhook delivery is unavailable.');
-  }
-
-  function publishBatch(batch: AnnotationBatch) {
-    try { events?.publish(batch); }
-    catch { console.error('[Glide] Could not write the annotation event outbox. The batch remains available through MCP.'); }
-  }
-  try { for (const batch of store.pendingBatches()) publishBatch(batch); }
-  catch { console.error('[Glide] Could not read pending annotations at startup.'); }
 
   app.use('*', async (c, next) => {
     const isEditor = c.req.path === editorPath;
@@ -122,13 +105,11 @@ export function createAnnotationRoutes(options: {
         case 'delete': store.remove(command.id); break;
         case 'submit': {
           const submitted = store.submit(command.ids);
-          publishBatch(store.getBatch(submitted.batchId));
           return c.json({ annotations: store.list(), ...submitted });
         }
         case 'scan-inline': return c.json({ annotations: store.list(), scan: store.scanInlineStyles() });
         case 'submit-inline': {
           const submitted = store.submitInlineStyles(command.batchId, command.items, command.viewport);
-          publishBatch(store.getBatch(submitted.batchId));
           return c.json({ annotations: store.list(), ...submitted });
         }
         case 'review': return c.json({ annotations: store.list(), files: await store.review(command.batchId) });
@@ -140,21 +121,15 @@ export function createAnnotationRoutes(options: {
     }
   });
 
-  const filters = z.strictObject({ projectId: z.literal(store.projectId).optional() }).default({});
-  const webhook = z.strictObject({ mode: z.literal('webhook'), url: z.string().max(2048) });
-  const subscription = z.strictObject({
-    name: z.literal(batchEvent),
-    arguments: filters,
-    delivery: webhook.extend({ secret: z.string().max(128) }),
-    ttlMs: z.number().int().positive().nullable().optional(),
-    cursor: z.null().optional(),
-  });
-  const unsubscription = z.strictObject({ name: z.literal(batchEvent), arguments: filters, delivery: webhook });
-  const capabilities: ServerCapabilities & { events?: Record<string, never> } = events ? { events: {} } : {};
   const readOnly = { readOnlyHint: true, openWorldHint: false };
   const write = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
   const mcp = createMcpHandler(() => {
-    const server = new McpServer({ name: 'glide-annotations', version: '1.0.0' }, { capabilities });
+    const server = new McpServer({ name: 'glide-annotations', version: '1.0.0' }, {
+      instructions: 'Glide users queue selected annotations and inline styles for a coding agent. '
+        + 'When asked to process a request, use the supplied batch ID or list_annotation_batches to locate it. '
+        + 'Read the batch, mark it in progress, then read its source files with read_annotation_source. '
+        + 'Return per-item results and proposed source contents with report_annotation_results so the user can review the diff in Glide.',
+    });
     server.registerTool('list_annotation_batches', {
       description: 'List annotation batches waiting for work in the connected Glide project.',
       inputSchema: z.object({}), annotations: readOnly,
@@ -179,30 +154,9 @@ export function createAnnotationRoutes(options: {
       annotations: write,
     }, ({ batchId, results, changes }) => toolResult(batchSummary(store.report(batchId, results, changes))));
 
-    server.server.setRequestHandler('events/list', { params: z.strictObject({ cursor: z.string().optional() }).default({}) },
-      () => ({ events: events ? [{
-        name: batchEvent,
-        description: 'The editor explicitly sent a batch of annotations for an agent to handle.',
-        delivery: ['webhook'],
-        inputSchema: { type: 'object', additionalProperties: false, properties: { projectId: { type: 'string', const: store.projectId } } },
-        payloadSchema: { type: 'object', additionalProperties: false, required: ['projectId', 'batchId'],
-          properties: { projectId: { type: 'string' }, batchId: { type: 'string' } } },
-      }] : [] }));
-    function eventDelivery() {
-      if (!events) throw new ProtocolError(-32015, 'Annotation event storage is unavailable.', { reason: 'storage_unavailable' });
-      return events;
-    }
-    server.server.setRequestHandler('events/subscribe', { params: subscription }, async ({ delivery, ttlMs }) => {
-      try { return await eventDelivery().subscribe({ ...delivery, ttlMs }); }
-      catch (error) {
-        if (error instanceof CallbackError) throw new ProtocolError(-32015, error.message, { reason: error.reason });
-        throw error;
-      }
-    });
-    server.server.setRequestHandler('events/unsubscribe', { params: unsubscription }, ({ delivery }) => eventDelivery().unsubscribe(delivery.url));
     return server;
   }, { maxRequestBodySize: 1024 * 1024 });
 
   app.all(mcpPath, c => mcp.fetch(c.req.raw));
-  return Object.assign(app, { close: () => events?.close() });
+  return app;
 }
