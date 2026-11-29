@@ -279,6 +279,8 @@ export function AnnotationPanel({ notes, placing, canPlace, onPlace, onAddToSele
   );
 }
 
+const maxInlineBatchSize = 100;
+
 export function InlineStyleReview({ notes, viewport }: { notes: Annotations; viewport: AnnotationViewport }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const batchId = useRef<string | undefined>(undefined);
@@ -287,13 +289,18 @@ export function InlineStyleReview({ notes, viewport }: { notes: Annotations; vie
   const items = inlineScan?.items ?? [];
   const location = ({ file, line, column }: InlineStyleReference) => `${file}:${line}:${column}`;
   const sendable = items.filter(item => selected.has(location(item)));
+  const overLimit = sendable.length > maxInlineBatchSize;
+
+  function changeSelection(next: Set<string>) {
+    batchId.current = undefined;
+    setSelected(next);
+  }
 
   useEffect(() => {
     if (scanOpen) dialog.current?.showModal();
     else {
       dialog.current?.close();
-      setSelected(new Set());
-      batchId.current = undefined;
+      changeSelection(new Set());
     }
   }, [scanOpen]);
 
@@ -312,18 +319,25 @@ export function InlineStyleReview({ notes, viewport }: { notes: Annotations; vie
         {inlineScan?.limited && <p>The scan reached its limit. The list shows partial results.</p>}
         {!!inlineScan?.skipped && <p>{inlineScan.skipped} files or folders could not be scanned.</p>}
         {inlineScan && !items.length && <p>No explicit style attributes found in scanned JSX source.</p>}
+        {!!items.length && <div className="inline-style-selection">
+          <Button label="Select all" size="sm" variant="secondary"
+            isDisabled={pending || sendable.length === items.length}
+            onClick={() => changeSelection(new Set(items.map(location)))} />
+          <Button label="Clear selection" size="sm" variant="ghost" isDisabled={pending || !sendable.length}
+            onClick={() => changeSelection(new Set())} />
+        </div>}
+        {overLimit && <p role="status">Select up to {maxInlineBatchSize} locations per send.</p>}
         {!!items.length && <fieldset className="inline-style-findings" aria-label="Inline style locations" disabled={pending}>
           {items.map(item => {
             const key = location(item);
             const checked = selected.has(key);
             return <label key={key}>
-              <input type="checkbox" aria-label={key} checked={checked} disabled={!checked && selected.size >= 100}
+              <input type="checkbox" aria-label={key} checked={checked}
                 onChange={() => {
                   const next = new Set(selected);
                   if (checked) next.delete(key);
                   else next.add(key);
-                  batchId.current = undefined;
-                  setSelected(next);
+                  changeSelection(next);
                 }} />
               <span>
                 <strong>{key} · &lt;{item.element}&gt;</strong>
@@ -336,11 +350,10 @@ export function InlineStyleReview({ notes, viewport }: { notes: Annotations; vie
       </div>
       <footer>
         <Button label="Rescan" size="sm" variant="secondary" isDisabled={pending} onClick={() => {
-          setSelected(new Set());
-          batchId.current = undefined;
+          changeSelection(new Set());
           notes.scanInline();
         }} />
-        <Button label={`Send to agent (${sendable.length})`} size="sm" isDisabled={!sendable.length || pending}
+        <Button label={`Send to agent (${sendable.length})`} size="sm" isDisabled={!sendable.length || overLimit || pending}
           onClick={() => notes.send({ action: 'submit-inline', batchId: batchId.current ??= crypto.randomUUID(),
             items: sendable.map(({ file, line, column, digest }) => ({ file, line, column, digest })), viewport })} />
       </footer>

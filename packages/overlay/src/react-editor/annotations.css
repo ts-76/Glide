@@ -272,6 +272,13 @@
   outline-offset: -2px;
 }
 
+.inline-style-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block-end: 6px;
+}
+
 .inline-style-findings {
   border: 0;
   margin: 0;
