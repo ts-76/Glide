@@ -636,7 +636,7 @@ export class GlideServer {
                 const { requestId, file, line, column, expectedDigest } = message;
                 if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) return;
                 try {
-                  const sources = this.mutations.inspectStyleSources(file, { line, column, expectedDigest });
+                  const sources = this.mutations.inspectStyleSources(file, { line, column, expectedDigest }, message.owners);
                   ws.send(JSON.stringify({ type: 'style-sources', requestId, success: true, sources }));
                 } catch (error) {
                   ws.send(JSON.stringify({ type: 'style-sources', requestId, success: false,

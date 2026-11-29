@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { cssModuleSources, inspectInlineStyles, stylexPropertyValues, stylexSources, tailwindClassProperties, transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
-import { lengthToPx, loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AnnotationFileChange, type SourcePreviewResult, type StyleSources, type TailwindTheme } from '@srivarsank/core';
+import { activeVariants, forwardsClassName, inspectUsage, cssModuleSources, inspectInlineStyles, stylexPropertyValues, stylexSources, tailwindClassProperties, transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
+import { lengthToPx, loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AnnotationFileChange, type ComponentEditScopes, type SourcePreviewResult, type StyleSources, type TailwindTheme } from '@srivarsank/core';
 import { readAstroClassAt } from '@srivarsank/adapter-astro';
 import { readSvelteClassAt } from '@srivarsank/adapter-svelte';
 import { readVueClass } from '@srivarsank/adapter-vue';
@@ -203,7 +203,36 @@ export class MutationService {
     });
   }
 
-  inspectStyleSources(file: string, target: { line: number; column: number; expectedDigest: string }): StyleSources {
+  private inspectEditScopes(code: string, line: number, column: number, owners: unknown): ComponentEditScopes | undefined {
+    if (!Array.isArray(owners) || !owners.length) return;
+    const levels = owners.slice(0, 6);
+    if (levels.some(owner => !owner || typeof owner.name !== 'string' || !owner.name || owner.name.length > 128
+        || typeof owner.file !== 'string' || !Number.isInteger(owner.line) || owner.line < 1
+        || !Number.isInteger(owner.column) || owner.column < 1
+        || (owner.expectedDigest !== undefined && typeof owner.expectedDigest !== 'string'))) return;
+
+    const props = levels[0].props;
+    const variants = activeVariants(code, line, column, props && typeof props === 'object' && !Array.isArray(props) ? props : {});
+    let obstruction = forwardsClassName(code, line, column) ? undefined : levels[0].name;
+    const usages: ComponentEditScopes['usages'] = levels.map(({ name, file, line, column, expectedDigest }, index) => {
+      const reason = obstruction && `<${obstruction}> does not forward className to this layer.`;
+      const location = { name, file, line, column };
+      try {
+        const usage = this.inspectSource(file, /\.[jt]sx?$/i, (source, digest) => {
+          if (expectedDigest !== undefined && digest !== expectedDigest) throw new Error('The usage source changed. Select the layer again.');
+          return inspectUsage(source, line, column);
+        });
+        if (!usage.forwards) obstruction ??= levels[index + 1]?.name;
+        return { ...location, file: usage.file.replaceAll('\\', '/'), expectedDigest: usage.digest, reason: reason || usage.reason };
+      } catch {
+        obstruction ??= levels[index + 1]?.name;
+        return { ...location, reason: reason || 'The usage source is unavailable or has changed.' };
+      }
+    });
+    return { component: levels[0].name, usages, variants };
+  }
+
+  inspectStyleSources(file: string, target: { line: number; column: number; expectedDigest: string }, owners?: unknown): StyleSources {
     const { line, column, expectedDigest } = target;
     const { digest, sources } = this.inspectSource(file, /\.(?:[jt]sx?|vue|svelte|astro|html)$/i, (code, digest, canonical) => {
       if (digest !== expectedDigest) throw new Error('STALE_DIGEST: Reload the source and select the layer again.');
@@ -222,6 +251,7 @@ export class MutationService {
         tailwind: { available, version: theme.version, breakpoints,
           classes: jsx ? tailwindClassProperties(code, line, column, theme)
             : templateClassProperties(canonical, code, line, column, theme) },
+        editScopes: jsx && available ? this.inspectEditScopes(code, line, column, owners) : undefined,
         stylex: jsx ? stylexSources(code, line, column).map(ref => ({
           variable: ref.variable, key: ref.key, order: ref.order, conditional: ref.conditional,
           editable: ref.editable, reason: ref.reason, values: stylexPropertyValues(code, ref),

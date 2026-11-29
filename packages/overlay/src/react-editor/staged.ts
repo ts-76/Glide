@@ -1,5 +1,7 @@
 import { MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type SourcePreviewFile, type StylexChange, type StyleState, type SourcePreviewResult } from '@srivarsank/core';
 
+type Variant = { group: string; option: string };
+
 export interface StagedEdit {
   file: string;
   expectedDigest: string;
@@ -7,7 +9,7 @@ export interface StagedEdit {
   column: number;
   hash?: string | null;
   change: { type: 'style'; value: Record<string, string>; authoringRepresentation: 'inline' }
-    | { type: 'style'; value: Record<string, string>; authoringRepresentation: 'tailwind'; breakpoint?: string; pseudoState?: StyleState }
+    | { type: 'style'; value: Record<string, string>; authoringRepresentation: 'tailwind'; breakpoint?: string; pseudoState?: StyleState; variant?: Variant }
     | StylexChange
     | { type: 'remove-style'; value: string[]; removeEmptyAttribute?: boolean }
     | { type: 'css-rule'; value: { selector: string; media: string | null; property: string; value: string | null; moveToEnd?: boolean; createBase?: boolean } }
@@ -73,7 +75,7 @@ export function createStagedChanges(options: {
     const scope = change.type === 'css-rule'
       ? [change.value.selector, change.value.media, change.value.property]
       : change.type === 'style' && change.authoringRepresentation === 'tailwind'
-        ? ['tailwind', change.breakpoint, change.pseudoState]
+        ? ['tailwind', change.breakpoint, change.pseudoState, change.variant?.group, change.variant?.option]
         : change.type === 'stylex' ? [change.variable, change.key, change.condition?.pseudo, change.condition?.media] : [];
     return JSON.stringify([edit.file, edit.line, edit.column, kind, ...scope]);
   }
@@ -173,9 +175,9 @@ export function createStagedChanges(options: {
     return values;
   }
 
-  function tailwindValues(edit: Pick<StagedEdit, 'file' | 'line' | 'column'>, breakpoint?: string, pseudoState?: StyleState) {
+  function tailwindValues(edit: Pick<StagedEdit, 'file' | 'line' | 'column'>, breakpoint?: string, pseudoState?: StyleState, variant?: Variant) {
     const key = keyOf({ ...edit, expectedDigest: '',
-      change: { type: 'style', authoringRepresentation: 'tailwind', breakpoint, pseudoState, value: {} } });
+      change: { type: 'style', authoringRepresentation: 'tailwind', breakpoint, pseudoState, variant, value: {} } });
     const change = drafts.get(key)?.edit.change;
     return change?.type === 'style' ? change.value : {};
   }

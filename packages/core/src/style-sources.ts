@@ -47,6 +47,39 @@ export interface CssModuleSource {
   rules: { media: string | null }[];
 }
 
+/** React owners reported by the preview, nearest authored usage first. */
+export interface ComponentOwner {
+  name: string;
+  source: string;
+  props: Record<string, string | number | boolean | null>;
+  root: boolean;
+}
+
+export interface ActiveVariant {
+  group: string;
+  option: string;
+  definition: string;
+  shared: boolean;
+}
+
+export interface StyleScopeLocation {
+  file: string;
+  line: number;
+  column: number;
+  expectedDigest?: string;
+}
+
+export interface ComponentUsageSource extends StyleScopeLocation {
+  name: string;
+  reason?: string;
+}
+
+export interface ComponentEditScopes {
+  component: string;
+  usages: ComponentUsageSource[];
+  variants: ActiveVariant[];
+}
+
 export interface StyleSources {
   /** Content digest of the JSX file the sources were read from. */
   digest: string;
@@ -58,12 +91,16 @@ export interface StyleSources {
     breakpoints: { name: string; minWidth: number }[];
     classes: TailwindClassSource[];
   };
+  editScopes?: ComponentEditScopes;
   stylex: StylexStyleSource[];
   cssModules: CssModuleSource[];
 }
 
 /**
  * Socket request: `{ type: 'inspect-style-sources', requestId, file, line, column, expectedDigest }`.
+ * Optional `owners` contains StyleScopeLocation plus name and primitive props for each React usage.
+ * Usage locations are read against their known digest when available. The returned editable
+ * usages include the inspected digest, required on the subsequent write.
  * Reply: `{ type: 'style-sources', requestId, success: true, sources: StyleSources }`
  *     or `{ type: 'style-sources', requestId, success: false, error }`.
  *

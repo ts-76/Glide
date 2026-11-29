@@ -8,7 +8,7 @@ import * as t from '@babel/types';
 import _generate from '@babel/generator';
 
 const generate = (_generate as any).default || _generate;
-const CLASS_HELPERS = new Set(['cn', 'clsx', 'cx', 'classnames', 'classNames', 'twMerge', 'twJoin']);
+export const CLASS_HELPERS = new Set(['cn', 'clsx', 'cx', 'classnames', 'classNames', 'twMerge', 'twJoin']);
 
 /** The scope of the edited element, used to find cva definitions. */
 export interface BindingScope { getBinding(name: string): any }

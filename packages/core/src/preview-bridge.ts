@@ -326,6 +326,62 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   };
 
+  // Components that hold el, innermost first. React keeps each component's props on its
+  // fiber, and the __GLIDE_SOURCE_ATTR__ prop there is where that component is used, not where it is defined.
+  function glideComponentName(type) {
+    if (!type) return 'Component';
+    for (var depth = 0; type && depth < 8; type = type.type, depth++) {
+      var name = type.displayName || type.name || (type.render && (type.render.displayName || type.render.name));
+      if (typeof name === 'string' && name) return name.slice(0, 128);
+    }
+    return 'Component';
+  }
+  function glideRootElement(fiber) {
+    for (var child = fiber.child, depth = 0; child && depth < 50; child = child.child, depth++) {
+      if (typeof child.type === 'string') return child.stateNode;
+    }
+    return null;
+  }
+  function glideOwners(el) {
+    var owners = [];
+    try {
+      var key = Object.keys(el).find(function(name) { return name.indexOf('__reactFiber$') === 0; });
+      if (!key) return owners;
+      // React's development build records the component that created each element. The definition of
+      // that component holds el, also when el is not its root, and also when el is passed to another
+      // component as a child. A production build has no record: only a component whose root is el is found.
+      var host = el[key];
+      var propsKey = key.replace('__reactFiber$', '__reactProps$');
+      if (host.alternate && host.memoizedProps !== el[propsKey] && host.alternate.memoizedProps === el[propsKey]) {
+        host = host.alternate;
+      }
+      var dev = '_debugOwner' in host;
+      // A className reaches el through a further component only if that component has the same root.
+      var anchor = el;
+      for (var fiber = dev ? host._debugOwner : host.return, depth = 0; fiber && depth < 50 && owners.length < 6;
+        fiber = dev ? fiber._debugOwner : fiber.return, depth++) {
+        if (!dev && typeof fiber.type === 'string') break;
+        var props = fiber.memoizedProps;
+        if (!fiber.type || !props || typeof props !== 'object') { if (dev) break; continue; }
+        var root = glideRootElement(fiber);
+        if (root !== anchor && (owners.length || !dev)) break;
+        var stamp = props['__GLIDE_SOURCE_ATTR__'];
+        // A component that library code created has no usage in source to edit.
+        if (typeof stamp !== 'string') { if (dev) break; continue; }
+        if (owners.length && owners[owners.length - 1].source === stamp) continue;
+        anchor = root;
+        var simple = Object.create(null);
+        Object.keys(props).slice(0, 100).forEach(function(name) {
+          var value = props[name];
+          if (name.length <= 128 && name !== 'children' && name !== 'className' && name !== '__GLIDE_SOURCE_ATTR__' && name.indexOf('data-gl-') !== 0
+            && ((typeof value === 'string' && value.length <= 256) || typeof value === 'number' || typeof value === 'boolean' || value === null)) simple[name] = value;
+        });
+        owners.push({ name: glideComponentName(fiber.type), source: stamp, props: simple, root: root === el });
+      }
+    } catch (e) { /* Owner data is optional; selection works without it. */ }
+    return owners;
+  }
+
   // Reports an element to the editor: its source, instance, bounds and the computed styles the inspector reads.
   function sendMsg(type, el, isShift, refresh) {
     if (type === 'glide:element-selected') rememberSlot(el);
@@ -403,6 +459,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       refresh: !!refresh,
       rect: { x: r.left, y: r.top, width: r.width, height: r.height },
       isHover: type === 'glide:element-hovered',
+      owners: type === 'glide:element-hovered' ? [] : glideOwners(el),
       computedStyles: computedStyles,
       sizing: type === 'glide:element-selected' ? previewSizing(el, cs) : null,
       textEditable: el instanceof HTMLElement && !el.children.length

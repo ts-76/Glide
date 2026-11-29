@@ -1,7 +1,7 @@
-import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type InspectorRule, type EditorShortcut, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement, type StyleSources, type StyleState } from '@srivarsank/core';
+import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type ComponentOwner, type InspectorRule, type EditorShortcut, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement, type StyleSources, type StyleState } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
-import { authoredCssRules, isGeneratedRuleError, destinationReadOnly, importantCssRule, resolveStyleDestination, type DestinationContext } from './style-destinations.js';
+import { authoredCssRules, isGeneratedRuleError, destinationReadOnly, importantCssRule, resolveStyleDestination, tailwindScopeOptions, defaultTailwindScope, type DestinationContext } from './style-destinations.js';
 import type { EditorConfig } from '../editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
 import { createStagedChanges, type StagedEdit } from './staged.js';
@@ -31,6 +31,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
   const aliases = new Map<string, string>();
   const requested = new Set<string>();
   const sourceReads = new Map<string, (digest?: string) => void>();
+  const scopeRevisions = new WeakMap<StyleSources, number>();
   const restoredFiles = new Set<string>();
   const listeners = new Set<() => void>();
   const canvasDragListeners = new Set<(event: WorkbenchDrag) => void>();
@@ -258,6 +259,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     error: finish,
     stale: files => {
       files.forEach(file => { digests.delete(canonical(file)); requestSource(canonical(file)); });
+      update({ styleRulesRevision: snapshot.styleRulesRevision + 1 });
       refreshMapping();
     },
     mapping,
@@ -299,7 +301,10 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         const remaps = message.selectionRemaps || [];
         if (remaps.length) remapsWaitingForRender.push(remaps);
         const selection = snapshot.selection;
-        if (selection) update({ selection: { ...selection, source: mapping.remap(selection.source, remaps) } });
+        if (selection) update({ selection: {
+          ...selection, source: mapping.remap(selection.source, remaps),
+          owners: selection.owners?.map(owner => ({ ...owner, source: mapping.remap(owner.source, remaps) })),
+        } });
         if (clipboard) {
           const ref = sourceRef(clipboard);
           clipboard = ref && message.deletedSourceIds?.includes(`${ref.file}:${ref.line}:${ref.column}`)
@@ -320,6 +325,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       update({ styleRulesRevision: snapshot.styleRulesRevision + 1 });
     } else if (message.type === 'scene_update' && !pending && typeof message.file === 'string') {
       digests.delete(canonical(message.file));
+      if (snapshot.selection?.owners?.some(owner => sourceRef(owner.source)?.file === canonical(message.file))) {
+        update({ styleRulesRevision: snapshot.styleRulesRevision + 1 });
+      }
       refreshMapping();
     }
   }
@@ -445,6 +453,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       const rect = data.rect;
       update({ selection: {
         instanceId: data.instanceId, source, previewSource: data.source, styles: data.computedStyles,
+        owners: Array.isArray(data.owners) ? data.owners.slice(0, 6).flatMap((owner: ComponentOwner) =>
+          typeof owner?.name === 'string' && typeof owner.source === 'string' && owner.source.length <= 2048
+            ? [{ name: owner.name, source: liveSource(owner.source), props: owner.props, root: owner.root === true }] : []) : [],
         inlineStyle: typeof data.computedStyles.inlineStyle === 'string' ? data.computedStyles.inlineStyle : undefined,
         sizing: data.sizing ?? { mainAxis: null, width: '', height: '', flexGrow: '', flexBasis: '' },
         size: { width: rect?.width ?? 0, height: rect?.height ?? 0 },
@@ -618,18 +629,54 @@ export function createEditorSession(config: EditorConfig, location: Location) {
 
   async function readStyleSources(target: Selection, signal?: AbortSignal) {
     const { file, line, column, expectedDigest } = selectedEdit(target);
-    const { sources } = await readInspector('server', { type: 'inspect-style-sources', file, line, column, expectedDigest }, signal);
+    const revision = snapshot.styleRulesRevision;
+    const owners = target.owners?.map(owner => {
+      const ref = sourceRef(owner.source);
+      return { name: owner.name, props: owner.props, ...ref, expectedDigest: ref && digests.get(ref.file) || undefined };
+    });
+    const { sources } = await readInspector('server', { type: 'inspect-style-sources', file, line, column, expectedDigest,
+      ...(owners?.length && { owners }) }, signal);
     const current = selectedEdit(target);
-    if (!sources || sources.digest !== expectedDigest || current.expectedDigest !== expectedDigest
+    if (!sources || (sources.editScopes && (revision !== snapshot.styleRulesRevision
+          || JSON.stringify(target.owners) !== JSON.stringify(snapshot.selection?.owners)))
+        || sources.digest !== expectedDigest || current.expectedDigest !== expectedDigest
         || current.file !== file || current.line !== line || current.column !== column) {
       throw new Error('Glide could not read the current style sources.');
     }
+    if (sources.editScopes) scopeRevisions.set(sources, revision);
     return sources;
   }
 
-  function stagedTailwindValues(target: Selection, breakpoint?: string, state?: StyleState) {
-    const ref = sourceRef(target.source);
-    return ref ? staged.tailwindValues(ref, breakpoint, state) : {};
+  function tailwindTarget(target: Selection, sources?: StyleSources, choice?: string) {
+    const ref = selectedEdit(target);
+    if (!sources?.editScopes) return { ref };
+    if (scopeRevisions.get(sources) !== snapshot.styleRulesRevision
+        || JSON.stringify(target.owners) !== JSON.stringify(snapshot.selection?.owners)) {
+      throw new Error('The component scopes changed. Wait for Properties to refresh.');
+    }
+    const options = tailwindScopeOptions(sources);
+    const scope = options.find(option => option.value === (choice ?? defaultTailwindScope(options)));
+    if (!scope || scope.reason) throw new Error(scope?.reason ?? 'Choose an available component scope.');
+    if (scope.usage) {
+      const { file, line, column, expectedDigest } = scope.usage;
+      const current = digests.get(canonical(file));
+      if (!expectedDigest || (current && current !== expectedDigest)) {
+        throw new Error('The component usage changed. Wait for Properties to refresh.');
+      }
+      return { ref: { file, line, column, expectedDigest } };
+    }
+    const variant = scope.variant && { group: scope.variant.group, option: scope.variant.option };
+    return { ref, variant };
+  }
+
+  function stagedTailwindValues(target: Selection, breakpoint?: string, state?: StyleState, sources?: StyleSources, choice?: string) {
+    if (!snapshot.hasDraft) return {};
+    try {
+      const { ref, variant } = tailwindTarget(target, sources, choice);
+      return staged.tailwindValues(ref, breakpoint, state, variant);
+    } catch {
+      return {};
+    }
   }
 
   function stagedStylexValues(target: Selection, destination: { source: { variable: string; key: string };
@@ -645,6 +692,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       throw new Error('The style sources changed. Wait for Properties to refresh.');
     }
     const destination = resolveStyleDestination(context, properties[0]);
+    if (snapshot.stagedMode && target.sharedInstances !== 1 && (destination?.kind !== 'tailwind' || !context.sources?.editScopes)) {
+      throw new Error('Use Instant to edit layers that share this source.');
+    }
     for (const property of properties) {
       const reason = destinationReadOnly(destination, property, context.state);
       if (reason) throw new Error(reason);
@@ -656,10 +706,16 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     switch (destination.kind) {
       case 'inline': return writeStyles(target, styles);
       case 'css': return writeCssStyles(target, destination.destination, styles);
-      case 'tailwind':
+      case 'tailwind': {
         validateStyles(styles);
-        return editProperties(target, { type: 'style', value: styles, authoringRepresentation: 'tailwind',
-          breakpoint: destination.breakpoint, pseudoState: destination.state }, () => {});
+        const { ref, variant } = tailwindTarget(target, context.sources, context.tailwindScope);
+        const change = { type: 'style', value: styles, authoringRepresentation: 'tailwind',
+          breakpoint: destination.breakpoint, pseudoState: destination.state, variant } as const;
+        if (!context.sources?.editScopes) return editProperties(target, change, () => {});
+        const edit = { ...ref, change };
+        if (snapshot.stagedMode) return staged.stageMany([{ edit }]);
+        return submit({ type: 'edit', ...edit }, () => {});
+      }
       case 'stylex':
         validateStyles(styles);
         return editProperties(target, { type: 'stylex', variable: destination.source.variable,

@@ -1,4 +1,4 @@
-import type { InspectorRule, PreviewSizing } from '@srivarsank/core';
+import type { ComponentOwner, InspectorRule, PreviewSizing } from '@srivarsank/core';
 import type { SizeAxis } from './sizing.js';
 
 /** Editor state and layer types shared by the session and the panels, with pure helpers over them. */
@@ -27,6 +27,7 @@ export interface Selection {
   instanceId: string;
   source: string;
   previewSource: string;
+  owners?: ComponentOwner[];
   styles: Partial<Record<StyleProperty, string>>;
   inlineStyle?: string;
   sizing: PreviewSizing;

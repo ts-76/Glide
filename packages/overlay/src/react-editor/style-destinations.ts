@@ -9,6 +9,7 @@ export type StyleDestination =
 
 export interface DestinationContext {
   preferred: string;
+  tailwindScope?: string;
   width: number;
   state?: StyleState;
   sources?: StyleSources;
@@ -18,6 +19,38 @@ export interface DestinationContext {
   cssHas(destination: CssDestination, property: string): boolean;
   tailwindValues?(breakpoint?: string, state?: StyleState): Record<string, string>;
   stylexValues?(destination: Extract<StyleDestination, { kind: 'stylex' }>): Record<string, string | null>;
+}
+
+export function tailwindScopeOptions(sources?: StyleSources): ScopeOption[] {
+  const scopes = sources?.editScopes;
+  if (!scopes) return [];
+  return [
+    { value: 'element', label: `Every <${scopes.component}>` },
+    ...scopes.usages.map((usage, index) => ({
+      value: `usage:${index}:${usage.name}`,
+      label: `This <${usage.name}> · ${usage.file.split(/[\\/]/).at(-1)}:${usage.line}`,
+      usage,
+      reason: usage.reason,
+    })),
+    ...scopes.variants.map(variant => ({
+      value: JSON.stringify(['variant', variant.definition, variant.group, variant.option]),
+      label: `Every <${scopes.component} ${variant.group}=${JSON.stringify(variant.option)}>`
+        + (variant.shared ? ` · Shared ${variant.definition}` : ''),
+      variant,
+    })),
+  ];
+}
+
+export interface ScopeOption {
+  value: string;
+  label: string;
+  reason?: string;
+  usage?: NonNullable<StyleSources['editScopes']>['usages'][number];
+  variant?: NonNullable<StyleSources['editScopes']>['variants'][number];
+}
+
+export function defaultTailwindScope(options: ScopeOption[]) {
+  return options.filter(option => option.usage && !option.reason).at(-1)?.value ?? 'element';
 }
 
 export const ruleKey = (rule: InspectorRule) => JSON.stringify([rule.file, rule.selector, rule.media]);

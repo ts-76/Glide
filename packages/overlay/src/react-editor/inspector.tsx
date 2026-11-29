@@ -327,8 +327,7 @@ export const Inspector = memo(InspectorView, sameInspectorProps);
 function InspectorView({ editor, snapshot, styleScope, hasHeader = true }: InspectorProps) {
   const { selection } = snapshot;
   const baseDisabled = snapshot.connection !== 'ready' || snapshot.saving || snapshot.interacting;
-  const disabled = baseDisabled || !snapshot.sourceReady
-    || (snapshot.stagedMode && selection?.sharedInstances !== 1);
+  const disabled = baseDisabled || !snapshot.sourceReady;
   const { styleAccess, sourceControl, sourcePending, sourceKey, textEditable } = useInspectorSource(
     editor, snapshot.selectedIds.length < 2 ? selection : null, snapshot.sourceReady, disabled, snapshot.stagedMode, styleScope,
   );
@@ -365,7 +364,7 @@ function InspectorView({ editor, snapshot, styleScope, hasHeader = true }: Inspe
             <TagRow {...context} disabled={context.disabled || snapshot.hasDraft || Boolean(snapshot.insertTool)
               || selection.sharedInstances !== 1} />
             {selection.sharedInstances > 1 && (
-              <p className="panel-message">{selection.sharedInstances} layers share this source. {snapshot.stagedMode ? 'Use Instant to edit them together.' : 'Changes apply to all of them.'}</p>
+              <p className="panel-message">{selection.sharedInstances} layers share this source. {(styleScope.preferred === 'auto' || styleScope.preferred === 'tailwind') && styleScope.componentOptions.length ? 'Choose a Scope for Tailwind edits.' : snapshot.stagedMode ? 'Use Instant to edit them together.' : 'Changes apply to all of them.'}</p>
             )}
             {snapshot.error && <p role="alert" className="field-error">{snapshot.error}</p>}
             {!snapshot.sourceReady && !snapshot.error && (
@@ -419,7 +418,7 @@ function InspectorView({ editor, snapshot, styleScope, hasHeader = true }: Inspe
             </section>
             <section className="inspector-section">
               <h3>Typography</h3>
-              {textEditable && selection.textEditable && <TextRow {...context} disabled={context.disabled || !!styleAccess?.scoped} />}
+              {textEditable && selection.textEditable && <TextRow {...context} disabled={context.disabled || !!styleAccess?.scoped || (snapshot.stagedMode && selection.sharedInstances !== 1)} />}
               <ValueRow {...context} property="fontFamily" label="Font family" format="css" />
               <ValueRow {...context} property="fontSize" label="Font size" />
               <StyleSelect {...context} property="fontWeight" label="Weight" options={fontWeights} />
