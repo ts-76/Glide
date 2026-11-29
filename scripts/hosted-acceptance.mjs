@@ -30,6 +30,7 @@ document.body.append(<ol>{['First hosted item', 'Second hosted item', 'Third hos
 document.body.append(<button className="responsive">Responsive button</button>);
 document.body.append(<button className="conflict-a conflict-b">Overlapping rules</button>);
 document.body.append(<div className="size-parent"><button className="size-modes">Responsive size modes</button></div>);
+document.body.append(<button className="inline-conflict" style={{ width: '140px', height: '30px', margin: '4px' }}>Inline priority</button>);
 globalThis.h = h;
 import('./Panel.tsx');
 `);
@@ -44,6 +45,7 @@ fs.writeFileSync(path.join(project, 'responsive.css'), `
 @media (width <= 600px) {
   .responsive { width: 120px; height: 36px; }
   .size-modes { margin-left: 18px; }
+  .inline-conflict { width: 100px; height: 40px !important; margin-left: 10px; }
   .conflict-a { width: 90px; }
   .conflict-b { width: 100px; }
 }
@@ -285,6 +287,28 @@ try {
   await expectTarget('Auto · Inline');
   await widthMode.filter({ hasText: 'Hug' }).waitFor();
   console.log('PASS: Properties shows inherited values and the same sizing controls at every width');
+
+  await setViewport('Mobile');
+  const conflict = workbenchFrame.getByRole('button', { name: 'Inline priority', exact: true });
+  await conflict.click();
+  await expectTarget('Auto · .inline-conflict · (width <= 600px)');
+  await expectValue('Width', '140px');
+  await expectValue('Left margin', '4px');
+  await expectValue('Height', '40px');
+  const beforeConflict = read('responsive.css');
+  await east.and(page.locator(':enabled')).press('Shift+ArrowRight');
+  await page.getByRole('alert').filter({ hasText: 'Inline styles override width.' }).waitFor();
+  const margin = properties.getByRole('textbox', { name: 'Left margin', exact: true });
+  await margin.fill('20');
+  await margin.press('Enter');
+  await page.getByRole('alert').filter({ hasText: 'Inline styles override margin-left.' }).waitFor();
+  assert.equal(read('responsive.css'), beforeConflict);
+  await height.fill('51');
+  await height.press('Enter');
+  await waitForSource(css => css.includes('height: 51px !important;'), 'edit an existing important declaration', 'responsive.css');
+  await expectValue('Height', '51px');
+  assert.deepEqual(await conflict.evaluate(dimensions), ['140px', '51px']);
+  console.log('PASS: overridden values stay accurate, blocked edits do not write, and existing important declarations remain editable');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

@@ -31,18 +31,23 @@ function findRule(root: Root, target: CssRuleTarget): Rule {
   return matches[0];
 }
 
-export function inspectCssRule(source: string, target: CssRuleTarget): Record<string, string> {
+export function inspectCssRule(source: string, target: CssRuleTarget) {
   const rule = findRule(postcss.parse(source), target);
   const declarations = new Map<string, string>();
   const ambiguous = new Set<string>();
+  const important = new Set<string>();
   for (const node of rule.nodes) {
     if (node.type !== 'decl') continue;
     const property = node.prop.toLowerCase();
     if (!cssProperty.test(property)) continue;
     if (declarations.has(property)) ambiguous.add(property);
     declarations.set(property, node.value);
+    if (node.important) important.add(property);
   }
-  return Object.fromEntries([...declarations].filter(([property]) => !ambiguous.has(property)));
+  return {
+    declarations: Object.fromEntries([...declarations].filter(([property]) => !ambiguous.has(property))),
+    important: [...important].filter(property => !ambiguous.has(property)),
+  };
 }
 
 function checkDeclarationValue(property: string, value: unknown): asserts value is string {

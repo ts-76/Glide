@@ -4,6 +4,7 @@ import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
 import type { EditorConfig } from '../editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
 import { createStagedChanges, type StagedEdit } from './staged.js';
+import { inlineDeclarations, inlineOverrides } from './style-cascade.js';
 import {
   canEditCanvasSelection, canInsert, insertTools, layerPath, layerShape, structureActions,
   type CssDestination, type EditorSnapshot, type InsertTool, type InspectorSource, type Layer, type LayerDropPosition,
@@ -404,6 +405,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       const rect = data.rect;
       update({ selection: {
         instanceId: data.instanceId, source, previewSource: data.source, styles: data.computedStyles,
+        inlineStyle: typeof data.computedStyles.inlineStyle === 'string' ? data.computedStyles.inlineStyle : undefined,
         sizing: data.sizing ?? { mainAxis: null, width: '', height: '', flexGrow: '', flexBasis: '' },
         size: { width: rect?.width ?? 0, height: rect?.height ?? 0 },
         rect: rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) ? rect : null,
@@ -556,6 +558,11 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     selectedEdit(target);
     validateStyles(styles);
     const { rule: { selector, media }, source } = destination;
+    const inline = inlineDeclarations(target.inlineStyle);
+    const blocked = Object.keys(styles).map(camelToKebab).filter(property => inlineOverrides(inline, property, source.important));
+    if (blocked.length) {
+      throw new Error(`Inline styles override ${blocked.join(', ')}. In Edit in, choose This layer (inline) to change them or move them to a base CSS rule for responsive edits.`);
+    }
     const edits: StagedEdit[] = Object.entries(styles).map(([property, value]) => ({
       file: source.file, expectedDigest: source.digest, line: 1, column: 1,
       change: { type: 'css-rule', value: { selector, media, property: camelToKebab(property), value } },

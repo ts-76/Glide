@@ -161,7 +161,7 @@ export class MutationService {
   }
 
   inspectCssRule(file: string, target: CssRuleTarget) {
-    return this.inspectSource(file, /\.css$/i, code => ({ declarations: inspectCssRule(code, target) }));
+    return this.inspectSource(file, /\.css$/i, code => inspectCssRule(code, target));
   }
 
   inspectInlineStyles(file: string, target: { line: number; column: number; expectedDigest: string }) {

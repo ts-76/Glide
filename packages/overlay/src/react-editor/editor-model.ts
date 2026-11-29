@@ -28,6 +28,7 @@ export interface Selection {
   source: string;
   previewSource: string;
   styles: Partial<Record<StyleProperty, string>>;
+  inlineStyle?: string;
   sizing: PreviewSizing;
   size: Record<SizeAxis, number>;
   rect: { x: number; y: number; width: number; height: number } | null;
@@ -78,6 +79,7 @@ export interface InspectorSource {
   file: string;
   digest: string;
   declarations: Record<string, string>;
+  important?: string[];
   textEditable?: boolean;
 }
 

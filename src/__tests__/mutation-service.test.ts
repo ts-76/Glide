@@ -169,8 +169,9 @@ describe('Mutation transactions', () => {
       + '@media (max-width:600px) {\n  .steps { grid-template-columns: 1fr !important; }\n}\n';
     fs.writeFileSync(path.join(f.root, 'page.css'), original);
     const scoped = { selector: '.steps', media: '(max-width: 600px)' };
-    const { digest, declarations } = service.inspectCssRule('page.css', scoped);
+    const { digest, declarations, important } = service.inspectCssRule('page.css', scoped);
     expect(declarations).toEqual({ 'grid-template-columns': '1fr' });
+    expect(important).toEqual(['grid-template-columns']);
     const operation = (id: string, media: string | null, value: string | null): MutationOperation => ({
       operationId: id, filePath: 'page.css', expectedDigest: digest, line: 1, column: 1,
       change: { type: 'css-rule', value: { selector: scoped.selector, media, property: 'grid-template-columns', value } },

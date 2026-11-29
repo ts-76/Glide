@@ -4,6 +4,7 @@ import { camelToKebab, type InspectorRule } from '@srivarsank/core';
 import type { FieldContext } from './inspector-fields.js';
 import type { EditorSession } from './session.js';
 import { layerPath, type CssDestination, type EditorSnapshot, type Selection } from './editor-model.js';
+import { inlineDeclarations, inlineOverrides } from './style-cascade.js';
 
 export function inspectorSelectionKey(selection: Selection) {
   return selection.sharedInstances > 1 ? selection.instanceId
@@ -106,11 +107,13 @@ export function useInspectorSource(
   const inlineSource = inline?.key === selectionKey ? inline : undefined;
   const authored = { ...inlineSource?.declarations, ...draftInline };
   const scopedValues = scoped ? editor.cssValues(scoped) : null;
+  const inlineCss = useMemo(() => inlineDeclarations(selection?.inlineStyle), [selection?.inlineStyle]);
   const styleAccess: FieldContext['styleAccess'] = selection ? {
     scoped: !!scoped,
     read(property) {
       if (scoped && scopedValues) {
         const key = camelToKebab(property);
+        if (inlineOverrides(inlineCss, key, scoped.source.important)) return undefined;
         const value = scopedValues[key];
         // A stored cascade keyword is already resolved in the preview. Keep a staged change visible until Apply.
         if (value === scoped.source.declarations[key] && cascadeKeywords.test(value ?? '')) return undefined;
