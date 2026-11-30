@@ -1,6 +1,7 @@
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { tsxParser } from './tsx-parser.js';
+import { CLASS_HELPERS } from './class-expression.js';
 
 const traverse = (traverseModule as any).default || traverseModule;
 
@@ -35,7 +36,8 @@ export function cssModuleSources(code: string, line: number, column: number): Cs
     if (t.isMemberExpression(node) && t.isIdentifier(node.object)) {
       const binding = element.scope.getBinding(node.object.name);
       const declaration = binding?.path.parentPath;
-      if (!binding?.path.isImportDefaultSpecifier() || !binding.constant || !declaration?.isImportDeclaration()
+      if (!(binding?.path.isImportDefaultSpecifier() || binding?.path.isImportNamespaceSpecifier())
+          || !binding.constant || !declaration?.isImportDeclaration()
           || declaration.node.importKind === 'type') return;
       const importPath = declaration.node.source.value;
       if (!/^\.\.?\//.test(importPath) || !/\.module\.(?:css|scss)$/i.test(importPath)) return;
@@ -54,7 +56,7 @@ export function cssModuleSources(code: string, line: number, column: number): Cs
       read(node.right, element, true);
     } else if (t.isTemplateLiteral(node)) {
       for (const expression of node.expressions) read(expression, element, conditional);
-    } else if (t.isCallExpression(node) && t.isIdentifier(node.callee) && ['cn', 'clsx'].includes(node.callee.name)) {
+    } else if (t.isCallExpression(node) && t.isIdentifier(node.callee) && CLASS_HELPERS.has(node.callee.name)) {
       for (const argument of node.arguments) read(argument, element, conditional);
     } else if (t.isArrayExpression(node)) {
       for (const item of node.elements) read(item, element, conditional);

@@ -17,6 +17,7 @@ export interface StylexRef {
   order: number;
   editable: boolean;
   reason?: string;
+  dedicated?: boolean;
 }
 
 export type StylexValue = string | number | { token: string };
@@ -131,7 +132,20 @@ function sourceRef(node: t.Node, scope: Scope, order: number, conditional: boole
       }
     }
   }
-  return reason ? { ...ref, editable: false, reason } : { ...ref, editable: true };
+  if (reason) return { ...ref, editable: false, reason };
+  const references = scope.getBinding(variable)?.referencePaths ?? [];
+  // Aliasing, dynamic keys and exports prevent proving exclusive ownership.
+  const members = references.map(reference => {
+    const parent = reference.parentPath;
+    if (parent?.isMemberExpression() && parent.node.object === reference.node) {
+      const property = parent.node.property;
+      if (!parent.node.computed && t.isIdentifier(property)) return property.name;
+      if (parent.node.computed && t.isStringLiteral(property)) return property.value;
+    }
+  });
+  const dedicated = !definition?.parentPath?.parentPath?.isExportNamedDeclaration()
+    && members.every(member => member !== undefined) && members.filter(member => member === key).length === 1;
+  return { ...ref, editable: true, ...(dedicated && { dedicated }) };
 }
 
 function collectArgument(

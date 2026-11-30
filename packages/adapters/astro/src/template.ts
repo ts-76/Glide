@@ -107,11 +107,16 @@ function checked(before: string, after: string): string {
   return after;
 }
 
-function setAttribute(code: string, line: number, column: number, name: string, next: (current: string) => string): string {
+function setAttribute(code: string, line: number, column: number, name: string, next: (current: string) => string | null): string {
   const tag = target(code, line, column);
   if (!tag) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(tag, name);
-  const text = `${name}="${next(current?.value ?? '').replace(/"/g, '&quot;')}"`;
+  const previous = current?.value ?? '';
+  const value = next(previous);
+  if (value === previous) return code;
+  if (value === null) return current
+    ? checked(code, code.slice(0, current.start).trimEnd() + code.slice(current.end)) : code;
+  const text = `${name}="${value.replace(/"/g, '&quot;')}"`;
   if (current) return checked(code, code.slice(0, current.start) + text + code.slice(current.end));
   const offset = tag.start + 1 + tag.name.length;
   return checked(code, code.slice(0, offset) + ' ' + text + code.slice(offset));
@@ -130,6 +135,15 @@ export function readAstroClassAt(code: string, line: number, column: number): st
 
 export function setAstroClassAt(code: string, line: number, column: number, classes: string): string {
   return setAttribute(code, line, column, 'class', () => classes);
+}
+
+export function readAstroStyleAt(code: string, line: number, column: number): string | null {
+  const node = target(code, line, column);
+  return node ? staticAttribute(node, 'style')?.value ?? '' : null;
+}
+
+export function editAstroStyleAt(code: string, line: number, column: number, edit: (style: string) => string | null): string {
+  return setAttribute(code, line, column, 'style', edit);
 }
 
 export function setAstroStyleAt(code: string, line: number, column: number, styles: Record<string, string>): string {

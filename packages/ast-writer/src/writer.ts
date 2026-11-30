@@ -1,5 +1,5 @@
 import { parse as babelParse } from '@babel/parser';
-import traverseModule from '@babel/traverse';
+import traverseModule, { type NodePath } from '@babel/traverse';
 import _generate from '@babel/generator';
 import * as t from '@babel/types';
 import { parse as recastParse, print as recastPrint } from 'recast';
@@ -7,11 +7,11 @@ import { tsxParser } from './tsx-parser.js';
 import { mutateStructure, structuralKinds, type StructuralChange } from './structure.js';
 import { mutateProp } from './props.js';
 import { layoutStyles } from './layout.js';
-import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
+import { CLASS_HELPERS, readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
 import { mutateStylex, printStylexEdits, stylexSources } from './stylex.js';
 import { mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
-  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, computeNodeHash, type MutationScope, type StylexChange, type TailwindTheme as CoreTailwindTheme } from '@srivarsank/core';
+  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, kebabToCamel, formattingWhitespace, computeNodeHash, type MutationScope, type StylexChange, type TailwindTheme as CoreTailwindTheme } from '@srivarsank/core';
 
 const traverse = (traverseModule as any).default || traverseModule;
 const generate = (_generate as any).default || _generate;
@@ -448,6 +448,39 @@ function getExistingValue(classes: string[], property: string, theme: TailwindTh
   return px === null ? null : name.startsWith('-') ? -px : px;
 }
 
+/** Base utilities emitted by the style writer, for source-only workspace previews. */
+export function workspaceUtilityStyles(classes: string[], theme: TailwindTheme = DEFAULT_THEME) {
+  const styles: Record<string, string> = {};
+  const prefixes = { ...SPACING_PREFIXES, ...COLOR_PREFIXES, ...OTHER_PREFIXES, fontSize: 'text-' };
+  for (const name of classes) {
+    if (splitClassVariants(name).length !== 1) continue;
+    const declaration = /^\[([a-z][\w-]*):(.+)\]$/.exec(name);
+    if (declaration) {
+      styles[kebabToCamel(declaration[1])] = declaration[2].replace(/\\_|_/g, match => match === '_' ? ' ' : '_');
+      continue;
+    }
+    for (const [property, values] of Object.entries(KEYWORDS)) {
+      const keyword = Object.entries(values).find(([, utility]) => utility === name)?.[0];
+      if (keyword) styles[property] = keyword;
+    }
+    for (const [property, prefix] of Object.entries(prefixes)) {
+      if (!matchesProperty(name, property, theme)) continue;
+      const token = utilityName(name).replace(/^-/, '').slice(prefix.length);
+      const arbitrary = /^\[(.+)\]$/.exec(token)?.[1];
+      const px = SPACING_PREFIXES[property] && getExistingValue([name], property, theme);
+      const value = arbitrary?.replace(/^(?:color|family-name|image|url|length|size):/, '')
+        .replace(/\\_|_/g, match => match === '_' ? ' ' : '_')
+        ?? (typeof px === 'number' ? px + 'px' : undefined)
+        ?? utilityScale(property, prefix, theme)?.get(token)
+        ?? (COLOR_PREFIXES[property] ? theme.colors.get(token) : undefined)
+        ?? (property === 'fontSize' ? theme.fontSizes.get(token) : undefined)
+        ?? (property === 'borderRadius' && token === 'full' ? '9999px' : undefined);
+      if (value) styles[property] = value;
+    }
+  }
+  return styles;
+}
+
 export function updateClassString(
   existingClasses: string,
   property: string,
@@ -664,6 +697,49 @@ export function tailwindClassProperties(code: string, line: number, column: numb
   return result;
 }
 
+/** The selected element and the file's authored names used for class suggestions. */
+export function inspectJsxClasses(code: string, line: number, column: number) {
+  const ast = tsxParser.parse(code);
+  const usedClasses = new Set<string>();
+  let staticClasses: string[] = [];
+  let tag = '';
+  let component = '';
+  const imports = ast.program.body.flatMap(node => {
+    if (!t.isImportDeclaration(node) || node.importKind === 'type') return [];
+    const binding = node.specifiers.find(specifier => t.isImportDefaultSpecifier(specifier) || t.isImportNamespaceSpecifier(specifier));
+    return [{ importPath: node.source.value, binding: binding?.local.name }];
+  });
+  traverse(ast, { JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
+    const classes = path.node.attributes.flatMap(attr => {
+      if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name) || !['className', 'class'].includes(attr.name.name)) return [];
+      if (t.isStringLiteral(attr.value)) return attr.value.value.split(/\s+/).filter(Boolean).map(name => ({ name, always: true }));
+      if (!t.isJSXExpressionContainer(attr.value) || t.isJSXEmptyExpression(attr.value.expression)) return [];
+      return readClassExpression(attr.value.expression, path.scope).pieces.flatMap(piece =>
+        piece.tokens.filter(token => !token.partial).map(token => ({ name: token.name, always: !piece.condition && !piece.shared })));
+    });
+    classes.forEach(({ name }) => usedClasses.add(name));
+    const start = path.node.loc?.start;
+    if (start?.line !== line || start.column + 1 !== column) return;
+    staticClasses = [...new Set(classes.filter(item => item.always).map(item => item.name))];
+    const { name } = path.node;
+    tag = code.slice(name.start!, name.end!);
+    let ancestor: NodePath | null = path.parentPath;
+    while (ancestor) {
+      const node = ancestor.node;
+      const id = t.isFunctionDeclaration(node) ? node.id
+        : t.isVariableDeclarator(node) ? node.id
+        : t.isFunctionExpression(node) ? node.id : null;
+      if (t.isIdentifier(id) && /^[A-Z]/.test(id.name)) {
+        component = id.name;
+        break;
+      }
+      ancestor = ancestor.parentPath;
+    }
+  } });
+  if (!tag) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${line}:${column}.`);
+  return { staticClasses, usedClasses, tag, component, imports };
+}
+
 /** Whether a spread is the rest of an object that already took `name` out, as in `({ className, ...props })`. */
 export function restWithout(spread: t.JSXSpreadAttribute, name: string, scope?: BindingScope): boolean {
   if (!t.isIdentifier(spread.argument)) return false;
@@ -826,7 +902,12 @@ function jsxNodes(ast: any): t.JSXElement[] {
 }
 
 /** Resolve all locations from the original source. Public columns start at one. */
-export function transformJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme } = {}) {
+export function transformJSXBatch(source: string, operations: JSXMutation[], options: {
+  theme?: TailwindTheme;
+  structureStyles?: (op: JSXMutation, tag: string, styles: Record<string, string>, existing: boolean) =>
+    { className: string } | { binding: string; key: string } | undefined;
+  refuseInline?: () => never;
+} = {}) {
   const theme = options.theme ?? DEFAULT_THEME;
   const ast = recastParse(source, { parser: tsxParser });
   const nodes = jsxNodes(ast);
@@ -837,7 +918,14 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
   // Resolve public coordinates and hashes against Babel's untouched input,
   // then pair the structure-identical trees by traversal order.
   const originalNodes = jsxNodes(babelParse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] }));
-  if (operations.some(op => structuralKinds.has(op.change?.type)) && operations.length !== 1) {
+  const structural = operations.filter(op => structuralKinds.has(op.change?.type));
+  // A move may end a transaction whose earlier edits only restyle layers, so one undo restores both.
+  const movePrelude = new Set(['remove-style', 'stylex', 'append-class', 'append-module-class']);
+  const restyleBeforeMove = structural.length === 1 && structural[0] === operations.at(-1)
+    && ['reorder-sibling', 'reparent'].includes(structural[0].change.type)
+    && operations.slice(0, -1).every(op => movePrelude.has(op.change?.type)
+      || (op.change?.type === 'style' && (op.authoringRepresentation ?? op.change.authoringRepresentation) === 'tailwind'));
+  if (structural.length && operations.length !== 1 && !restyleBeforeMove) {
     throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
   }
   const resolve = (id: string): t.JSXElement => {
@@ -911,6 +999,9 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
       case 'append-class':
         appendLayerClass(targets[index], change.value, scope);
         break;
+      case 'append-module-class':
+        appendModuleClass(targets[index], change.value, scope);
+        break;
       case 'layout': {
         const styles = layoutStyles(change.value, change.layoutPosition);
         if (variants.length || change.authoringRepresentation === 'tailwind') {
@@ -939,12 +1030,29 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
         break;
       default:
         if (!structuralKinds.has(change.type)) throw new Error('UNSUPPORTED_OPERATION: This operation kind is not supported.');
-        mutateStructure(ast, targets[index], change, resolve);
+        mutateStructure(ast, targets[index], change, resolve, options.structureStyles && ((node, styles) => {
+          const name = node.openingElement.name;
+          if (!t.isJSXIdentifier(name)) throw new Error('UNSUPPORTED_OPERATION: Structural styles require an intrinsic element.');
+          const existing = node === targets[index];
+          if (existing && change.styleTarget?.kind === 'tailwind') {
+            for (const [property, value] of Object.entries(styles)) {
+              mutateClass(node, property, value, undefined, undefined, theme, scope);
+            }
+            return;
+          }
+          const target = options.structureStyles!(op, name.name, styles, existing);
+          if (!target) return;
+          if ('binding' in target) appendModuleClass(node, target, scope);
+          else appendLayerClasses(node, target.className, scope);
+        }), options.refuseInline);
         if ((change.type === 'reparent' || change.type === 'reorder-sibling') && change.flow) {
           const styles: Record<string, string> = {};
           if (change.flow.position === true) styles.position = 'static';
           if (change.flow.translate === true) styles.translate = 'none';
-          if (Object.keys(styles).length) mutateStyle(targets[index], styles, scope);
+          if (Object.keys(styles).length) {
+            options.refuseInline?.();
+            mutateStyle(targets[index], styles, scope);
+          }
         }
     }
   });
@@ -1088,9 +1196,13 @@ function removeInlineStyles(node: t.JSXElement, keys: unknown, scope?: BindingSc
 }
 
 function appendLayerClass(node: t.JSXElement, name: unknown, scope?: BindingScope) {
-  if (typeof name !== 'string' || !/^glide-layer-[a-f0-9]{12}$/.test(name)) {
-    throw new Error('INVALID_VALUE: Expected a dedicated layer class.');
+  if (typeof name !== 'string' || name.length > 127 || !/^[a-zA-Z_][\w-]*$/.test(name)) {
+    throw new Error('INVALID_VALUE: Expected a simple layer class.');
   }
+  appendLayerClasses(node, name, scope);
+}
+
+function appendLayerClasses(node: t.JSXElement, names: string, scope?: BindingScope) {
   const opening = node.openingElement;
   if (!t.isJSXIdentifier(opening.name) || !/^[a-z]/.test(opening.name.name)) {
     throw new Error('UNSUPPORTED_OPERATION: Choose an intrinsic JSX element to add a class.');
@@ -1099,12 +1211,74 @@ function appendLayerClass(node: t.JSXElement, name: unknown, scope?: BindingScop
     throw new Error('UNSUPPORTED_OPERATION: Move styles manually on elements authored with a class attribute.');
   }
   const attr = getStaticAttribute(opening, 'className', scope);
-  const literal = classLiteral(attr);
-  if (literal) {
-    if (!literal.value.split(/\s+/).includes(name)) {
-      literal.value = [literal.value.trimEnd(), name].filter(Boolean).join(' ');
+  if (!attr) {
+    opening.attributes.push(t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(names)));
+    return;
+  }
+  const expression = t.isJSXExpressionContainer(attr.value) ? attr.value.expression : attr.value;
+  if (!t.isExpression(expression)) throw new Error('UNSUPPORTED_OPERATION: className needs a class value.');
+  if (t.isStringLiteral(expression)) {
+    const literal = expression;
+    const current = new Set(literal.value.split(/\s+/));
+    const added = names.split(' ').filter(name => !current.has(name));
+    if (added.length) literal.value = [literal.value.trimEnd(), ...added].filter(Boolean).join(' ');
+    return;
+  }
+  const current = new Set(readClassExpression(expression, scope).pieces
+    .filter(piece => !piece.condition && !piece.shared).flatMap(piece =>
+      piece.tokens.filter(token => !token.partial).map(token => token.name)));
+  const added = names.split(' ').filter(name => !current.has(name)).join(' ');
+  if (added) appendClassExpression(attr, expression, t.stringLiteral(added));
+}
+
+function appendClassExpression(attr: t.JSXAttribute, expression: t.Expression, added: t.Expression) {
+  if (t.isCallExpression(expression) && t.isIdentifier(expression.callee) && CLASS_HELPERS.has(expression.callee.name)) {
+    expression.arguments.push(added);
+    return;
+  }
+  const quasi = (text: string, tail = false) => t.templateElement({ cooked: text,
+    raw: text.replace(/[\\`]|\$\{|\r/g, part => part === '\r' ? '\\r' : '\\' + part) }, tail);
+  const template = t.isStringLiteral(expression)
+    ? t.templateLiteral([quasi(expression.value.trimEnd() ? expression.value.trimEnd() + ' ' : ''), quasi('', true)], [added])
+    : t.isStringLiteral(added)
+      ? t.templateLiteral([quasi(''), quasi(' ' + added.value, true)], [expression])
+      : t.templateLiteral([quasi(''), quasi(' '), quasi('', true)], [expression, added]);
+  attr.value = t.jsxExpressionContainer(template);
+}
+
+function appendModuleClass(node: t.JSXElement, value: unknown, scope?: BindingScope) {
+  const { binding, key } = (value ?? {}) as { binding?: unknown; key?: unknown };
+  const specifier = typeof binding === 'string' ? scope?.getBinding(binding) : undefined;
+  if (typeof binding !== 'string' || !specifier?.path.parentPath?.isImportDeclaration()
+    || specifier.path.parentPath.node.importKind === 'type' || specifier.path.node.importKind === 'type') {
+    throw new Error('INVALID_TARGET: The CSS Module binding must be imported and in scope.');
+  }
+  if (typeof key !== 'string' || !key || key.length > 127) throw new Error('INVALID_VALUE: Expected a CSS Module class key.');
+  const opening = node.openingElement;
+  const attr = getStaticAttribute(opening, 'className', scope);
+  const identifier = t.isValidIdentifier(key, false);
+  const member = t.memberExpression(t.identifier(binding), identifier ? t.identifier(key) : t.stringLiteral(key), !identifier);
+  if (!attr) {
+    opening.attributes.push(t.jsxAttribute(t.jsxIdentifier('className'), t.jsxExpressionContainer(member)));
+    return;
+  }
+  const expression = t.isJSXExpressionContainer(attr.value) ? attr.value.expression : attr.value;
+  if (!t.isExpression(expression)) throw new Error('UNSUPPORTED_OPERATION: className needs a class value.');
+  const contains = (part: t.Node): boolean => {
+    if (t.isTSAsExpression(part) || t.isTSNonNullExpression(part) || t.isTSSatisfiesExpression(part)
+      || t.isParenthesizedExpression(part)) return contains(part.expression);
+    if (t.isMemberExpression(part) && t.isIdentifier(part.object, { name: binding })) {
+      return part.computed ? t.isStringLiteral(part.property, { value: key }) : t.isIdentifier(part.property, { name: key });
     }
-  } else opening.attributes.push(t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(name)));
+    if (t.isCallExpression(part) && t.isIdentifier(part.callee) && CLASS_HELPERS.has(part.callee.name)) return part.arguments.some(contains);
+    if (t.isTemplateLiteral(part)) return part.expressions.some((item, index) =>
+      (index === 0 && !part.quasis[index].value.raw || /\s$/.test(part.quasis[index].value.raw))
+      && (index === part.expressions.length - 1 && !part.quasis[index + 1].value.raw || /^\s/.test(part.quasis[index + 1].value.raw))
+      && contains(item));
+    return false;
+  };
+  if (contains(expression)) return;
+  appendClassExpression(attr, expression, member);
 }
 
 function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?: BindingScope): void {

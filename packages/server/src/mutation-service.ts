@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { activeVariants, forwardsClassName, inspectUsage, cssModuleSources, inspectInlineStyles, stylexPropertyValues, stylexSources, tailwindClassProperties, transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
-import { lengthToPx, loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AnnotationFileChange, type ComponentEditScopes, type SourcePreviewResult, type StyleSources, type TailwindTheme } from '@srivarsank/core';
+import { activeVariants, forwardsClassName, inspectUsage, cssModuleSources, listWorkspaceObjects, inspectInlineStyles, inspectJsxClasses, stylexPropertyValues, stylexSources, tailwindClassProperties, transformJSXBatch, updateClassString, type JSXMutation } from '@srivarsank/ast-writer';
+import { generatedStylesheetReason, isGeneratedStylesheet, camelToKebab, kebabToCamel, lengthToPx, loadTailwindTheme, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AnnotationFileChange, type ComponentEditScopes, type SourcePreviewResult, type StylesheetCandidate, type StyleSources, type TailwindTheme } from '@srivarsank/core';
 import { readAstroClassAt } from '@srivarsank/adapter-astro';
 import { readSvelteClassAt } from '@srivarsank/adapter-svelte';
 import { readVueClass } from '@srivarsank/adapter-vue';
@@ -10,8 +10,8 @@ import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
 import { sourcePreview } from './source-preview.js';
-import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
-import { editableStylesheet, inspectCssRule, listCssModuleRules, parseStylesheet, transformCssRules, type CssRuleTarget } from './css-rule-mutations.js';
+import { inspectTemplateInlineStyles, isTemplateFile, transformTemplateBatch } from './template-mutations.js';
+import { editableStylesheet, inspectCssRule, isTailwindEntry, listCssModuleRules, listModuleCompoundSelectors, parseStylesheet, stylesheetInsertionOffsets, stylesheetClassNames, transformCssRules, workspaceClassDeclarations, type CssRuleTarget } from './css-rule-mutations.js';
 
 export function contentDigest(content: string): string {
   return createHash('sha256').update(content).digest('hex');
@@ -55,6 +55,32 @@ export interface MutationResult {
 
 const PREVIEW_SOURCE_BYTES = 512 * 1024;
 const DECLARATION_BYTES = 32 * 1024;
+const inlineStyleDisabled = () => {
+  throw new Error('INLINE_STYLE_DISABLED: Glide does not write style attributes. Edit a class or CSS rule instead.');
+};
+const moduleStylesheet = /\.module\.(?:css|scss)$/i;
+
+function kebab(name: string) {
+  return name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2').replace(/([a-z\d])([A-Z])/g, '$1-$2')
+    .replace(/[^a-z\d]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase();
+}
+
+function suggestClass(tag: string, component: string, used: Set<string>, alternatives = 0) {
+  const local = kebab(tag) || 'layer';
+  const base = [kebab(component), local].filter(Boolean).join('-').slice(0, 100).replace(/-+$/, '');
+  const key = local.replace(/-([a-z\d])/g, (_, part: string) => part.toUpperCase()).slice(0, 100);
+  const available = (stem: string, separator: string) => {
+    const names: string[] = [];
+    for (let i = 1; names.length <= alternatives; i++) {
+      const name = i === 1 ? stem : stem + separator + i;
+      if (!used.has(name)) names.push(name);
+    }
+    return names;
+  };
+  const [className, ...classAlternatives] = available(base, '-');
+  const [moduleKey, ...moduleAlternatives] = available(key, '');
+  return { className, moduleKey, ...(alternatives && { classAlternatives, moduleAlternatives }) };
+}
 
 function cssModuleSelector(local: string): string {
   if (local === '-') return '.\\-';
@@ -62,7 +88,7 @@ function cssModuleSelector(local: string): string {
     (hyphen ?? '') + '\\' + (digit ?? char).codePointAt(0)!.toString(16) + ' ');
 }
 
-function templateClassProperties(file: string, code: string, line: number, column: number, theme: TailwindTheme) {
+function templateClasses(file: string, code: string, line: number, column: number) {
   const extension = path.extname(file).toLowerCase();
   let classes: string | null;
   try {
@@ -70,8 +96,12 @@ function templateClassProperties(file: string, code: string, line: number, colum
       : extension === '.svelte' ? readSvelteClassAt(code, line, column)
       : readAstroClassAt(code, line, column);
   } catch {
-    return [];
+    return '';
   }
+  return classes ?? '';
+}
+
+function templateClassProperties(classes: string, theme: TailwindTheme) {
   if (!classes) return [];
   // Feed the already extracted literal to the JSX utility classifier without reinterpreting it as code.
   const literal = JSON.stringify(classes);
@@ -116,7 +146,7 @@ export class MutationService {
         if (!operations.length || operations.length > MAX_STAGED_OPERATIONS) {
           throw new Error(`PREVIEW_LIMIT: Review 1–${MAX_STAGED_OPERATIONS} edits at a time.`);
         }
-        if (operations.some(op => !['style', 'text', 'remove-style', 'append-class', 'css-rule', 'stylex'].includes(op.change?.type))) {
+        if (operations.some(op => !['style', 'layout', 'position', 'text', 'remove-style', 'append-class', 'append-module-class', 'css-rule', 'stylex'].includes(op.change?.type))) {
           throw new Error('UNSUPPORTED_OPERATION: Review supports style and text edits.');
         }
         const { buffers } = this.prepare(operations, undefined, true);
@@ -129,6 +159,103 @@ export class MutationService {
     });
     this.queue = run.catch(() => undefined);
     return run;
+  }
+
+  private assertAuthoredStylesheet(file: string) {
+    if (isGeneratedStylesheet(path.relative(this.projectRoot, file))) throw new Error(generatedStylesheetReason);
+  }
+
+  private assertWritableStylesheet(file: string) {
+    this.assertAuthoredStylesheet(file);
+    if (process.platform !== 'win32' && !(fs.statSync(file).mode & 0o222)) {
+      throw new Error('INVALID_TARGET: The stylesheet is read-only.');
+    }
+    fs.accessSync(file, fs.constants.W_OK);
+  }
+
+  private dedicatedClassNames(globalNames: string[], moduleKeys: { name: string; file: string }[] = []): string[] {
+    const composed = new Map<string, Set<string>>();
+    const global = new Set(globalNames);
+    const names = [...globalNames, ...moduleKeys.map(key => key.name)];
+    const counts = new Map(names.filter(name => /^[a-z_][\w-]*$/i.test(name)).map(name => [name, 0]));
+    if (!counts.size) return [];
+    const pending = [this.projectRoot];
+    let budget = 16 * 1024 * 1024;
+    try {
+      while (pending.length && counts.size) {
+        const directory = pending.pop()!;
+        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+          const file = path.join(directory, entry.name);
+          if (entry.name.startsWith('.') || entry.name === 'node_modules'
+            || isGeneratedStylesheet(path.relative(this.projectRoot, file) + '/source.css')) continue;
+          if (entry.isSymbolicLink()) return [];
+          if (entry.isDirectory()) pending.push(file);
+          else if (entry.isFile() && moduleStylesheet.test(entry.name)) {
+            budget -= fs.statSync(file).size;
+            if (budget < 0) return [];
+            parseStylesheet(fs.readFileSync(file, 'utf8'), file).walkDecls('composes', declaration => {
+              const [names, from] = declaration.value.trim().split(/\s+from\s+/);
+              if (!/^[\w-]+(?:\s+[\w-]+)*$/.test(names)) return;
+              const classNames = names.split(/\s+/);
+              if (from === 'global') {
+                for (const name of classNames) if (global.has(name)) counts.delete(name);
+                return;
+              }
+              const relative = from?.match(/^(["'])(\.\.?\/.*?)\1$/)?.[2];
+              if (from && !relative) return;
+              const target = relative ? path.resolve(directory, relative) : file;
+              const keys = composed.get(target) ?? new Set<string>();
+              for (const name of classNames) keys.add(name);
+              composed.set(target, keys);
+            });
+          } else if (entry.isFile() && /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html|mdx)$/i.test(entry.name)) {
+            budget -= fs.statSync(file).size;
+            if (budget < 0) return [];
+            // A token outside a class attribute is enough to make ownership uncertain.
+            for (const token of fs.readFileSync(file, 'utf8').matchAll(/[\w-]+/g)) {
+              const count = counts.get(token[0]);
+              if (count === 0) counts.set(token[0], 1);
+              else if (count === 1) counts.delete(token[0]);
+            }
+          }
+        }
+      }
+    } catch { return []; }
+    const shared = new Set(moduleKeys.filter(({ name, file }) => composed.get(file)?.has(name)).map(({ name }) => name));
+    return [...counts].filter(([name, count]) => count === 1 && !shared.has(name)).map(([name]) => name);
+  }
+
+  private stylesheetCandidates(file: string, imports: ReturnType<typeof inspectJsxClasses>['imports'], used: Set<string>) {
+    return imports.flatMap(({ importPath, binding }): StylesheetCandidate[] => {
+      if (!/^\.\.?\//.test(importPath) || !/\.(?:css|scss|sass)$/i.test(importPath)) return [];
+      const resolved = path.resolve(path.dirname(file), importPath);
+      const candidate: StylesheetCandidate = {
+        file: path.relative(this.projectRoot, resolved).split(path.sep).join('/'),
+        module: moduleStylesheet.test(importPath),
+        ...(binding && { binding }),
+      };
+      if (isGeneratedStylesheet(candidate.file)) return [{ ...candidate, reason: generatedStylesheetReason }];
+      if (/\.sass$/i.test(resolved)) {
+        candidate.reason = 'Indented .sass syntax is read-only.';
+        return [candidate];
+      }
+      try {
+        const canonical = this.resolveFile(resolved);
+        if (!editableStylesheet.test(canonical) || fs.statSync(canonical).size > PREVIEW_SOURCE_BYTES) {
+          throw new Error('The stylesheet type or size is unsupported.');
+        }
+        candidate.file = path.relative(this.projectRoot, canonical).split(path.sep).join('/');
+        this.assertAuthoredStylesheet(canonical);
+        const root = parseStylesheet(fs.readFileSync(canonical, 'utf8'), canonical);
+        for (const name of stylesheetClassNames(root, canonical)) used.add(name);
+        if (isTailwindEntry(root)) candidate.reason = 'Tailwind entry stylesheets cannot take a new rule.';
+        else if (candidate.module && !binding) candidate.reason = 'The CSS Module requires an import binding.';
+        else this.assertWritableStylesheet(canonical);
+      } catch (error) {
+        candidate.reason = error instanceof Error ? error.message : String(error);
+      }
+      return [candidate];
+    });
   }
 
   private replacementOperations(changes: AnnotationFileChange[]) {
@@ -186,20 +313,91 @@ export class MutationService {
     return { file, digest, ...result };
   }
 
+  workspaceObjects(code: string, file: string) {
+    const sourceDir = path.dirname(fs.realpathSync(file));
+    const parsed = new Map<string, ReturnType<typeof parseStylesheet> | undefined>();
+    const read = (candidate: string) => {
+      if (!parsed.has(candidate)) {
+        parsed.set(candidate, undefined);
+        try {
+          const canonical = this.resolveFile(candidate);
+          this.assertAuthoredStylesheet(canonical);
+          if (editableStylesheet.test(canonical) && fs.statSync(canonical).size <= PREVIEW_SOURCE_BYTES) {
+            parsed.set(candidate, parseStylesheet(fs.readFileSync(canonical, 'utf8'), canonical));
+          }
+        } catch { /* Unavailable or unparseable styles have no source-only preview. */ }
+      }
+      return parsed.get(candidate);
+    };
+    function* globalSheets(dir: string): Iterable<string> {
+      let entries: fs.Dirent[];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+      catch { return; }
+      for (const entry of entries) {
+        const candidate = path.join(dir, entry.name);
+        if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules'
+            && !isGeneratedStylesheet(candidate + '/style.css')) yield* globalSheets(candidate);
+        else if (entry.isFile() && editableStylesheet.test(candidate) && !moduleStylesheet.test(candidate)
+            && !isGeneratedStylesheet(candidate)) yield candidate;
+      }
+    }
+    let globals: string[] | undefined;
+    return listWorkspaceObjects(code, file, {
+      theme: () => this.options.theme?.() ?? loadTailwindTheme(this.projectRoot),
+      resolveStyles: ({ staticClasses, imports }, line, column) => {
+        const styles: Record<string, string> = {};
+        const imported = imports.filter(({ importPath }) => /^\.\.?\//.test(importPath) && editableStylesheet.test(importPath)
+          && !moduleStylesheet.test(importPath)).map(({ importPath }) => path.resolve(sourceDir, importPath));
+        const declarations = (sheet: string, selector: string) => {
+          const root = read(sheet);
+          return root ? workspaceClassDeclarations(root, selector, sheet) : [];
+        };
+        const apply = (values: ReturnType<typeof declarations>) => {
+          for (const { prop, value } of values) styles[kebabToCamel(prop)] = value;
+        };
+        for (const name of staticClasses.filter(name => /^[-_a-z][\w-]*$/i.test(name))) {
+          const selector = cssModuleSelector(name);
+          const values = imported.flatMap(sheet => declarations(sheet, selector));
+          if (values.length) apply(values);
+          else {
+            // Structural inserts can target a global stylesheet loaded by the app entry, outside this component.
+            globals ??= [...globalSheets(this.projectRoot)];
+            const matches = globals.map(sheet => declarations(sheet, selector)).filter(values => values.length);
+            if (matches.length === 1) apply(matches[0]);
+          }
+        }
+        for (const source of cssModuleSources(code, line, column)) {
+          if (source.conditional || !source.editable) continue;
+          apply(declarations(path.resolve(sourceDir, source.importPath), cssModuleSelector(source.local)));
+        }
+        return styles;
+      },
+    });
+  }
+
   inspectCssRule(file: string, target: CssRuleTarget) {
     if (/\.sass$/i.test(file)) parseStylesheet('', file);
-    return this.inspectSource(file, editableStylesheet, (code, _digest, canonical) => inspectCssRule(code, target, canonical));
+    return this.inspectSource(file, editableStylesheet, (code, _digest, canonical) => {
+      this.assertAuthoredStylesheet(canonical);
+      return inspectCssRule(code, target, canonical);
+    });
   }
 
   inspectStylesheet(file: string) {
     if (/\.sass$/i.test(file)) parseStylesheet('', file);
-    return this.inspectSource(file, editableStylesheet, () => ({ declarations: {} }));
+    return this.inspectSource(file, editableStylesheet, (code, _digest, canonical) => {
+      this.assertWritableStylesheet(canonical);
+      const root = parseStylesheet(code, canonical);
+      return { declarations: {}, classNames: [...stylesheetClassNames(root, canonical)],
+        insertionOffsets: stylesheetInsertionOffsets(root) };
+    });
   }
 
   inspectInlineStyles(file: string, target: { line: number; column: number; expectedDigest: string }) {
-    return this.inspectSource(file, /\.[jt]sx?$/i, (code, digest) => {
+    return this.inspectSource(file, /\.(?:[jt]sx?|vue|svelte|astro|html)$/i, (code, digest, canonical) => {
       if (digest !== target?.expectedDigest) throw new Error('STALE_DIGEST: Reload the source and select the layer again.');
-      return inspectInlineStyles(code, target.line, target.column);
+      return isTemplateFile(canonical) ? inspectTemplateInlineStyles(canonical, code, target.line, target.column)
+        : inspectInlineStyles(code, target.line, target.column);
     });
   }
 
@@ -247,22 +445,46 @@ export class MutationService {
         return minWidth !== null && Number.isFinite(minWidth) ? [{ name, minWidth }] : [];
       }).sort((a, b) => a.minWidth - b.minWidth);
       const jsx = !isTemplateFile(canonical);
+      const info = jsx ? inspectJsxClasses(code, line, column) : undefined;
+      const literal = jsx ? '' : templateClasses(canonical, code, line, column);
+      const staticClasses = info?.staticClasses ?? [...new Set(literal.split(/\s+/).filter(Boolean))];
+      const used = info?.usedClasses ?? new Set(staticClasses);
+      const stylesheets = info ? this.stylesheetCandidates(canonical, info.imports, used) : [];
+      const tag = info?.tag ?? code.split(/\r?\n/)[line - 1]?.slice(column - 1).match(/^<([\w:.-]+)/)?.[1] ?? 'layer';
+      const modules = jsx ? cssModuleSources(code, line, column) : [];
+      const moduleKeys = modules.filter(ref => ref.editable && !ref.conditional)
+        .map(ref => ({ name: ref.local, file: path.resolve(path.dirname(canonical), ref.importPath) }));
       const sources: Omit<StyleSources, 'digest'> = {
         tailwind: { available, version: theme.version, breakpoints,
           classes: jsx ? tailwindClassProperties(code, line, column, theme)
-            : templateClassProperties(canonical, code, line, column, theme) },
+            : templateClassProperties(literal, theme) },
+        staticClasses,
+        dedicatedClasses: this.dedicatedClassNames(staticClasses, moduleKeys),
+        stylesheets,
+        suggestedClass: suggestClass(tag, info?.component ?? '', used, Math.floor(MAX_STAGED_OPERATIONS / 2)),
         editScopes: jsx && available ? this.inspectEditScopes(code, line, column, owners) : undefined,
         stylex: jsx ? stylexSources(code, line, column).map(ref => ({
           variable: ref.variable, key: ref.key, order: ref.order, conditional: ref.conditional,
-          editable: ref.editable, reason: ref.reason, values: stylexPropertyValues(code, ref),
+          editable: ref.editable, reason: ref.reason, dedicated: ref.dedicated, values: stylexPropertyValues(code, ref),
         })) : [],
-        cssModules: jsx ? cssModuleSources(code, line, column).map(({ importPath, ...ref }) => {
+        cssModules: modules.map(({ importPath, ...ref }) => {
           const modulePath = path.resolve(path.dirname(canonical), importPath);
           const selector = cssModuleSelector(ref.local);
-          const module = this.inspectSource(modulePath, /\.module\.(?:css|scss)$/i, (source, _digest, moduleFile) =>
-            ({ rules: ref.editable ? listCssModuleRules(source, selector, moduleFile) : [] }));
-          return { ...ref, file: path.relative(this.projectRoot, module.file).split(path.sep).join('/'), selector, rules: module.rules };
-        }) : [],
+          try {
+            const module = this.inspectSource(modulePath, moduleStylesheet, (source, _digest, moduleFile) => {
+              const matches = modules.filter(item => item.editable && !item.conditional && item.importPath === importPath);
+              const compounds = matches[0]?.local !== ref.local ? []
+                : listModuleCompoundSelectors(source, moduleFile, matches.map(item => item.local));
+              const rules = ref.editable ? listCssModuleRules(source, selector, moduleFile) : [];
+              return { rules: [...rules, ...compounds.flatMap(selector =>
+                listCssModuleRules(source, selector, moduleFile).map(rule => ({ ...rule, selector })))] };
+            });
+            return { ...ref, file: path.relative(this.projectRoot, module.file).split(path.sep).join('/'), selector, rules: module.rules };
+          } catch (error) {
+            return { ...ref, editable: false, reason: error instanceof Error ? error.message : String(error),
+              file: path.relative(this.projectRoot, modulePath).split(path.sep).join('/'), selector, rules: [] };
+          }
+        }),
       };
       return { sources };
     });
@@ -307,12 +529,20 @@ export class MutationService {
     let sourceBytes = 0;
     const ids = new Set<string>();
     const targets = operations.map(op => {
+      const kind = op.change?.type;
+      const representation = op.authoringRepresentation ?? op.change?.authoringRepresentation;
+      if (!restorationContents && (kind === 'position' || (kind === 'style' || kind === 'layout') && representation !== 'tailwind'
+        || (kind === 'class' || kind === 'multi-class') && representation === 'inline')) inlineStyleDisabled();
       if (!op.operationId || ids.has(op.operationId)) throw new Error('INVALID_OPERATION: Operation IDs must be unique.');
       ids.add(op.operationId);
       if (!Number.isInteger(op.line) || op.line < 1 || !Number.isInteger(op.column) || op.column < 1) {
         throw new Error('INVALID_TARGET: Source coordinates are missing.');
       }
       const file = this.resolveFile(op.filePath);
+      if (editableStylesheet.test(file)) {
+        this.assertAuthoredStylesheet(path.resolve(this.projectRoot, op.filePath.replaceAll('\\', '/')));
+        this.assertWritableStylesheet(file);
+      }
       let buffer = buffers.get(file);
       if (!buffer) {
         const stat = fs.statSync(file);
@@ -337,6 +567,7 @@ export class MutationService {
     });
     const selectionRemaps: MutationResult['selectionRemaps'] = [];
     const deletedSourceIds: string[] = [];
+    const structuralRules = new Map<string, (CssRuleTarget & { property: string; value: string; createBase: boolean })[]>();
     for (const buffer of buffers.values()) {
       const styleSheet = editableStylesheet.test(buffer.file);
       if (restorationContents) {
@@ -347,6 +578,7 @@ export class MutationService {
       }
       const edits = operations.filter((_, index) => targets[index] === buffer);
       if (styleSheet) {
+        if (!edits.length) continue;
         if (edits.some(edit => edit.change?.type !== 'css-rule')) {
           throw new Error('UNSUPPORTED_OPERATION: A stylesheet requires a rule edit.');
         }
@@ -368,9 +600,69 @@ export class MutationService {
         }
       }
       const theme = this.options.theme?.() ?? loadTailwindTheme(this.projectRoot);
+      const structureStyles: NonNullable<NonNullable<Parameters<typeof transformJSXBatch>[2]>['structureStyles']> =
+        (op, tag, styles, existing) => {
+          const destination = op.change.styleTarget;
+          if (!destination) return inlineStyleDisabled();
+          if (destination.kind === 'tailwind') {
+            const className = Object.entries(styles).reduce((classes, [property, value]) =>
+              updateClassString(classes, property, value, undefined, undefined, theme), '');
+            return { className };
+          }
+          if (destination.kind !== 'stylesheet' || typeof destination.file !== 'string') {
+            throw new Error('INVALID_TARGET: Choose a stylesheet for the structural styles.');
+          }
+          const file = this.resolveFile(destination.file);
+          this.assertAuthoredStylesheet(path.resolve(this.projectRoot, destination.file.replaceAll('\\', '/')));
+          if (!editableStylesheet.test(file)) throw new Error('INVALID_TARGET: Choose a CSS or SCSS stylesheet.');
+          this.assertWritableStylesheet(file);
+          const candidateFile = path.relative(this.projectRoot, file).split(path.sep).join('/');
+          const info = inspectJsxClasses(buffer.before, op.line, op.column);
+          const candidates = this.stylesheetCandidates(buffer.file, info.imports, info.usedClasses);
+          const candidate = candidates.find(item => item.file === candidateFile);
+          const module = candidate?.module || moduleStylesheet.test(file);
+          if (module && !candidate?.binding) throw new Error('INVALID_TARGET: The CSS Module must be imported with a binding.');
+          if (!buffers.has(file)) {
+            const stat = fs.statSync(file);
+            if (stat.size > PREVIEW_SOURCE_BYTES) throw new Error('PREVIEW_LIMIT: The stylesheet is too large to edit.');
+            const before = fs.readFileSync(file, 'utf8');
+            buffers.set(file, { file, before, after: before, mode: stat.mode });
+          }
+          const css = buffers.get(file)!;
+          const root = parseStylesheet(css.after, file);
+          for (const name of stylesheetClassNames(root, file)) info.usedClasses.add(name);
+          const rules = structuralRules.get(file) ?? [];
+          for (const selector of [
+            ...rules.map(rule => rule.selector),
+            ...operations.filter((edit, index) => targets[index].file === file && edit.change.type === 'css-rule')
+              .map(edit => edit.change.value.selector),
+          ]) for (const [, name] of selector.matchAll(/\.([\w-]+)/g)) info.usedClasses.add(name);
+          const parentNames = !existing ? [] : module
+            ? cssModuleSources(buffer.before, op.line, op.column).filter(ref => ref.editable && !ref.conditional
+              && path.resolve(path.dirname(buffer.file), ref.importPath) === file).map(ref => ref.local)
+            : info.staticClasses.filter(name => /^[a-z_][\w-]*$/i.test(name));
+          const matched = parentNames.filter(name => listCssModuleRules(css.after, cssModuleSelector(name), file)
+            .some(rule => rule.media === null));
+          const { className, moduleKey } = suggestClass(tag, info.component, info.usedClasses);
+          const name = module ? moduleKey : className;
+          const dedicated = (module ? this.dedicatedClassNames([], matched.map(name => ({ name, file })))
+            : this.dedicatedClassNames(matched)).at(-1);
+          const qualifier = matched.at(-1);
+          const selector = dedicated ? cssModuleSelector(dedicated)
+            : '.' + name + (qualifier ? cssModuleSelector(qualifier) : '');
+          rules.push(...Object.entries(styles).map(([property, value], index) => ({
+            selector, media: null, property: camelToKebab(property), value, createBase: !dedicated && index === 0,
+          })));
+          structuralRules.set(file, rules);
+          if (dedicated) return;
+          return module ? { binding: candidate!.binding!, key: moduleKey } : { className };
+        };
       const transformed = isTemplateFile(buffer.file)
-        ? transformTemplateBatch(buffer.file, buffer.before, edits, theme)
-        : transformJSXBatch(buffer.before, edits, { theme });
+        ? transformTemplateBatch(buffer.file, buffer.before, edits.map(edit => ({
+          ...edit, change: { ...edit.change, authoringRepresentation: edit.authoringRepresentation ?? edit.change.authoringRepresentation,
+            breakpoint: edit.breakpoint ?? edit.change.breakpoint, pseudoState: edit.pseudoState ?? edit.change.pseudoState },
+        })), theme)
+        : transformJSXBatch(buffer.before, edits, { theme, structureStyles, refuseInline: inlineStyleDisabled });
       buffer.after = transformed.code;
       if (preview) continue;
       const newDigest = contentDigest(buffer.after);
@@ -384,6 +676,10 @@ export class MutationService {
           newCoordinates: remap.newCoordinates,
         })));
       }
+    }
+    for (const [file, rules] of structuralRules) {
+      const buffer = buffers.get(file)!;
+      buffer.after = transformCssRules(buffer.after, rules, file);
     }
     return { buffers, selectionRemaps, deletedSourceIds };
   }
@@ -416,6 +712,7 @@ export class MutationService {
         }
       }
       const check = (buffer: BufferState) => {
+        if (editableStylesheet.test(buffer.file)) this.assertWritableStylesheet(buffer.file);
         if (this.resolveFile(buffer.file) !== buffer.file || fs.readFileSync(buffer.file, 'utf8') !== buffer.before) {
           throw new Error('STALE_DIGEST: File changed before persistence.');
         }

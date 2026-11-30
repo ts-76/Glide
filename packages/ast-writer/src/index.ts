@@ -3,7 +3,7 @@
  */
 
 export { findJSXElementAt, updateClassName, updateJSXText, updateClassString, updateJSXStyleProp, computeNodeHash } from './writer.js';
-export { findInlineStyleLocations, inspectInlineStyles, transformJSXBatch } from './writer.js';
+export { findInlineStyleLocations, inspectInlineStyles, inspectJsxClasses, transformJSXBatch } from './writer.js';
 export { listWorkspaceObjects } from './workspace.js';
 export { layoutStyles } from './layout.js';
 export type { WorkspaceObject, WorkspacePreview } from './workspace.js';

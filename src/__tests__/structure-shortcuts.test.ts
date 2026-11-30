@@ -90,6 +90,17 @@ test('groups adjacent siblings via a single transaction, then selects the wrappe
   } finally { f.stop(); }
 });
 
+async function provideInsertStyles(f: ReturnType<typeof connect>) {
+  await vi.waitFor(() => expect(f.sent.at(-1)?.type).toBe('inspect-style-sources'));
+  const request = f.sent.at(-1);
+  f.server({ type: 'style-sources', requestId: request.requestId, sources: {
+    digest: 'before', tailwind: { available: true, classes: [], breakpoints: [] }, stylex: [], cssModules: [],
+    staticClasses: [], stylesheets: [], suggestedClass: { className: 'app-main', moduleKey: 'main' },
+  } });
+  f.preview({ type: 'glide:inspector-rules-result', requestId: f.posted.at(-1).requestId, rules: [], stylesheets: [] });
+  await vi.waitFor(() => expect(f.sent.at(-1)?.type).toBe('batch-edit'));
+}
+
 test.each([['flex', false], ['block', true]] as const)('inserts a drag into a %s container', async (display, positioned) => {
   const parent = layer('root', 1, 'main');
   const f = connect([parent]);
@@ -102,9 +113,9 @@ test.each([['flex', false], ['block', true]] as const)('inserts a drag into a %s
       result: { parentId: parent.id, display, x: 70, y: 60, own: { x: 55, y: 20 } } });
     await Promise.resolve();
     f.server({ type: 'tree', file, requestedFile: file, digest: 'before' });
-    await Promise.resolve();
+    await provideInsertStyles(f);
     const batch = f.sent.at(-1);
-    const change = { type: 'insert', elementType: 'rectangle', width: 50, height: 30,
+    const change = { type: 'insert', styleTarget: { kind: 'tailwind' }, elementType: 'rectangle', width: 50, height: 30,
       ...(positioned && { x: 20, y: 60, parentX: 5, parentY: 20 }) };
     expect(batch.edits[0].change).toEqual(change);
     const inserted = layer('rectangle', 7, 'div');
@@ -200,7 +211,7 @@ test('an insert waits for the editor tree when the page answers during a reload'
     f.preview({ type: 'glide:dom-tree', tree: [parent], rendered: true });
     await vi.waitFor(() => expect(f.sent.some(message => message.type === 'get-tree')).toBe(true));
     f.server({ type: 'tree', file, requestedFile: file, digest: 'before' });
-    await vi.waitFor(() => expect(f.sent.at(-1)?.type).toBe('batch-edit'));
+    await provideInsertStyles(f);
     expect(f.sent.at(-1).edits[0].change).toMatchObject({ type: 'insert', elementType: 'rectangle' });
     expect(f.editor.getSnapshot().actionError).toBeNull();
     const inserted = layer('rectangle', 7, 'div');

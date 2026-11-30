@@ -29,21 +29,35 @@ function replace(code: string, start: number, end: number, text: string) {
   if (parse(result).errors.length) throw new Error('INVALID_OUTPUT: The edit produced an invalid SFC.');
   return result;
 }
-function attribute(code: string, id: string, name: string, value: string | Record<string, string>) {
-  const node = target(code, id);
-  if (node === null) return code;
+function staticAttribute(node: any, name: string) {
   if (node.props.some((p: any) => p.type === 7 && p.name === 'bind'
     && (!p.arg || !p.arg.isStatic || p.arg.content === name))) throw new Error('UNSUPPORTED_OPERATION: Preserve the dynamic Vue binding in source.');
   const attrs = node.props.filter((p: any) => p.type === 6 && p.name === name);
   if (attrs.length > 1) throw new Error('UNSUPPORTED_OPERATION: Duplicate attributes are ambiguous.');
-  const attr = attrs[0];
-  const next = typeof value === 'string' ? value : mergeInlineStyle(attr?.value?.content || '', value);
+  return attrs[0];
+}
+function attribute(code: string, id: string, name: string, edit: (current: string) => string | null) {
+  const node = target(code, id);
+  if (node === null) return code;
+  const attr = staticAttribute(node, name);
+  const previous = attr?.value?.content ?? '';
+  const next = edit(previous);
+  if (next === previous) return code;
+  if (next === null) return attr
+    ? replace(code, code.slice(0, attr.loc.start.offset).trimEnd().length, attr.loc.end.offset, '') : code;
   if (attr) return replace(code, attr.loc.start.offset, attr.loc.end.offset, `${name}="${escape(next)}"`);
   const offset = node.props.length ? node.props[node.props.length - 1].loc.end.offset : node.loc.start.offset + node.tag.length + 1;
   return replace(code, offset, offset, ` ${name}="${escape(next)}"`);
 }
-export function updateVueSFCClass(code: string, id: string, classes: string): string { return attribute(code, id, 'class', classes); }
-export function updateVueSFCStyle(code: string, id: string, styles: Record<string, string>): string { return attribute(code, id, 'style', styles); }
+export function updateVueSFCClass(code: string, id: string, classes: string): string { return attribute(code, id, 'class', () => classes); }
+export function updateVueSFCStyle(code: string, id: string, styles: Record<string, string>): string { return attribute(code, id, 'style', current => mergeInlineStyle(current, styles)); }
+export function readVueStyle(code: string, id: string): string | null {
+  const node = target(code, id);
+  return node ? staticAttribute(node, 'style')?.value?.content ?? '' : null;
+}
+export function editVueStyle(code: string, id: string, edit: (style: string) => string | null): string {
+  return attribute(code, id, 'style', edit);
+}
 export function updateVueSFCText(code: string, id: string, text: string): string {
   const node = target(code, id);
   if (node === null) return code;

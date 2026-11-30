@@ -45,11 +45,11 @@ test('class, style and text edits save to an HTML page and keep the rest of the 
   const result = await f.service.execute('html-1', [
     f.operation('a', '<main', { type: 'class', property: 'padding', value: 16 }),
     f.operation('b', '<button', { type: 'text', value: 'Send' }),
-    f.operation('c', '<button', { type: 'style', value: { opacity: '0.5' } }),
+    f.operation('c', '<button', { type: 'style', authoringRepresentation: 'tailwind', value: { opacity: '0.5' } }),
   ]);
   expect(result.error).toBeUndefined();
   const after = f.read().split('\n');
-  expect(after[line - 1]).toBe('  <main class="p-4"><button style="opacity: 0.5" disabled>Send</button><p>One <b>two</b></p><img src="a.png"></main>');
+  expect(after[line - 1]).toBe('  <main class="p-4"><button class="opacity-[0.5]" disabled>Send</button><p>One <b>two</b></p><img src="a.png"></main>');
   expect(after.filter((_, index) => index !== line - 1)).toEqual(source.split('\n').filter((_, index) => index !== line - 1));
   const image = result.selectionRemaps.find(item => item.oldSourceId.endsWith(`index.html:${line}:${column('<img')}`))!;
   expect(after[line - 1].indexOf('<img') + 1).toBe(image.newCoordinates.column);
@@ -95,4 +95,28 @@ test('with a framework, index.html is a mount point and gets no stamps', () => {
   const page = devPlugin(f.root).transformIndexHtml.handler(source, { filename: path.join(f.root, 'index.html') });
   expect(page).not.toContain('index.html:');
   expect(page).toContain('__glide_initialized__');
+});
+
+test('inspects and moves a static style into one authored class and restores the template', async () => {
+  const f = fixture();
+  const original = source.replace('<button', '<button class="current" style="margin-left: 12px; color: red"');
+  fs.writeFileSync(path.join(f.root, f.operation('read', '<button', { type: 'text' }).filePath), original);
+  const edit = { ...f.operation('read', '<button', { type: 'text' }), expectedDigest: contentDigest(original) };
+  const inline = f.service.inspectInlineStyles(edit.filePath, edit);
+  expect(inline).toMatchObject({ digest: edit.expectedDigest, declarations: { marginLeft: '12px', color: 'red' }, staticClasses: ['current'] });
+  const css = '/* authored */';
+  const sheet = path.join(f.root, 'page.css');
+  fs.writeFileSync(sheet, css);
+  const moved = await f.service.execute('move-inline', [
+    { ...edit, operationId: 'remove', change: { type: 'remove-style', value: ['marginLeft', 'color'], removeEmptyAttribute: true } },
+    { ...edit, operationId: 'append', change: { type: 'append-class', value: 'app-button' } },
+    { ...edit, operationId: 'rule', filePath: 'page.css', expectedDigest: contentDigest(css), column: 1, line: 1,
+      change: { type: 'css-rule', value: { selector: '.app-button', media: null, property: 'color', value: 'red', createBase: true } } },
+  ]);
+  expect(moved.success, moved.error).toBe(true);
+  expect(f.read()).toContain('<button class="current app-button"');
+  expect(f.read()).not.toContain('style="margin-left:');
+  expect(await f.service.restoreHistory('undo-inline', f.store, 'undo')).toMatchObject({ success: true });
+  expect(f.read()).toBe(original);
+  expect(fs.readFileSync(sheet, 'utf8')).toBe(css);
 });

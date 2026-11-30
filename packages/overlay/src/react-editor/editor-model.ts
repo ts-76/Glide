@@ -46,7 +46,7 @@ export interface EditorSnapshot {
   layers: Layer[];
   selection: Selection | null;
   selectedIds: string[];
-  selectedStyles: Record<string, Selection['styles']>;
+  selectedStyles: Record<string, Selection['styles'] & Pick<Selection, 'inlineStyle'>>;
   hovered: string | null;
   previewReady: boolean;
   previewPath: string;
@@ -84,6 +84,9 @@ export interface InspectorSource {
   readOnly?: Record<string, string>;
   textEditable?: boolean;
   staticClasses?: string[];
+  classNames?: string[];
+  ruleOffset?: number;
+  insertionOffsets?: { base: number; media: { condition: string; offset: number }[] };
 }
 
 export interface CssDestination {

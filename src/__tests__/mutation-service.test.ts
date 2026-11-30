@@ -52,7 +52,7 @@ describe('Mutation transactions', () => {
     const source = 'const A = () => <><button>A</button><button>B</button></>;';
     fs.writeFileSync(path.join(f.root, 'A.tsx'), source);
     const first = { ...f.operation('A.tsx', 'one'), expectedDigest: contentDigest(source),
-      column: source.indexOf('<button') + 1, change: { type: 'style', value: { color: 'red' } } };
+      column: source.indexOf('<button') + 1, change: { type: 'style', authoringRepresentation: 'tailwind', value: { color: 'red' } } };
     const second = { ...first, operationId: 'two', column: source.lastIndexOf('<button') + 1,
       change: { type: 'text', value: 'Second' } };
     const result = await f.service.execute('same-line', [first, second]);
@@ -129,7 +129,7 @@ describe('Mutation transactions', () => {
   test('reviews the exact text and styles that one multi-file transaction will save', async () => {
     const f = fixture();
     const edits = [
-      { ...f.operation('A.tsx', 'style'), change: { type: 'style', value: { color: 'red' } } },
+      { ...f.operation('A.tsx', 'style'), change: { type: 'style', authoringRepresentation: 'tailwind', value: { color: 'red' } } },
       { ...f.operation('A.tsx', 'text-a'), change: { type: 'text', value: 'Review & apply' } },
       { ...f.operation('B.tsx', 'text-b'), change: { type: 'text', value: 'Second file' } },
     ];
@@ -218,6 +218,47 @@ describe('Mutation transactions', () => {
     expect(f.history).toHaveLength(0);
   });
 
+  test.each([
+    { type: 'style', value: { width: '40px' } },
+    { type: 'layout', authoringRepresentation: 'inline' as const, value: { width: '40px' } },
+    { type: 'position', value: { position: 'relative', left: '4px' } },
+  ])('refuses $type in preview and a mixed batch without writing files or history', async change => {
+    const f = fixture();
+    const edits = [f.operation('A.tsx', 'valid'), { ...f.operation('B.tsx', 'inline'), change }];
+    const refusal = { success: false, error: expect.stringMatching(/^INLINE_STYLE_DISABLED:/) };
+    expect(await f.service.preview([edits[1]])).toMatchObject(refusal);
+    expect(await f.service.execute('no-inline', edits)).toMatchObject({ ...refusal, changedFiles: [] });
+    expect(f.read('A.tsx')).toBe(f.source);
+    expect(f.read('B.tsx')).toBe(f.source);
+    expect(f.history).toHaveLength(0);
+  });
+
+  test('moves an inline declaration to a new authored class and restores both files on undo and redo', async () => {
+    const f = fixture();
+    const source = 'const A = () => <button style={{ color: "red" }}>A</button>;';
+    const css = '/* authored */\n';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), source);
+    fs.writeFileSync(path.join(f.root, 'page.css'), css);
+    const store = new HistoryStore();
+    const service = new MutationService(f.root, { onPersist: diffs => store.push({ description: 'Move styles', diffs }) });
+    const jsx = { ...f.operation('A.tsx', 'remove'), expectedDigest: contentDigest(source), column: source.indexOf('<button') + 1 };
+    const edits = [
+      { ...jsx, change: { type: 'remove-style', value: ['color'], removeEmptyAttribute: true } },
+      { ...jsx, operationId: 'append', change: { type: 'append-class', value: 'a-button' } },
+      { ...f.operation('page.css', 'rule'), column: 1, expectedDigest: contentDigest(css),
+        change: { type: 'css-rule', value: { selector: '.a-button', media: null, property: 'color', value: 'red', createBase: true } } },
+    ];
+    expect(await service.preview(edits)).toMatchObject({ success: true, files: [{ file: 'A.tsx' }, { file: 'page.css' }] });
+    expect(await service.execute('move', edits)).toMatchObject({ success: true });
+    expect(f.read('A.tsx')).toContain('<button className="a-button">');
+    expect(f.read('page.css')).toMatch(/\.a-button\s*\{\s*color: red/);
+    expect(await service.restoreHistory('undo-move', store, 'undo')).toMatchObject({ success: true });
+    expect(f.read('A.tsx')).toBe(source);
+    expect(f.read('page.css')).toBe(css);
+    expect(await service.restoreHistory('redo-move', store, 'redo')).toMatchObject({ success: true });
+    expect(f.read('A.tsx')).not.toContain('style=');
+  });
+
   test('inspects and removes an exact inline property without rewriting a shorthand', async () => {
     const f = fixture();
     const original = 'const A = () => <button id=\'card\' style={{ padding: \'1rem\', color: \'var(--tone)\', fontWeight: 700 }}>A</button>;';
@@ -301,4 +342,151 @@ describe('Mutation transactions', () => {
     expect(JSON.stringify(report)).not.toContain('omitted unchanged');
     expect(() => sourcePreview([{ file: 'A.tsx', before: 'a', after: 'x\n'.repeat(300) }])).toThrow(/^PREVIEW_LIMIT/);
   });
+});
+
+test.each(['dist/style.css', 'build/style.scss', 'out/style.css', '.next/style.css', '.nuxt/style.css',
+  '.output/style.css', '.svelte-kit/style.css', '.astro/style.css', '.vercel/style.css', '.vite/style.css',
+  'coverage/style.css', '.cache-preview/style.css', 'assets/index-4f3a9c1b.css',
+  'assets/index-DZKQGNSE.css', 'static/site.aBcD_efG.css', 'chunks/main-LX_w-XzA.css', 'static/main.abcdef012345.css'])(
+  'refuses generated stylesheet %s for imported candidates, inserts and both CSS rule writes', async file => {
+    const f = fixture();
+    const css = '.button { color: red; }';
+    const source = `import "./${file}";\n${f.source}`;
+    fs.mkdirSync(path.dirname(path.join(f.root, file)), { recursive: true });
+    fs.writeFileSync(path.join(f.root, file), css);
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), source);
+    const location = { line: 2, column: f.source.indexOf('<button') + 1, expectedDigest: contentDigest(source) };
+    const reason = 'INVALID_TARGET: Glide does not write generated stylesheets.';
+    expect(f.service.inspectStyleSources('A.tsx', location).stylesheets).toMatchObject([{ file, reason }]);
+    expect(() => f.service.inspectCssRule(file, { selector: '.button', media: null })).toThrow(reason);
+    const insert = { type: 'insert', elementType: 'rectangle', styleTarget: { kind: 'stylesheet', file } };
+    const result = await f.service.execute('insert', [{ ...location, filePath: 'A.tsx', operationId: 'insert', change: insert }]);
+    expect(result).toMatchObject({ success: false, error: reason });
+    for (const createBase of [false, true]) {
+      const change = { type: 'css-rule', value: { selector: createBase ? '.new' : '.button', media: null,
+        property: 'color', value: 'blue', createBase } };
+      const result = await f.service.execute(String(createBase), [{ change, filePath: file, operationId: 'rule',
+        line: 1, column: 1, expectedDigest: contentDigest(css) }]);
+      expect(result).toMatchObject({ success: false, error: reason });
+    }
+    expect(f.read('A.tsx')).toBe(source);
+    expect(f.read(file)).toBe(css);
+    expect(f.history).toHaveLength(0);
+  });
+
+test('creates a missing compound base rule from its authored media counterpart', async () => {
+  const f = fixture();
+  const sheet = 'site.css';
+  const selector = '.layout > .card';
+  const media = '(min-width: 768px)';
+  const css = `@media ${media} { ${selector} { padding-left: 8px; } }`;
+  fs.writeFileSync(path.join(f.root, sheet), css);
+  const location = { filePath: sheet, expectedDigest: contentDigest(css), line: 1, column: 1 };
+  const create = { ...location, operationId: 'base', change: { type: 'css-rule', value: {
+    selector, media: null, property: 'padding', value: '16px', createBase: true, baseOf: { selector, media },
+  } } };
+  const edit = { ...location, operationId: 'media', change: { type: 'css-rule', value: {
+    selector, media, property: 'padding-left', value: '24px',
+  } } };
+  expect(await f.service.execute('compound-base', [create, edit])).toMatchObject({ success: true });
+  expect(f.read(sheet)).toMatch(/^\.layout > \.card\s*\{\s*padding: 16px;?\s*\}\s*@media[^]*padding-left: 24px/);
+  expect(f.history).toHaveLength(1);
+});
+
+test.skipIf(process.platform === 'win32').each(['edit', 'create', 'insert'])(
+  'refuses a chmod 0444 stylesheet during %s without changing either file or history', async mode => {
+    const f = fixture();
+    const sheet = 'site.css';
+    const css = '.card { padding: 8px; }';
+    fs.writeFileSync(path.join(f.root, sheet), css, { mode: 0o444 });
+    const operation = mode === 'insert' ? {
+      ...f.operation('A.tsx', 'insert'),
+      change: { type: 'insert', elementType: 'rectangle', styleTarget: { kind: 'stylesheet', file: sheet } },
+    } : {
+      filePath: sheet, expectedDigest: contentDigest(css), line: 1, column: 1, operationId: mode,
+      change: { type: 'css-rule', value: { selector: mode === 'edit' ? '.card' : '.new', media: null,
+        property: 'padding', value: '16px', createBase: mode === 'create' } },
+    };
+    expect(await f.service.execute(mode, [operation as MutationOperation])).toMatchObject({
+      success: false, error: expect.stringContaining('read-only'), changedFiles: [],
+    });
+    expect(f.read(sheet)).toBe(css);
+    expect(f.read('A.tsx')).toBe(f.source);
+    expect(f.history).toHaveLength(0);
+  },
+);
+
+test.each(['dedicated', 'shared', 'tailwind'] as const)(
+  'makes the static parent a containing block during a nested insert using a %s destination', async mode => {
+    const f = fixture();
+    const source = 'const App = () => <><div className="frame" style={{ position: "static" }} />'
+      + (mode === 'shared' ? '<div className="frame" />' : '') + '</>;';
+    const css = '.frame { width: 150px; }';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), source);
+    fs.writeFileSync(path.join(f.root, 'site.css'), css);
+    const operation: MutationOperation = {
+      ...f.operation('A.tsx', 'insert'), expectedDigest: contentDigest(source), column: source.indexOf('<div') + 1,
+      change: { type: 'insert', elementType: 'rectangle', x: 100, y: 100, parentX: 20, parentY: 30,
+        styleTarget: mode === 'tailwind' ? { kind: 'tailwind' } : { kind: 'stylesheet', file: 'site.css' } },
+    };
+    const result = await f.service.execute('nested-insert', [operation]);
+    expect(result, result.error).toMatchObject({ success: true });
+    const code = f.read('A.tsx');
+    const sheet = f.read('site.css');
+    expect(code).not.toContain('style=');
+    if (mode === 'tailwind') {
+      expect(code).toMatch(/className="frame relative">\s*<div className="[^"]*left-5[^"]*top-/);
+      expect(sheet).toBe(css);
+    } else {
+      expect(sheet).toMatch(/position:\s*absolute;\s*left:\s*20px;\s*top:\s*30px/);
+      if (mode === 'shared') {
+        expect(code).toContain('className="frame app-div"');
+        expect(code).toContain('<div className="frame" />');
+        expect(sheet).toContain(css);
+        expect(sheet).toMatch(/\.app-div\.frame\s*\{\s*position:\s*relative/);
+      } else {
+        expect(code).toMatch(/<div className="frame">\s*<div/);
+        expect(sheet).toMatch(/\.frame\s*\{[^}]*position:\s*relative/);
+      }
+    }
+    expect(f.history).toHaveLength(1);
+  },
+);
+
+test.each(['local', 'relative', 'global'] as const)('accounts for %s CSS Module composition in class ownership', mode => {
+  const f = fixture();
+  const file = 'A.tsx';
+  const source = 'import styles from "./Card.module.css"; import features from "./Feature.module.css"; '
+    + 'const A = () => <><div className={styles.card} /><div className={styles.accent} />'
+    + `<div className={${mode === 'relative' ? 'features' : 'styles'}.featured} /></>;`;
+  fs.writeFileSync(path.join(f.root, file), source);
+  const composition = '.featured { composes: card accent'
+    + (mode === 'relative' ? ' from "./Card.module.css"' : mode === 'global' ? ' from global' : '') + '; }';
+  fs.writeFileSync(path.join(f.root, 'Card.module.css'), '.card { width: 80px; } .accent { color: red; }'
+    + (mode !== 'relative' ? composition : ''));
+  fs.writeFileSync(path.join(f.root, 'Feature.module.css'), mode === 'relative' ? composition : '');
+  for (const name of ['card', 'accent']) {
+    const inspected = f.service.inspectStyleSources(file, {
+      line: 1, column: source.indexOf(`<div className={styles.${name}}`) + 1, expectedDigest: contentDigest(source),
+    });
+    expect(inspected.cssModules).toEqual([expect.objectContaining({ local: name, editable: true })]);
+    expect(inspected.dedicatedClasses).toEqual(mode === 'global' ? [name] : []);
+  }
+});
+
+test('counts global classes composed by a CSS Module used in another component', () => {
+  const f = fixture();
+  const file = 'A.tsx';
+  const source = 'const A = () => <div className="card accent" />;';
+  fs.writeFileSync(path.join(f.root, file), source);
+  fs.writeFileSync(path.join(f.root, 'Feature.tsx'),
+    'import styles from "./Feature.module.css"; const Feature = () => <div className={styles.featured} />;');
+  const moduleFile = path.join(f.root, 'Feature.module.css');
+  const inspect = () => f.service.inspectStyleSources(file, {
+    line: 1, column: source.indexOf('<div') + 1, expectedDigest: contentDigest(source),
+  });
+  fs.writeFileSync(moduleFile, '.card { width: 80px; } .featured { composes: card; }');
+  expect(inspect().dedicatedClasses).toEqual(['card', 'accent']);
+  fs.writeFileSync(moduleFile, '.featured { composes: card from global; }');
+  expect(inspect()).toMatchObject({ staticClasses: ['card', 'accent'], cssModules: [], dedicatedClasses: ['accent'] });
 });

@@ -70,8 +70,9 @@ export function previewSizing(element: HTMLElement | SVGElement, computed: CSSSt
 export function isPreviewAutoLayoutWrapper(element: HTMLElement, source: string, hover: string, selected: string): boolean {
   if (element.localName !== 'div') return false;
   const marker = 'data-gl-auto-layout';
-  const allowed = ['style', marker, source, hover, selected];
+  const marked = element.getAttribute(marker) === '';
+  const allowed = ['style', marker, source, hover, selected, ...(marked ? ['class'] : [])];
   return element.getAttributeNames().every(name => allowed.includes(name))
-    && (element.getAttribute(marker) === '' || element.style.display === 'flex'
+    && (marked || element.style.display === 'flex'
       && ['row', 'column', 'row-reverse', 'column-reverse'].includes(element.style.flexDirection));
 }

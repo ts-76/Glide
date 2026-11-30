@@ -10,11 +10,13 @@ import { glideSourceStamping } from '../dist/vite-plugin.js';
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'glide-structure-')));
 const filename = join(root, 'App.tsx');
-const original = `function h(tag, attributes, ...children) {
+const stylesheet = join(root, 'fixture.css');
+const original = `import './fixture.css';
+function h(tag, attributes, ...children) {
   const element = document.createElement(tag);
   for (const [name, value] of Object.entries(attributes || {})) {
     if (name === "style") Object.assign(element.style, value);
-    else element.setAttribute(name, value);
+    else element.setAttribute(name === 'className' ? 'class' : name, value);
   }
   element.append(...children);
   return element;
@@ -40,6 +42,16 @@ async function reservePort() {
   return port;
 }
 
+async function boundsOf(locator) {
+  const deadline = Date.now() + 5000;
+  do {
+    await locator.waitFor();
+    const bounds = await locator.boundingBox();
+    if (bounds) return bounds;
+  } while (Date.now() < deadline);
+  throw new Error('The preview did not settle on a visible drawing target.');
+}
+
 async function waitForSource(matches, description) {
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
@@ -52,6 +64,7 @@ async function waitForSource(matches, description) {
 try {
   await writeFile(join(root, 'index.html'), '<!doctype html><html><head></head><body><script type="module" src="/App.tsx"></script></body></html>');
   await writeFile(filename, original);
+  await writeFile(stylesheet, '/* Acceptance fixture */\n');
   vite = await createViteServer({
     root, configFile: false, esbuild: { jsxFactory: 'h' },
     plugins: [glideSourceStamping({ editor: false })],
@@ -173,7 +186,7 @@ try {
   await page.mouse.down();
   await page.mouse.move(bounds.x + 68, bounds.y + 48, { steps: 3 });
   await page.mouse.up();
-  await waitForSource(code => /<article[^>]*>\s*<div[^>]*backgroundColor[^>]*>/.test(code), 'rectangle insert');
+  await waitForSource(code => /<article[^>]*>\s*<div className="[^"]+"/.test(code), 'rectangle insert');
   await assertSelected('article > div');
   await insert.waitFor({ state: 'detached' });
   assert.equal(await frame.locator('article > div').evaluate(element => element.style.position), '');
@@ -191,8 +204,8 @@ try {
   await waitForSource(code => code.includes('<section><span>A</span></section>'), 'Delete from the neighbour menu');
   await undoOnce();
 
-  // A frame drawn in a flex container stays in flow; a layer drawn inside the selected frame nests in it,
-  // and the frame becomes its containing block in the same write.
+  // A frame drawn in a flex container stays in flow. A layer drawn inside it nests in the frame
+  // and makes that frame its containing block in the same write.
   async function drag(from, to) {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
@@ -202,14 +215,16 @@ try {
   // Place a new frame immediately after Undo.
   await page.getByRole('button', { name: 'Frame', exact: true }).click();
   await page.getByLabel('Place frame on canvas', { exact: true }).waitFor();
-  const flexBox = await frame.locator('article').boundingBox();
+  const flexBox = await boundsOf(frame.locator('article'));
   await drag({ x: flexBox.x + 10, y: flexBox.y + 10 }, { x: flexBox.x + 160, y: flexBox.y + 110 });
-  await waitForSource(code => /<article[^>]*>\s*<div\s+style=\{\{[^}]*transparent/.test(code), 'frame insert');
+  await waitForSource(code => /<article[^>]*>\s*<div className="[^"]+"/.test(code), 'frame insert');
   const drawnFrame = frame.locator('article > div');
   await assertSelected('article > div');
   await sourceReady(drawnFrame);
+  assert.match(await readFile(stylesheet, 'utf8'), /background-color:\s*transparent/);
+  assert.equal(await drawnFrame.getAttribute('style'), null);
   const afterFrame = await readFile(filename, 'utf8');
-  const frameBox = await drawnFrame.boundingBox();
+  const frameBox = await boundsOf(drawnFrame);
   await drawnFrame.evaluate(element => {
     const rect = element.getBoundingClientRect();
     const cover = document.createElement('div');
@@ -223,9 +238,15 @@ try {
   await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
   await page.getByLabel('Place rectangle on canvas', { exact: true }).waitFor();
   await drag({ x: frameBox.x + 20, y: frameBox.y + 20 }, { x: frameBox.x + 70, y: frameBox.y + 60 });
-  await waitForSource(code => /<article[^>]*>\s*<div\s+style=\{\{[^}]*position: "relative"\s*\}\}>\s*<div/.test(code), 'rectangle inside the frame');
+  await waitForSource(code => /<article[^>]*>\s*<div className="[^"]+">\s*<div className="[^"]+"/.test(code), 'rectangle inside the frame');
   await assertSelected('article > div > div');
-  assert.equal(await frame.locator('article > div > div').evaluate(element => element.offsetParent === element.parentElement), true);
+  const nested = frame.locator('article > div > div');
+  assert.equal(await nested.getAttribute('style'), null);
+  assert.equal(await nested.evaluate(element => element.offsetParent === element.parentElement), true);
+  assert.equal(await nested.evaluate(element => getComputedStyle(element).position), 'absolute');
+  const nestedBox = await boundsOf(nested);
+  assert.ok(nestedBox && Math.abs(nestedBox.x - frameBox.x - 20) <= 2
+    && Math.abs(nestedBox.y - frameBox.y - 20) <= 2, 'The nested rectangle retains its drawn position');
   await undo.click();
   await waitForSource(code => code === afterFrame, 'one Undo of the nested insert');
   await frame.locator('article > div > div').waitFor({ state: 'detached' });

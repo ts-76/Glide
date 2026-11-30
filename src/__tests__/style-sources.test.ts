@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { isGeneratedStylesheet } from '../../packages/core/src/style-sources.js';
 import { contentDigest } from '../../packages/server/src/mutation-service.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
@@ -63,8 +64,38 @@ describe('style source inspection and writes', () => {
     expect(await inspect(project, target(project, file))).toMatchObject({
       success: true, sources: { tailwind: { available: true, classes: [
         { property: 'paddingTop', className: 'pt-4', variants: [], origin: 'literal' },
-      ] }, stylex: [], cssModules: [] },
+      ] }, stylex: [], cssModules: [], staticClasses: ['pt-4'], stylesheets: [], suggestedClass: { className: 'div', moduleKey: 'div' } },
     });
+  });
+
+  it('reports imported stylesheet candidates and avoids file-wide class and selector collisions', async () => {
+    const project = await startTestProject([
+      "import './tailwind.css';",
+      "import './plain.scss';",
+      "import * as card from './Card.module.css';",
+      "import './old.sass';",
+      "import './missing.css';",
+      'const Nav = () => <aside className="app-div" />;',
+      'const App = () => <div className={cx("base border", `quasi \${dynamic} end`, active && "highlight")} />;',
+    ].join('\n'));
+    project.write('tailwind.css', '@tailwind utilities;');
+    project.write('plain.scss', '.app { &-div-2 { color: red; } &-div-4 { color: red; } }');
+    project.write('Card.module.css', ':local(.div):hover { color: blue; } .div2.other { color: red; } .div4 { color: red; }');
+    project.write('old.sass', '.old\n  color: red');
+    const reply = await inspect(project);
+    expect(reply).toMatchObject({ success: true, sources: {
+      staticClasses: ['base', 'border', 'quasi', 'end'],
+      stylesheets: [
+        { file: 'tailwind.css', module: false, reason: expect.stringContaining('Tailwind') },
+        { file: 'plain.scss', module: false },
+        { file: 'Card.module.css', module: true, binding: 'card' },
+        { file: 'old.sass', module: false, reason: expect.stringContaining('.sass') },
+        { file: 'missing.css', module: false, reason: expect.stringContaining('does not exist') },
+      ],
+      suggestedClass: { className: 'app-div-3', moduleKey: 'div3' },
+    } });
+    expect(reply.sources.suggestedClass.classAlternatives[0]).toBe('app-div-5');
+    expect(reply.sources.suggestedClass.moduleAlternatives[0]).toBe('div5');
   });
 
   it('reports a local StyleX reference with its authored values', async () => {
@@ -72,7 +103,7 @@ describe('style source inspection and writes', () => {
     const reply = await inspect(project);
     expect(reply.success).toBe(true);
     expect(reply.sources.stylex).toEqual([{
-      variable: 'styles', key: 'base', order: 0, conditional: false, editable: true,
+      variable: 'styles', key: 'base', order: 0, conditional: false, editable: true, dedicated: true,
       values: [
         { property: 'padding', value: 16, conditions: {} },
         { property: 'color', value: 'red', conditions: {} },
@@ -111,7 +142,10 @@ describe('style source inspection and writes', () => {
     expect(await inspect(project, { file: '../App.tsx' }))
       .toMatchObject({ success: false, error: expect.stringMatching(/^INVALID_PATH:/) });
     project.write('App.tsx', "import css from '../Card.module.css';\nconst App = () => <div className={css.card} />");
-    expect(await inspect(project)).toMatchObject({ success: false, error: expect.stringMatching(/^INVALID_PATH:/) });
+    expect(await inspect(project)).toMatchObject({ success: true, sources: {
+      stylesheets: [{ file: '../Card.module.css', module: true, binding: 'css', reason: expect.stringMatching(/^INVALID_PATH:/) }],
+      cssModules: [{ editable: false, rules: [], reason: expect.stringMatching(/^INVALID_PATH:/) }],
+    } });
   });
 
   it('previews and commits a mixed batch and restores the exact bytes with one Undo', async () => {
@@ -154,4 +188,35 @@ describe('style source inspection and writes', () => {
       socket.close();
     }
   });
+});
+
+it.each(['assets/global-styles.css', 'assets/theme-dark.css', 'static/dark-mode.css', 'src/App-DZKQGNSE.css'])(
+  'keeps ordinary stylesheet %s editable', file => expect(isGeneratedStylesheet(file)).toBe(false),
+);
+
+it('only marks classes and StyleX keys with one verified source reference as dedicated', async () => {
+  const project = await startTestProject(stylexSource.replace('<div ', '<div className="card unique" '));
+  project.write('Other.tsx', 'const Other = () => <div className="card" />;');
+  let reply = await inspect(project);
+  expect(reply.sources.dedicatedClasses).toEqual(['unique']);
+  expect(reply.sources.stylex[0].dedicated).toBe(true);
+  project.write('App.tsx', project.read() + 'const Other = () => <div {...stylex.props(styles.base)} />;');
+  reply = await inspect(project);
+  expect(reply.sources.dedicatedClasses).toEqual(['unique']);
+  expect(reply.sources.stylex[0].dedicated).toBeFalsy();
+});
+
+it('maps attached module compounds back to their authored selector and scope', async () => {
+  const project = await startTestProject("import css from './Card.module.css';\nconst App = () => <div className={clsx(css.card, css.div)} />");
+  project.write('Card.module.css', [
+    '.card { padding: 8px }', '.div.card { padding: 16px }',
+    '@media (min-width: 48rem) { .div.card:hover { padding: 24px } }',
+    '.div.other { padding: 50px }',
+  ].join('\n'));
+  const reply = await inspect(project);
+  expect(reply.sources.cssModules.map((source: { rules: unknown }) => source.rules)).toEqual([
+    [{ media: null }, { media: null, selector: '.div.card' },
+      { media: '(min-width: 48rem)', selector: '.div.card:hover' }],
+    [],
+  ]);
 });

@@ -378,7 +378,7 @@ function InspectorView({ editor, snapshot, styleScope, hasHeader = true }: Inspe
               <div className="inspector-section-heading">
                 <h3>Layout</h3>
                 {snapshot.removableAutoLayout && <Button label="Remove auto layout" size="sm" variant="ghost"
-                  isDisabled={context.disabled || snapshot.hasDraft || !!styleAccess?.scoped}
+                  isDisabled={disabled || snapshot.hasDraft}
                   onClick={() => void editor.removeAutoLayout()} />}
               </div>
               <StyleSelect {...context} property="display" label="Display" options={displayOptions} />

@@ -5,7 +5,7 @@ import type { FieldContext } from './inspector-fields.js';
 import type { EditorSession } from './session.js';
 import { layerPath, type CssDestination, type EditorSnapshot, type Selection } from './editor-model.js';
 import { equivalentProperties, inlineDeclarations, inlineOverrides } from './style-cascade.js';
-import { defaultCssRule, moduleBaseRule, importantCssRule, destinationReadOnly, resolveStyleDestination, ruleKey, stylexKey,
+import { importantCssRule, newRuleKey, newRuleOptions, stylesheetLabel, unresolvedDestination, destinationReadOnly, resolveStyleDestination, ruleKey, stylexKey,
   stylexCondition, tailwindBreakpoint, tailwindScopeOptions, defaultTailwindScope, type DestinationContext } from './style-destinations.js';
 import { InlineMigration } from './inline-migration.js';
 
@@ -28,6 +28,7 @@ type ScopeResult = {
   sources?: StyleSources;
   rules: CssDestination[];
   options: SourceOption[];
+  matchedRules: InspectorRule[];
   stylesheets: string[];
   error?: string;
 };
@@ -60,7 +61,8 @@ export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, w
       const error = sourceResult.status === 'rejected' ? sourceResult.reason
         : previewResult.status === 'rejected' ? previewResult.reason : undefined;
       setFound({ request, sources, rules: reads.flatMap(read => read.destination ? [read.destination] : []),
-        options: reads.map(({ rule, reason }) => ({
+        matchedRules: reads.map(({ rule }) => rule),
+        options: reads.filter(read => !read.cascadeOnly).map(({ rule, reason }) => ({
           value: ruleKey(rule), label: formatRule(rule) + (reason ? ' · ' + reason : ''), disabled: !!reason,
         })), stylesheets: preview?.stylesheets ?? [],
         error: error instanceof Error ? error.message : undefined });
@@ -79,9 +81,9 @@ export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, w
     if (layer) setScopeChoice({ layer, value });
   }, [layer]);
   const tailwindPreference = scopeChoice?.layer === layer ? scopeChoice?.value : undefined;
-  const pending = !!layer && preferred !== 'inline' && !result;
+  const pending = !!layer && !result;
   return useMemo(() => {
-    const options: SourceOption[] = [{ value: 'auto', label: 'Auto' }, { value: 'inline', label: 'This layer (inline)' }];
+    const options: SourceOption[] = [{ value: 'auto', label: 'Auto' }];
     if (sources?.tailwind.available) options.push({ value: 'tailwind', label: 'Tailwind classes' });
     for (const source of sources?.stylex ?? []) {
       const label = `StyleX · ${source.variable}.${source.key}`;
@@ -89,15 +91,21 @@ export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, w
         label: source.editable ? label : label + ' · ' + (source.reason ?? 'Read-only') });
     }
     options.push(...(result?.options ?? []));
-    const destination = preferred === 'auto' ? defaultCssRule(destinations)
-      : destinations.find(({ rule }) => ruleKey(rule) === preferred);
-    // Auto writes each property where it is authored; the label names where a new property goes.
-    const fallbackStylex = sources?.stylex.filter(source => source.editable).reduce<StyleSources['stylex'][number] | undefined>(
-      (current, source) => !current || source.order > current.order ? source : current, undefined);
-    const autoRule = defaultCssRule(destinations) ?? moduleBaseRule(sources, destinations);
-    options[0].label = 'Auto · ' + (sources?.tailwind.available ? 'Tailwind classes'
-      : fallbackStylex ? `StyleX · ${fallbackStylex.variable}.${fallbackStylex.key}`
-      : autoRule ? formatRule(autoRule.rule) : 'Inline');
+    const context: DestinationContext = {
+      preferred, width, state, sources, rules: destinations, matchedRules: result?.matchedRules,
+      stylesheets: result?.stylesheets, inlineHas: () => false, cssHas: () => false,
+    };
+    options.push(...newRuleOptions(context));
+    // The label names where a new property goes. Authored properties can have their own destinations.
+    const auto = resolveStyleDestination({ ...context, preferred: 'auto' }, '');
+    const active = resolveStyleDestination(context, '');
+    const destination = active?.kind === 'css' ? active.destination : undefined;
+    options[0].label = 'Auto · ' + (auto?.kind === 'tailwind' ? 'Tailwind classes'
+      : auto?.kind === 'stylex' ? `StyleX · ${auto.source.variable}.${auto.source.key}`
+      : auto?.kind === 'css' ? formatRule(auto.destination.rule)
+      : auto?.kind === 'new-rule' ? newRuleOptions(context).find(option => option.value === newRuleKey(auto.file))?.label
+        ?? 'New class in ' + stylesheetLabel(auto.file)
+      : 'Choose a source');
     const componentOptions = tailwindScopeOptions(sources);
     const tailwindScope = componentOptions.some(option => option.value === tailwindPreference && !option.reason)
       ? tailwindPreference : defaultTailwindScope(componentOptions);
@@ -110,16 +118,14 @@ export function useStyleScope(editor: EditorSession, snapshot: EditorSnapshot, w
     const media = stylex && stylexCondition(stylex, '', width, state).media;
     const target = targetsTailwind ? (breakpoint ? `${breakpoint.name} ≥ ${breakpoint.minWidth}px` : 'Base')
       : media ?? destination?.rule.media ?? 'Base';
-    const canvasReady = preferred !== 'auto' || !!destination || !destinations.some(({ rule }) => rule.matchesViewport);
+    const canvasReady = !!active;
     const activeOption = options.find(option => option.value === preferred && !option.disabled);
     return {
-      width, destinations, sources, options, componentOptions, tailwindScope, chooseTailwindScope, target, state, chooseState, canvasReady, request,
+      ...context, destinations, options, componentOptions, tailwindScope, chooseTailwindScope, target, chooseState, canvasReady, request,
       rules: destinations.map(({ rule }) => rule), stylesheets: result?.stylesheets ?? noStylesheets,
-      preferred, choose, pending, destination,
-      issue: !activeOption && result ? 'Choose an available editing source.' : preferred === 'inline' ? undefined
-        : result?.error ?? (preferred === 'auto' && !destination && !sources?.tailwind.available && !fallbackStylex
-          && destinations.filter(({ rule }) => rule.matchesViewport).length > 1 ? 'Several media rules match. Choose one to edit.' : undefined),
-      ready: !!layer && !pending && !!activeOption && (preferred === 'inline' || !result?.error),
+      choose, pending, destination,
+      issue: result?.error ?? (!active && result ? unresolvedDestination(context) : undefined),
+      ready: !!layer && !pending && !!activeOption && !result?.error,
     };
   }, [width, destinations, sources, preferred, state, chooseState, choose, pending, result, layer, request, tailwindPreference, chooseTailwindScope]);
 }
@@ -156,6 +162,7 @@ export function useInspectorSource(
   const cssRules = new Map(cssDrafts);
   const destinationContext: DestinationContext = {
     preferred: scope.preferred, tailwindScope: scope.tailwindScope, width: scope.width, state: scope.state, sources: scope.sources, rules: scope.destinations,
+    matchedRules: scope.matchedRules, stylesheets: scope.stylesheets,
     inlineHas(property) {
       if (Object.hasOwn(authored, property)) return authored[property] != null;
       return equivalentProperties(camelToKebab(property)).some(name => inlineOverrides(inlineCss, name));
@@ -175,26 +182,31 @@ export function useInspectorSource(
   const sharedDraft = stagedMode && (selection?.sharedInstances ?? 0) !== 1;
   const stagedReason = (property: string) => sharedDraft && (!scope.sources?.editScopes || resolve(property)?.kind !== 'tailwind')
     ? 'Use Instant to edit layers that share this source.' : undefined;
-  const scoped = scope.preferred !== 'inline' && (scope.preferred !== 'auto' || !!scope.destination);
+  const scoped = scope.preferred !== 'auto' || !!scope.destination?.rule.media;
   const styleAccess: FieldContext['styleAccess'] = selection ? {
     scoped,
-    reason(property) { return stagedReason(property) ?? destinationReadOnly(resolve(property), property, scope.state); },
+    reason(property) {
+      const destination = resolve(property);
+      return stagedReason(property) ?? (destination ? destinationReadOnly(destination, property, scope.state)
+        : unresolvedDestination(destinationContext));
+    },
     read(property) {
       const destination = resolve(property);
+      const exact = authored[property] ?? authored[camelToKebab(property)];
+      if (!scope.state && exact != null && (destinationContext.inlineImportant?.(property) || !importantCssRule(destinationContext, property))) return exact;
+      if (destination?.kind === 'new-rule') return editor.newRuleValues(selection, destination)[camelToKebab(property)] ?? undefined;
       if (destination?.kind === 'css') {
         const css = destination.destination;
         const key = camelToKebab(property);
-        if (inlineOverrides(inlineCss, key, css.source.important) || css.source.readOnly?.[key]) return undefined;
         const value = cssRules.get(css)?.values[key];
+        if (css.source.readOnly?.[key]
+            || (value === css.source.declarations[key] && inlineOverrides(inlineCss, key, css.source.important))) return undefined;
         // A stored cascade keyword is already resolved in the preview. Keep a staged change visible until Apply.
         if (value === css.source.declarations[key] && cascadeKeywords.test(value ?? '')) return undefined;
         return value ?? undefined;
       }
       if (destination?.kind === 'tailwind') return editor.stagedTailwindValues(selection, destination.breakpoint, destination.state, scope.sources, scope.tailwindScope)[property];
       if (destination?.kind === 'stylex') return editor.stagedStylexValues(selection, destination)[property] ?? undefined;
-      if (destination?.kind !== 'inline' || importantCssRule(destinationContext, property)) return undefined;
-      const exact = authored[property];
-      return exact === null ? selection.styles[property] : exact;
     },
     async write(property, value) {
       await styleAccess?.writeMany?.({ [property]: value });
@@ -204,7 +216,7 @@ export function useInspectorSource(
       await editor.writeDestinationStyles(selection, destinationContext, styles);
       if (!stagedMode) refreshInline(value => value + 1);
     },
-    canReset(property) { return !sharedDraft && scope.ready && !scope.state && resolve(property)?.kind === 'inline' && authored[property] != null; },
+    canReset(property) { return !sharedDraft && scope.ready && !scope.state && (authored[property] ?? authored[camelToKebab(property)]) != null; },
     async reset(property) {
       if (!styleAccess?.canReset?.(property)) return;
       await editor.resetInlineStyle(selection, property);
@@ -247,7 +259,6 @@ export function useInspectorSource(
         && /\.[jt]sx?:\d+:\d+(?::[a-f0-9]+)?$/i.test(selection.source)
         && <InlineMigration key={selection.instanceId} editor={editor} selection={selection} rules={scope.rules} stylesheets={scope.stylesheets}
           disabled={disabled || scope.pending || selection.sharedInstances !== 1 || editor.getSnapshot().hasDraft} />}
-      {scope.preferred === 'inline' && scope.state && <p className="panel-message">Inline styles cannot target :{scope.state}.</p>}
       {scope.issue && <p className="field-error" role="alert">{scope.issue}</p>}
     </section>
   ) : null;

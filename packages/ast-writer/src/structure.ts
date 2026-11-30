@@ -1,6 +1,6 @@
 import * as t from '@babel/types';
 import traverseModule, { type NodePath } from '@babel/traverse';
-import { sectioningTags, textTags } from '@srivarsank/core';
+import { sectioningTags, textTags, type StructureStyleTarget } from '@srivarsank/core';
 
 export interface StructuralChange {
   type: string;
@@ -25,7 +25,10 @@ export interface StructuralChange {
   /** The new HTML element name for `retag`. */
   tag?: string;
   flow?: { position?: boolean; translate?: boolean };
+  styleTarget?: StructureStyleTarget;
 }
+
+export type StructureStyleWriter = (node: t.JSXElement, styles: Record<string, string>) => void;
 
 export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'auto-layout', 'ungroup', 'remove-auto-layout', 'reorder', 'reorder-sibling', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position', 'retag']);
 
@@ -45,12 +48,17 @@ function isAutoLayoutWrapper(node: t.JSXElement): boolean {
   const { name, attributes } = node.openingElement;
   if (!t.isJSXIdentifier(name, { name: 'div' })) return false;
   let marked = false;
+  let className = false;
   let styles: Map<string, string | number> | undefined;
   for (const attribute of attributes) {
     if (!t.isJSXAttribute(attribute)) return false;
     if (t.isJSXIdentifier(attribute.name, { name: autoLayoutMarker })
         && !marked && t.isStringLiteral(attribute.value, { value: '' })) {
       marked = true;
+      continue;
+    }
+    if (t.isJSXIdentifier(attribute.name, { name: 'className' }) && !className) {
+      className = true;
       continue;
     }
     if (!t.isJSXIdentifier(attribute.name, { name: 'style' }) || styles
@@ -65,7 +73,7 @@ function isAutoLayoutWrapper(node: t.JSXElement): boolean {
       styles.set(name, property.value.value);
     }
   }
-  return marked || styles?.get('display') === 'flex'
+  return marked || !className && styles?.get('display') === 'flex'
     && ['row', 'column', 'row-reverse', 'column-reverse'].includes(String(styles.get('flexDirection')));
 }
 
@@ -82,7 +90,7 @@ export function dormantElement(child: t.Node): t.JSXElement | null {
 
 /** Structural edits deliberately require direct JSX children, never inferred runtime instances. */
 export function mutateStructure(ast: any, target: t.JSXElement, change: StructuralChange,
-  resolve: (source: string) => t.JSXElement): void {
+  resolve: (source: string) => t.JSXElement, writeStyles?: StructureStyleWriter, refuseInline?: () => never): void {
   function slotOf(node: t.JSXElement) {
     let result: { parent: t.JSXElement | t.JSXFragment; child: t.JSXElement | t.JSXExpressionContainer } | undefined;
     t.traverseFast(ast, item => {
@@ -125,8 +133,13 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       || !t.isJSXIdentifier(item.name) || !workspaceAttributes.includes(item.name.name));
     [id, String(change.x), String(change.y)].forEach((value, index) => node.openingElement.attributes.push(t.jsxAttribute(t.jsxIdentifier(workspaceAttributes[index]), t.stringLiteral(value))));
   }
-  function place(node: t.JSXElement) {
+  function place(node: t.JSXElement, initial?: Record<string, string>) {
     coordinates();
+    if (writeStyles) {
+      const position = change.x === undefined ? {} : { position: 'absolute', left: `${change.x}px`, top: `${change.y}px` };
+      if (initial || change.x !== undefined) writeStyles(node, { ...initial, ...position } as Record<string, string>);
+      return;
+    }
     if (change.x === undefined) return;
     const attributes = node.openingElement.attributes;
     const style = attributes.filter(item => t.isJSXAttribute(item) && t.isJSXIdentifier(item.name, { name: 'style' }));
@@ -215,7 +228,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
   }
   /**
    * Make a static container the containing block of what is drawn in it, so the new layer moves with it.
-   * Only an absent or literal-object style can take `position: relative`; otherwise the caller keeps its offsets.
+   * If the existing position cannot be verified, the caller keeps its original offsets.
    */
   function containingBlock(parent: t.JSXElement): boolean {
     for (const value of [change.parentX, change.parentY]) {
@@ -229,6 +242,10 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     if (styles.length > 1) return false;
     const relative = () => t.objectProperty(t.identifier('position'), t.stringLiteral('relative'));
     if (!styles.length) {
+      if (writeStyles) {
+        writeStyles(parent, { position: 'relative' });
+        return true;
+      }
       attributes.push(t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression([relative()]))));
       return true;
     }
@@ -239,6 +256,14 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     const position = (object.properties as t.ObjectProperty[]).filter(item =>
       (t.isIdentifier(item.key) ? item.key.name : t.isStringLiteral(item.key) ? item.key.value : '') === 'position');
     if (position.length > 1 || (position[0] && !t.isStringLiteral(position[0].value, { value: 'static' }))) return false;
+    if (writeStyles) {
+      writeStyles(parent, { position: 'relative' });
+      if (position[0]) {
+        object.properties = object.properties.filter(item => item !== position[0]);
+        if (!object.properties.length) attributes.splice(attributes.indexOf(styles[0]), 1);
+      }
+      return true;
+    }
     if (position[0]) position[0].value = t.stringLiteral('relative');
     else object.properties.push(relative());
     return true;
@@ -256,7 +281,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     parent.openingElement.selfClosing = false;
     parent.closingElement ||= t.jsxClosingElement(t.cloneNode(tag));
   }
-  function cloneStatic(node: t.JSXElement, acrossScope = false): t.JSXElement {
+  function cloneStatic(node: t.JSXElement, acrossScope = false, copying = true): t.JSXElement {
     function staticExpression(expression: t.Node): boolean {
       if (t.isStringLiteral(expression) || t.isNumericLiteral(expression) || t.isBooleanLiteral(expression) || t.isNullLiteral(expression)) return true;
       if (t.isUnaryExpression(expression) && ['+', '-'].includes(expression.operator)) return t.isNumericLiteral(expression.argument);
@@ -265,6 +290,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
         && (t.isIdentifier(item.key) || t.isStringLiteral(item.key) || t.isNumericLiteral(item.key)) && staticExpression(item.value));
     }
     t.traverseFast(node, item => {
+      if (copying && t.isJSXAttribute(item) && t.isJSXIdentifier(item.name, { name: 'style' })) refuseInline?.();
       if (acrossScope && t.isJSXOpeningElement(item)
         && (!t.isJSXIdentifier(item.name) || /^[A-Z]/.test(item.name.name))) {
         throw new Error('UNSUPPORTED_OPERATION: Moving component references needs verified lexical bindings.');
@@ -289,7 +315,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       if (size !== undefined && (typeof size !== 'number' || !Number.isFinite(size) || size <= 0 || size > 10000)) throw new Error('INVALID_OPERATION: Invalid inserted dimensions.');
     }
     if (change.elementType === 'ellipse') styles.borderRadius = '50%';
-    const attributes = Object.keys(styles).length ? [t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(
+    const attributes = !writeStyles ? [t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(
       Object.entries(styles).map(([key, value]) => t.objectProperty(t.identifier(key), t.stringLiteral(value))))))] : [];
     openParent(target);
     if (!change.detached && (change.parentX !== undefined || change.parentY !== undefined) && containingBlock(target)) {
@@ -297,10 +323,11 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     }
     const inserted = t.jsxElement(t.jsxOpeningElement(t.jsxIdentifier(tag), attributes), t.jsxClosingElement(t.jsxIdentifier(tag)), text ? [t.jsxText('New text')] : [], false);
     if (change.detached) {
+      writeStyles?.(inserted, styles);
       setWorkspace(inserted);
       target.children.push(t.jsxExpressionContainer(t.logicalExpression('&&', t.booleanLiteral(false), inserted)));
     } else {
-      place(inserted);
+      place(inserted, styles);
       target.children.push(inserted);
     }
     return;
@@ -380,7 +407,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       }
       const properties = Object.entries({ display: 'flex', flexDirection: change.direction })
         .map(([key, value]) => t.objectProperty(t.identifier(key), t.stringLiteral(value)));
-      attributes.push(t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(properties))));
+      if (!writeStyles) attributes.push(t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(properties))));
       attributes.push(t.jsxAttribute(t.jsxIdentifier(autoLayoutMarker), t.stringLiteral('')));
     }
     const selected = change.sources.map(resolve);
@@ -393,6 +420,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       throw new Error('UNSUPPORTED_OPERATION: Group only adjacent siblings without interleaved expressions or text.');
     }
     const wrapper = t.jsxElement(t.jsxOpeningElement(t.jsxIdentifier('div'), attributes), t.jsxClosingElement(t.jsxIdentifier('div')), children, false);
+    if (auto) writeStyles?.(wrapper, { display: 'flex', flexDirection: change.direction! });
     parent.children.splice(first, last - first + 1, wrapper);
     return;
   }
@@ -435,7 +463,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     let cycle = destination === target;
     t.traverseFast(target, node => { if (node === destination) cycle = true; });
     if (cycle) throw new Error('INVALID_TARGET: An element cannot move into itself or its descendants.');
-    if (destination !== parent && !sameScope(target, destination)) cloneStatic(target, true);
+    if (destination !== parent && !sameScope(target, destination)) cloneStatic(target, true, false);
     const sibling = change.siblingId ? resolve(change.siblingId) : null;
     if (sibling && (sibling === target || !destination.children.includes(sibling))) throw new Error('INVALID_TARGET: The sibling must belong to the destination.');
     if (change.position !== undefined && !['before', 'after'].includes(change.position)) throw new Error('INVALID_OPERATION: Invalid sibling position.');

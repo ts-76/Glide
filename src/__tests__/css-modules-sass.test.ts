@@ -200,3 +200,34 @@ test('a new SCSS declaration goes before nested rules, after the rule own declar
   const result = transformCssRules(authored, [{ selector: '.card', media: null, property: 'padding-top', value: '8px' }], 'Card.scss');
   expect(result).toBe('.card {\n  @include panel;\n  padding: 4px;\n  padding-top: 8px;\n\n  &:hover { color: red; }\n}\n');
 });
+
+describe('new stylesheet rules', () => {
+  test.each(['card.css', 'card.scss', 'card.module.css', 'card.module.scss'])('creates root class and state rules in %s', file => {
+    const input = '.existing { color: red }\n@media (min-width: 20px) { .card { color: blue } }';
+    const create = (selector: string) => ({ selector, media: null, property: 'color', value: 'navy', createBase: true });
+    const result = transformCssRules(input, [create('.card'), create('.card:focus-visible')], file);
+    expect(result).toMatch(/\.card\s*\{[^}]*\}\s*\.card:focus-visible\s*\{[^}]*\}\s*@media/);
+    expect(inspectCssRule(result, target('.card:focus-visible'), file).declarations).toEqual({ color: 'navy' });
+    expect(() => transformCssRules(result, [create('.card:focus-visible')], file)).toThrow(/^INVALID_TARGET:/);
+  });
+
+  test('refuses a duplicate nested SCSS state, generated selectors, Tailwind entries and Sass values', () => {
+    const create = { selector: '.card:hover', media: null, property: 'color', value: 'red', createBase: true };
+    expect(() => transformCssRules('.card { &:hover { color: blue; } }', [create], scss)).toThrow(/^INVALID_TARGET:/);
+    expect(() => transformCssRules('', [{ ...create, selector: '.x9abcde:hover' }], scss)).toThrow(/^GENERATED_RULE:/);
+    expect(() => transformCssRules('@import "tailwindcss";', [create], scss)).toThrow(/^GENERATED_RULE:/);
+    expect(() => transformCssRules('', [create], 'card.sass')).toThrow(/^UNSUPPORTED_OPERATION:/);
+    expect(() => transformCssRules('', [{ ...create, media: '(min-width: 20px)' }], scss)).toThrow(/^INVALID_TARGET:/);
+    expect(() => transformCssRules('', [{ ...create, value: '$ink' }], scss)).toThrow(/^UNSUPPORTED_OPERATION:/);
+  });
+
+  test('moves shorthand and longhand to the end of an existing media rule in edit order', () => {
+    const input = '@media (min-width: 20px) { .card { margin-left: 1px; margin: 2px; color: red; } }';
+    const scope = target('.card', '(min-width: 20px)');
+    const result = transformCssRules(input, [
+      { ...scope, property: 'margin', value: '3px', moveToEnd: true },
+      { ...scope, property: 'margin-left', value: '4px', moveToEnd: true },
+    ]);
+    expect(result).toContain('.card { color: red; margin: 3px; margin-left: 4px; }');
+  });
+});

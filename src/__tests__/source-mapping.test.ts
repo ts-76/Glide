@@ -41,7 +41,7 @@ test('maps untouched siblings and ancestors through consecutive disk transaction
   const oldHash = computeNodeHash('<button>A</button>');
   const selected = `App.tsx:2:${column}:${oldHash}`;
   const first = await service.execute('first', [{ operationId: 'one', filePath: 'App.tsx', expectedDigest: contentDigest(source),
-    line: 2, column: line.indexOf('<button') + 1, change: { type: 'style', value: { color: 'red' } } }]);
+    line: 2, column: line.indexOf('<button') + 1, change: { type: 'style', authoringRepresentation: 'tailwind', value: { color: 'red' } } }]);
   expect(first.success, first.error).toBe(true);
   expect(first.selectionRemaps.filter(item => item.oldSourceId.startsWith('App.tsx:'))).toHaveLength(3);
   const next = mapping.parse(mapping.remap(selected, first.selectionRemaps))!;

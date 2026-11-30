@@ -7,6 +7,7 @@ import * as t from '@babel/types';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 import { listWorkspaceObjects } from '../../packages/ast-writer/src/workspace.js';
 
+const styleTarget = { kind: 'tailwind' };
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 function fixture(source = 'const App = () => <main><section /><aside /></main>; // keep') {
@@ -26,12 +27,12 @@ function fixture(source = 'const App = () => <main><section /><aside /></main>; 
   const ref = (tag: string) => { const loc = reference(tag); return `App.tsx:${loc.line}:${loc.column}`; };
   const run = (tag: string, change: any) => service.execute(`tx-${++id}`, [{ operationId: 'one', filePath: 'App.tsx',
     expectedDigest: contentDigest(read()), ...reference(tag), change }]);
-  return { read, ref, run, objects: () => listWorkspaceObjects(read(), 'App.tsx') };
+  return { root, file, service, read, ref, run, objects: () => listWorkspaceObjects(read(), 'App.tsx') };
 }
 
 test('creates a source-backed dormant object, edits and moves it, then attaches without losing its identity', async () => {
   const f = fixture();
-  let result = await f.run('<section', { type: 'insert', elementType: 'rectangle', width: 160, height: 90,
+  let result = await f.run('<section', { type: 'insert', styleTarget, elementType: 'rectangle', width: 160, height: 90,
     detached: true, workspaceId: 'shape-1', x: -220, y: 12 });
   expect(result.success, result.error).toBe(true);
   expect(f.objects()).toMatchObject([{ id: 'shape-1', x: -220, y: 12, width: 160, height: 90, tagName: 'div' }]);
@@ -40,18 +41,18 @@ test('creates a source-backed dormant object, edits and moves it, then attaches 
   let inactive = false;
   t.traverseFast(ast, node => { if (t.isLogicalExpression(node, { operator: '&&' }) && t.isBooleanLiteral(node.left, { value: false })) inactive = true; });
   expect(inactive).toBe(true);
-  result = await f.run('<div', { type: 'style', value: { backgroundColor: '#ff0000' } });
+  result = await f.run('<div', { type: 'style', authoringRepresentation: 'tailwind', value: { backgroundColor: '#ff0000' } });
   expect(result.success, result.error).toBe(true);
   expect(result.selectionRemaps.some(item => item.oldSourceId === beforeEdit)).toBe(true);
   result = await f.run('<div', { type: 'workspace-position', x: -120, y: 24 });
   expect(result.success, result.error).toBe(true);
   expect(f.objects()[0]).toMatchObject({ x: -120, y: 24, styles: { backgroundColor: '#ff0000' } });
-  result = await f.run('<div', { type: 'attach', parentId: f.ref('<aside'), x: 15, y: 20 });
+  result = await f.run('<div', { type: 'attach', styleTarget, parentId: f.ref('<aside'), x: 15, y: 20 });
   expect(result.success, result.error).toBe(true);
   expect(f.objects()).toEqual([]);
   expect(f.read()).not.toContain('false &&');
   expect(f.read()).not.toContain('data-gl-workspace');
-  expect(f.read()).toContain('15px');
+  expect(f.read()).toContain('left-[15px]');
   expect(f.read()).toContain('#ff0000');
   expect(f.read()).toContain('// keep');
 });
@@ -87,13 +88,13 @@ test('deleting a detached object removes its whole inactive expression and remap
 
 test('newly drawn styled objects can be duplicated and moved', async () => {
   const f = fixture();
-  expect((await f.run('<section', { type: 'insert', elementType: 'rectangle', width: 120, height: 90, x: 20, y: 30 })).success).toBe(true);
+  expect((await f.run('<section', { type: 'insert', styleTarget, elementType: 'rectangle', width: 120, height: 90, x: 20, y: 30 })).success).toBe(true);
   const duplicate = await f.run('<div', { type: 'duplicate' });
   expect(duplicate.success, duplicate.error).toBe(true);
   const move = await f.run('<div', { type: 'reparent', parentId: f.ref('<aside') });
   expect(move.success, move.error).toBe(true);
-  expect(f.read().match(/120px/g)).toHaveLength(2);
-  expect(f.read()).toContain('20px');
+  expect(f.read().match(/w-(?:\[120px\]|30)/g)).toHaveLength(2);
+  expect(f.read()).toMatch(/left-(?:\[20px\]|5)/);
 });
 
 test('reparenting keeps dynamic bindings in the same scope', async () => {
@@ -115,7 +116,7 @@ test('attaching across lexical scopes fails before writing any source', async ()
 test.each([{ x: Number.NaN, y: 2 }, { x: 2 }, { x: 2, y: Infinity }])('rejects invalid canvas coordinates %j without writing', async coordinates => {
   const f = fixture();
   const source = f.read();
-  const result = await f.run('<section', { type: 'insert', elementType: 'text', ...coordinates });
+  const result = await f.run('<section', { type: 'insert', styleTarget, elementType: 'text', ...coordinates });
   expect(result.success).toBe(false);
   expect(f.read()).toBe(source);
 });
@@ -129,30 +130,33 @@ test('rejects duplicate workspace identity and moving live nodes with workspace-
   expect(f.read()).toBe(source);
 });
 
-test('drawing in a static container makes it the containing block and places the layer inside it', async () => {
+test('drawing in a static container preserves its authored styles and uses parent-relative offsets', async () => {
   const f = fixture('const App = () => <main style={{ position: "relative" }}><section style={{ width: "300px" }} /><aside /></main>;');
-  const result = await f.run('<section', { type: 'insert', elementType: 'rectangle', width: 40, height: 30, x: 210, y: 140, parentX: 10, parentY: 20 });
+  const result = await f.run('<section', { type: 'insert', styleTarget, elementType: 'rectangle', width: 40, height: 30, x: 210, y: 140, parentX: 10, parentY: 20 });
   expect(result.success, result.error).toBe(true);
-  expect(f.read()).toMatch(/<section\s+style=\{\{\s*width: "300px",\s*position: "relative"\s*\}\}>/);
-  expect(f.read()).toMatch(/position: "absolute",\s*left: "10px",\s*top: "20px"/);
+  expect(f.read()).toContain('<section style={{ width: "300px" }} className="relative">');
+  expect(f.read()).toMatch(/absolute left-(?:\[10px\]|2\.5) top-(?:\[20px\]|5)/);
 });
 
-test('a container without a style gets one, and an authored static position becomes relative', async () => {
+test('positioned inserts make both bare and explicitly static parents relative without an inline declaration', async () => {
   const bare = fixture();
-  expect((await bare.run('<section', { type: 'insert', elementType: 'frame', x: 50, y: 60, parentX: 5, parentY: 6 })).success).toBe(true);
-  expect(bare.read()).toMatch(/<section\s+style=\{\{\s*position: "relative"\s*\}\}>/);
-  expect(bare.read()).toMatch(/left: "5px",\s*top: "6px"/);
+  expect((await bare.run('<section', { type: 'insert', styleTarget, elementType: 'frame', x: 50, y: 60, parentX: 5, parentY: 6 })).success).toBe(true);
+  expect(bare.read()).toContain('<section className="relative">');
+  expect(bare.read()).not.toContain('style=');
+  expect(bare.read()).toMatch(/left-(?:\[5px\]|1\.25) top-(?:\[6px\]|1\.5)/);
   const authored = fixture('const App = () => <main><section style={{ position: "static" }} /></main>;');
-  expect((await authored.run('<section', { type: 'insert', elementType: 'frame', x: 50, y: 60, parentX: 5, parentY: 6 })).success).toBe(true);
-  expect(authored.read()).toMatch(/<section\s+style=\{\{\s*position: "relative"\s*\}\}>/);
+  expect((await authored.run('<section', { type: 'insert', styleTarget, elementType: 'frame', x: 50, y: 60, parentX: 5, parentY: 6 })).success).toBe(true);
+  expect(authored.read()).toContain('<section className="relative">');
+  expect(authored.read()).not.toContain('style=');
+  expect(authored.read()).toMatch(/left-(?:\[5px\]|1\.25) top-(?:\[6px\]|1\.5)/);
 });
 
 test('a container whose style cannot take a position keeps the offsets in the outer containing block', async () => {
   const f = fixture('const App = ({ styles }) => <main><section style={styles} /></main>;');
-  const result = await f.run('<section', { type: 'insert', elementType: 'rectangle', x: 210, y: 140, parentX: 10, parentY: 20 });
+  const result = await f.run('<section', { type: 'insert', styleTarget, elementType: 'rectangle', x: 210, y: 140, parentX: 10, parentY: 20 });
   expect(result.success, result.error).toBe(true);
   expect(f.read()).toContain('<section style={styles}>');
-  expect(f.read()).toMatch(/left: "210px",\s*top: "140px"/);
+  expect(f.read()).toMatch(/left-(?:\[210px\]|52\.5) top-(?:\[140px\]|35)/);
 });
 
 test('retag renames both ends of an element and keeps its props and children', async () => {
@@ -181,4 +185,29 @@ test.each([
   expect(result.success).toBe(false);
   expect(result.error).toContain(message);
   expect(f.read()).toBe(source);
+});
+
+test.each(['site.css', 'shape.module.css'])('resolves detached preview styles from the base rule in %s after a CSS-only edit', async sheet => {
+  const module = sheet.endsWith('.module.css');
+  const f = fixture(`import ${module ? 'shapes from ' : ''}"./${sheet}"; const App = () => <main><section /></main>;`);
+  const cssFile = path.join(f.root, sheet);
+  fs.writeFileSync(cssFile, '');
+  const inserted = await f.run('<section', { type: 'insert', elementType: 'ellipse',
+    styleTarget: { kind: 'stylesheet', file: sheet }, detached: true, workspaceId: 'shape', x: 0, y: 0, width: 160, height: 90 });
+  expect(inserted.success, inserted.error).toBe(true);
+  const objects = () => f.service.workspaceObjects(f.read(), f.file);
+  expect(objects(), f.read() + '\n' + fs.readFileSync(cssFile, 'utf8')).toMatchObject([{ width: 160, height: 90, styles: { backgroundColor: '#38bdf8', borderRadius: '50%' } }]);
+  const selector = module ? '.div' : '.app-div';
+  fs.appendFileSync(cssFile, `\n${selector}:hover { width: 20px; }\n@media (min-width: 1px) { ${selector} { height: 20px; } }`);
+  const edited = await f.service.execute('css-colour', [{
+    operationId: 'colour', filePath: sheet, line: 1, column: 1, expectedDigest: contentDigest(fs.readFileSync(cssFile, 'utf8')),
+    change: { type: 'css-rule', value: { selector, media: null, property: 'background-color', value: '#ff0000' } },
+  }]);
+  expect(edited.success, edited.error).toBe(true);
+  expect(objects()).toMatchObject([{ width: 160, height: 90, styles: { backgroundColor: '#ff0000' } }]);
+});
+
+test('reads base Tailwind utility dimensions, colour and rounded-full for a detached preview', () => {
+  const f = fixture('const App = () => <main>{false && <div data-gl-workspace-id="shape" data-gl-workspace-x="0" data-gl-workspace-y="0" className="w-[160px] h-[90px] bg-[#38bdf8] rounded-full md:w-[20px] hover:bg-[#ff0000]" />}</main>;');
+  expect(f.objects()).toMatchObject([{ width: 160, height: 90, styles: { backgroundColor: '#38bdf8', borderRadius: '9999px' } }]);
 });

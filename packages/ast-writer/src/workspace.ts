@@ -1,4 +1,6 @@
 import { parse } from '@babel/parser';
+import { lengthToPx, type TailwindTheme } from '@srivarsank/core';
+import { inspectJsxClasses, workspaceUtilityStyles } from './writer.js';
 import * as t from '@babel/types';
 import { dormantElement, workspaceAttribute } from './structure.js';
 
@@ -20,13 +22,22 @@ export interface WorkspaceObject extends WorkspacePreview {
 }
 
 /** Derive pasteboard previews from inactive authored JSX, without evaluating code. */
-export function listWorkspaceObjects(code: string, file: string): WorkspaceObject[] {
+export function listWorkspaceObjects(code: string, file: string, options?: {
+  theme: () => TailwindTheme;
+  resolveStyles(classes: ReturnType<typeof inspectJsxClasses>, line: number, column: number): WorkspacePreview['styles'];
+}): WorkspaceObject[] {
   const ast = parse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
   const result: WorkspaceObject[] = [];
+  let theme: TailwindTheme | undefined;
   function preview(node: t.JSXElement): WorkspacePreview {
     const name = node.openingElement.name;
     const tagName = t.isJSXIdentifier(name) && /^[a-z][a-z0-9-]*$/.test(name.name) ? name.name : 'div';
-    const styles: Record<string, string | number> = {};
+    const start = node.openingElement.loc!.start;
+    const classes = inspectJsxClasses(code, start.line, start.column + 1);
+    const styles: Record<string, string | number> = {
+      ...workspaceUtilityStyles(classes.staticClasses, theme ??= options?.theme()),
+      ...options?.resolveStyles(classes, start.line, start.column + 1),
+    };
     const style = node.openingElement.attributes.find(item => t.isJSXAttribute(item) && t.isJSXIdentifier(item.name, { name: 'style' }));
     if (t.isJSXAttribute(style) && t.isJSXExpressionContainer(style.value) && t.isObjectExpression(style.value.expression)) {
       for (const prop of style.value.expression.properties) {
@@ -40,9 +51,8 @@ export function listWorkspaceObjects(code: string, file: string): WorkspaceObjec
     return { tagName, styles, text, children: node.children.filter(t.isJSXElement).map(preview) };
   }
   function size(value: string | number | undefined, fallback: number): number {
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
-    if (typeof value === 'string' && /^\d+(?:\.\d+)?(?:px)?$/.test(value) && Number.parseFloat(value) > 0) return Number.parseFloat(value);
-    return fallback;
+    const pixels = value === undefined ? null : lengthToPx(value);
+    return pixels !== null && Number.isFinite(pixels) && pixels > 0 ? pixels : fallback;
   }
   t.traverseFast(ast, node => {
     const element = dormantElement(node);

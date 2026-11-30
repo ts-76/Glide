@@ -3,6 +3,7 @@ import vm from 'vm';
 import { buildBridgeScript } from '../../packages/vite-plugin/src/index.js';
 import { buildGlideBridgeInlineScript } from '../../packages/server/src/ws-server.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
+import { isPreviewAutoLayoutWrapper } from '../../packages/core/src/window-messages.js';
 
 
 describe('Bridge Script Syntax & Integrity', () => {
@@ -84,4 +85,17 @@ describe('Bridge Script Syntax & Integrity', () => {
     const domTreeMsg = messages.find(m => m.type === 'glide:dom-tree');
     expect(domTreeMsg.tree[0].className).toBe('badge text-sm');
   });
+});
+
+
+test('recognizes a marked stylesheet-backed auto layout wrapper and legacy inline wrappers', () => {
+  const isWrapper = (attributes: Record<string, string>, style: Partial<CSSStyleDeclaration> = {}) =>
+    isPreviewAutoLayoutWrapper({
+      localName: 'div', style,
+      getAttributeNames: () => Object.keys(attributes),
+      getAttribute: (name: string) => attributes[name] ?? null,
+    } as unknown as HTMLElement, 'data-gl-source', 'data-glide-hover', 'data-glide-selected');
+  expect(isWrapper({ 'data-gl-auto-layout': '', class: 'layout' })).toBe(true);
+  expect(isWrapper({ style: 'display:flex;flex-direction:column' }, { display: 'flex', flexDirection: 'column' })).toBe(true);
+  expect(isWrapper({ class: 'regular', style: 'display:flex' }, { display: 'flex', flexDirection: 'column' })).toBe(false);
 });

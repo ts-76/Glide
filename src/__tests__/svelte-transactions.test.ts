@@ -32,7 +32,7 @@ function fixture() {
   const service = new MutationService(root, { onPersist: diffs => store.push({ description: 'Edit', diffs }) });
   const operation = (id: string, tag: string, change: MutationOperation['change']): MutationOperation => ({
     operationId: id, filePath: 'App.svelte', expectedDigest: contentDigest(source), line, column: column(tag), change });
-  return { service, store, operation, read: () => fs.readFileSync(path.join(root, 'App.svelte'), 'utf8') };
+  return { root, service, store, operation, read: () => fs.readFileSync(path.join(root, 'App.svelte'), 'utf8') };
 }
 
 test('class, style and text edits save to a Svelte template and keep the rest of the file', async () => {
@@ -40,12 +40,12 @@ test('class, style and text edits save to a Svelte template and keep the rest of
   const result = await f.service.execute('svelte-1', [
     f.operation('a', '<main', { type: 'class', property: 'padding', value: 16 }),
     f.operation('b', '<button', { type: 'text', value: 'Send' }),
-    f.operation('c', '<button', { type: 'style', value: { opacity: '0.5' } }),
+    f.operation('c', '<button', { type: 'style', authoringRepresentation: 'tailwind', value: { opacity: '0.5' } }),
   ]);
   expect(result.error).toBeUndefined();
   const after = f.read().split('\n');
   expect(after[line - 1]).toContain('<main class="p-4">');
-  expect(after[line - 1]).toContain('<button style="opacity: 0.5" disabled={!label}>Send</button>');
+  expect(after[line - 1]).toContain('<button class="opacity-[0.5]" disabled={!label}>Send</button>');
   expect(after[line - 1]).toContain('<span>{label}</span>');
   expect(after.filter((_, index) => index !== line - 1)).toEqual(source.split('\n').filter((_, index) => index !== line - 1));
   // Elements after an edit on the same line move; the editor gets their new positions.
@@ -79,4 +79,38 @@ test('stamping leaves namespaced tags such as <svelte:head> intact', () => {
   // The Svelte compiler rejects an attribute on <title>.
   expect(stamped).toContain('<svelte:head><title>Demo</title></svelte:head>');
   expect(stamped).toContain(`<main data-gl-source="App.svelte:${line}:${column('<main')}"`);
+});
+
+test('inspects and moves a static style into one authored class and restores the template', async () => {
+  const f = fixture();
+  const original = source.replace('<button', '<button class="current" style="margin-left: 12px; color: red"');
+  fs.writeFileSync(path.join(f.root, f.operation('read', '<button', { type: 'text' }).filePath), original);
+  const edit = { ...f.operation('read', '<button', { type: 'text' }), expectedDigest: contentDigest(original) };
+  const inline = f.service.inspectInlineStyles(edit.filePath, edit);
+  expect(inline).toMatchObject({ digest: edit.expectedDigest, declarations: { marginLeft: '12px', color: 'red' }, staticClasses: ['current'] });
+  const css = '/* authored */';
+  const sheet = path.join(f.root, 'page.css');
+  fs.writeFileSync(sheet, css);
+  const moved = await f.service.execute('move-inline', [
+    { ...edit, operationId: 'remove', change: { type: 'remove-style', value: ['marginLeft', 'color'], removeEmptyAttribute: true } },
+    { ...edit, operationId: 'append', change: { type: 'append-class', value: 'app-button' } },
+    { ...edit, operationId: 'rule', filePath: 'page.css', expectedDigest: contentDigest(css), column: 1, line: 1,
+      change: { type: 'css-rule', value: { selector: '.app-button', media: null, property: 'color', value: 'red', createBase: true } } },
+  ]);
+  expect(moved.success, moved.error).toBe(true);
+  expect(f.read()).toContain('<button class="current app-button"');
+  expect(f.read()).not.toContain('style="margin-left:');
+  expect(await f.service.restoreHistory('undo-inline', f.store, 'undo')).toMatchObject({ success: true });
+  expect(f.read()).toBe(original);
+  expect(fs.readFileSync(sheet, 'utf8')).toBe(css);
+});
+
+test('refuses to inspect or remove a dynamic style binding', async () => {
+  const f = fixture();
+  const original = source.replace('<button', '<button style={label}');
+  const edit = { ...f.operation('remove', '<button', { type: 'remove-style', value: ['color'] }), expectedDigest: contentDigest(original) };
+  fs.writeFileSync(path.join(f.root, edit.filePath), original);
+  expect(() => f.service.inspectInlineStyles(edit.filePath, edit)).toThrow(/^UNSUPPORTED_OPERATION:/);
+  expect(await f.service.execute('remove-dynamic', [edit])).toMatchObject({ success: false, error: expect.stringMatching(/^UNSUPPORTED_OPERATION:/) });
+  expect(f.read()).toBe(original);
 });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { pollPreview } from './acceptance-poll.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,7 +62,9 @@ try {
   const project = path.join(temp, 'project');
   fs.mkdirSync(project);
   fs.writeFileSync(path.join(project, 'index.html'), '<html><head><style>@keyframes entrance { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } } main { animation: entrance 20s ease; }</style></head><body><script type="module" src="/App.tsx"></script></body></html>');
-  fs.writeFileSync(path.join(project, 'App.tsx'), `function h(tag, attrs, ...children) {
+  fs.writeFileSync(path.join(project, 'fixture.css'), '/* Acceptance fixture */\n');
+  fs.writeFileSync(path.join(project, 'App.tsx'), `import './fixture.css';
+function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
     for (const [key, value] of Object.entries(attrs || {})) {
       if (key === 'style') Object.assign(el.style, value);
@@ -164,6 +167,13 @@ try {
   await reactButton.click();
   await page.getByRole('button', { name: 'Consumer button', exact: true, pressed: true }).waitFor();
   const reactWidth = page.getByRole('textbox', { name: 'Width', exact: true });
+  async function waitForStyles(locator, expected) {
+    const actual = await pollPreview(() => locator.evaluate((element, properties) =>
+      Object.fromEntries(properties.map(property => [property, getComputedStyle(element).getPropertyValue(property)])),
+    Object.keys(expected)), values => Object.entries(expected).every(([property, value]) => values[property] === value));
+    assert.deepEqual(actual, expected);
+  }
+
   const padding = page.getByRole('textbox', { name: 'Top padding', exact: true });
   const originalWidth = await reactWidth.inputValue();
   await reactWidth.fill('-3');
@@ -172,12 +182,12 @@ try {
   assert.equal(await reactWidth.inputValue(), originalWidth, 'An invalid edit returns to the live value');
   await reactWidth.fill('320');
   await reactWidth.press('Enter');
-  await waitForSource(project, code => /width:\s*['"]320px['"]/.test(code));
-  await reactFrame.locator('button[style*="width: 320px"]').waitFor();
+  await waitForSource(project, css => /width:\s*320px/.test(css), 'fixture.css');
+  await waitForStyles(reactButton, {"width": "320px"});
   await padding.fill('18');
   await padding.press('Enter');
-  await waitForSource(project, code => /paddingTop:\s*['"]18px['"]/.test(code));
-  await reactFrame.locator('button[style*="padding-top: 18px"]').waitFor();
+  await waitForSource(project, css => /padding-top:\s*18px/.test(css), 'fixture.css');
+  await waitForStyles(reactButton, {"padding-top": "18px"});
   await page.getByRole('button', { name: 'Consumer button', exact: true, pressed: true }).waitFor();
   assert.deepEqual(outbound, []);
   assert.deepEqual(errors, []);
@@ -185,11 +195,11 @@ try {
 
   await page.getByRole('combobox', { name: 'Display', exact: true }).click();
   await page.getByRole('option', { name: 'Flex', exact: true }).click();
-  await waitForSource(project, code => /display:\s*['"]flex['"]/.test(code));
-  await reactFrame.locator('button[style*="display: flex"]').waitFor();
+  await waitForSource(project, css => /display:\s*flex/.test(css), 'fixture.css');
+  await waitForStyles(reactButton, {"display": "flex"});
   await page.getByRole('group', { name: 'Direction', exact: true })
     .getByRole('button', { name: 'Vertical', exact: true }).click();
-  await reactFrame.locator('button[style*="flex-direction: column"]').waitFor();
+  await waitForStyles(reactButton, {"flex-direction": "column"});
   for (const [label, value, style] of [
     ['Row gap', '12', 'row-gap: 12px'],
     ['Left margin', '-4', 'margin-left: -4px'],
@@ -200,7 +210,8 @@ try {
     const field = page.getByRole('textbox', { name: label, exact: true });
     await field.fill(value);
     await field.press('Enter');
-    await reactFrame.locator(`button[style*="${style}"]`).waitFor();
+    const [property, valueInPreview] = style.split(': ');
+    await waitForStyles(reactButton, { [property]: valueInPreview });
   }
   await reactLayer.and(page.getByRole('button', { pressed: true })).waitFor();
   console.log('PASS: flex direction, gap, margin, typography, fill, and opacity persist to the live preview');
@@ -290,11 +301,12 @@ document.body.append(<section className="legacy-layout-fixture">
   await beta.click({ modifiers: ['Shift'] });
   await page.getByText('2 layers selected', { exact: true }).waitFor();
   await page.keyboard.press('Shift+A');
-  const wrapper = layoutFixture.locator('div[style*="display: flex"]');
+  const wrapper = layoutFixture.locator('[data-gl-auto-layout]');
   await wrapper.locator(':scope > p').nth(1).waitFor();
   assert.deepEqual(await wrapper.locator(':scope > p').allTextContents(), ['Alpha layer', 'Beta layer']);
   await wrapper.and(layoutFixture.locator('[data-glide-selected]')).waitFor();
-  await waitForSource(project, code => /<div\s+style=\{\{[^}]*display:\s*['"]flex['"][\s\S]*<p>Alpha layer<\/p><p>Beta layer<\/p>/.test(code));
+  await waitForSource(project, code => /<div(?=[^>]*className=)(?=[^>]*data-gl-auto-layout)[^>]*>\s*<p>Alpha layer<\/p><p>Beta layer<\/p>/.test(code));
+  await waitForStyles(wrapper, { display: 'flex', 'flex-direction': 'column' });
   assert.equal(await wrapper.getAttribute('data-gl-auto-layout'), '');
   const wrappedSource = fs.readFileSync(appFile, 'utf8');
   const removeLayout = page.getByRole('button', { name: 'Remove auto layout', exact: true });
@@ -329,7 +341,7 @@ document.body.append(<section className="legacy-layout-fixture">
   const fixtureHeading = layoutFixture.locator(':scope > p').last();
   await fixtureHeading.evaluate(el => { el.tabIndex = -1; el.focus(); });
   await page.keyboard.press('Shift+A');
-  await layoutFixture.and(reactFrame.locator('section[style*="display: flex"]')).waitFor();
+  await waitForStyles(layoutFixture, {"display": "flex"});
   assert.deepEqual(errors, []);
   console.log('PASS: Shift+A wraps adjacent siblings, selects the wrapper, and works inside the preview');
 
@@ -355,21 +367,22 @@ document.body.append(<section className="legacy-layout-fixture">
     await page.getByRole('option', { name: mode, exact: true }).click();
   }
   await chooseSize('Width', 'Fill');
-  await resizeTarget.and(reactFrame.locator('[style*="flex: 1 1 0px"]')).waitFor();
+  await waitForStyles(resizeTarget, {"flex": "1 1 0px"});
   assert.equal(await resizeTarget.evaluate(el => el.offsetWidth), 248);
   await chooseSize('Height', 'Fill');
-  await resizeTarget.and(reactFrame.locator('[style*="height: stretch"], [style*="height: 100%"]')).waitFor();
+  await waitForStyles(resizeTarget, {"height": "140px"});
   assert.equal(await resizeTarget.evaluate(el => el.offsetHeight), 140);
   await chooseSize('Width', 'Hug');
-  await resizeTarget.and(reactFrame.locator('[style*="width: fit-content"]')).waitFor();
-  const huggedWidth = await resizeTarget.evaluate(el => el.offsetWidth);
+  await waitForSource(project, css => /\.resize-target\s*\{[^}]*width:\s*fit-content/.test(css), 'fixture.css');
+  await page.getByRole('combobox', { name: 'Width mode', exact: true }).filter({ hasText: 'Hug' }).waitFor();
+  const huggedWidth = await pollPreview(() => resizeTarget.evaluate(el => el.offsetWidth), width => width > 0 && width < 100);
   assert.ok(huggedWidth > 0 && huggedWidth < 100);
   assert.equal(await resizeTarget.evaluate(el => el.offsetHeight), 140);
   await chooseSize('Width', 'Fixed');
   const fixedWidth = page.getByRole('textbox', { name: 'Width', exact: true });
   await fixedWidth.fill('120');
   await fixedWidth.press('Enter');
-  await resizeTarget.and(reactFrame.locator('[style*="width: 120px"]')).waitFor();
+  await waitForStyles(resizeTarget, {"width": "120px"});
   assert.equal(await resizeTarget.evaluate(el => el.offsetWidth), 120);
   await page.reload();
   await resizeLayer.click();
@@ -483,8 +496,9 @@ document.body.append(<section className="legacy-layout-fixture">
   await direct.and(reactFrame.locator('[style*="width: 160px"]')).waitFor();
   assert.equal(fs.readFileSync(appFile, 'utf8'), sourceBeforeResize);
   await page.mouse.up();
-  await waitForSource(project, code => /direct-edit-fixture[^>]*width:\s*['"]160px['"]/.test(code));
-  await direct.and(reactFrame.locator('[style*="height: 60px"]')).waitFor();
+  await waitForSource(project, css => /\.direct-edit-fixture\s*\{[^}]*width:\s*160px/.test(css), 'fixture.css');
+  assert.doesNotMatch(fs.readFileSync(appFile, 'utf8'), /direct-edit-fixture[^>]*width:/);
+  await waitForStyles(direct, {"height": "60px"});
 
   async function editCanvasText(value) {
     await direct.dblclick();
@@ -504,11 +518,13 @@ document.body.append(<section className="legacy-layout-fixture">
   const mode = page.getByLabel('Writeback mode');
   await mode.selectOption('staged');
   const beforeStaging = fs.readFileSync(appFile, 'utf8');
+  const beforeStagingCss = fs.readFileSync(path.join(project, 'fixture.css'), 'utf8');
   const review = page.getByRole('button', { name: 'Review changes', exact: true });
   const diff = page.getByRole('dialog', { name: 'Source changes', exact: true });
   await reactWidth.fill('210');
   await reactWidth.press('Enter');
-  await direct.and(reactFrame.locator('[style*="width: 210px"]')).waitFor();
+  await review.waitFor();
+  await waitForStyles(direct, { width: '160px' });
   await editCanvasText('Staged canvas text');
   await direct.filter({ hasText: /^Staged canvas text$/ }).waitFor();
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
@@ -519,12 +535,14 @@ document.body.append(<section className="legacy-layout-fixture">
   assert.ok(propertiesBox && propertiesBox.x + propertiesBox.width <= 320, 'Staged review must leave the header controls accessible');
   await review.click();
   await diff.getByText(/Staged canvas text/).first().waitFor();
+  await diff.getByText(/width: 210px/).first().waitFor();
   await diff.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await diff.waitFor({ state: 'hidden' });
   await page.setViewportSize(editorViewport);
   await direct.filter({ hasText: /^Edited on the canvas$/ }).waitFor();
-  await direct.and(reactFrame.locator('[style*="width: 160px"]')).waitFor();
+  await waitForStyles(direct, { width: '160px' });
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  assert.equal(fs.readFileSync(path.join(project, 'fixture.css'), 'utf8'), beforeStagingCss);
 
   await reactWidth.fill('205');
   await reactWidth.press('Enter');
@@ -534,12 +552,16 @@ document.body.append(<section className="legacy-layout-fixture">
   const applyStaging = diff.getByRole('button', { name: 'Apply changes', exact: true });
   await applyStaging.click();
   await diff.waitFor({ state: 'hidden' });
-  await waitForSource(project, code => /direct-edit-fixture[^>]*width:\s*['"]205px['"][^>]*>Save both edits<\/p>/.test(code));
+  await waitForSource(project, css => /\.direct-edit-fixture\s*\{[^}]*width:\s*205px/.test(css), 'fixture.css');
+  await waitForSource(project, code => code.includes('>Save both edits</p>'));
   await direct.filter({ hasText: /^Save both edits$/ }).waitFor();
   await mode.selectOption('instant');
   await tools.getByRole('button', { name: 'Undo', exact: true }).click();
+  await waitForSource(project, source => source === beforeStaging);
+  await waitForSource(project, css => css === beforeStagingCss, 'fixture.css');
+  await page.reload();
   await direct.filter({ hasText: /^Edited on the canvas$/ }).waitFor();
-  assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
+  await waitForStyles(direct, { width: '160px' });
   assert.deepEqual(errors, []);
   console.log('PASS: stage style and canvas text, review the actual diff, discard, and apply as one Undo step');
 
@@ -590,11 +612,18 @@ document.body.append(<section className="legacy-layout-fixture">
   await guide.waitFor();
   const guideX = Number((await guide.getAttribute('aria-label')).match(/\d+/)[0]);
   await direct.and(reactFrame.locator('[data-glide-workbench-draggable]')).waitFor();
-  const x = movingBox.x + movingBox.width / 2;
-  const y = movingBox.y + movingBox.height / 2;
-  const moveX = x + (guideX - startX) * guideScale - 3;
   const snapGuide = page.locator('.glide-canvas-snap-guide[data-axis="x"]');
   async function dragBodyToGuide() {
+    const draggable = direct.and(reactFrame.locator('[data-glide-workbench-draggable]'));
+    const rect = await pollPreview(() => draggable.evaluate(async element => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return element.isConnected && element.getBoundingClientRect().toJSON();
+    }), rect => !!rect);
+    const box = await draggable.boundingBox();
+    assert.ok(rect && box);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const moveX = x + (guideX - rect.left) * (box.width / rect.width) - 3;
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(moveX, y, { steps: 5 });
@@ -606,40 +635,46 @@ document.body.append(<section className="legacy-layout-fixture">
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await snapGuide.waitFor({ state: 'detached' });
-  await direct.and(reactFrame.locator('[style]:not([style*="translate"])')).waitFor();
+  await waitForStyles(direct, { translate: 'none' });
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
   await dragBodyToGuide();
   await page.mouse.up();
-  await waitForSource(project, code => /direct-edit-fixture[^>]*translate:\s*['"]/.test(code));
-  await direct.and(reactFrame.locator('[style*="translate:"]')).waitFor();
-  assert.ok(Math.abs(await direct.evaluate(element => element.getBoundingClientRect().left) - guideX) <= 1);
+  await waitForSource(project, css => /\.direct-edit-fixture\s*\{[^}]*translate:/.test(css), 'fixture.css');
+  const settledGuide = await pollPreview(() => direct.evaluate(element => ({
+    translate: element.style.translate, left: element.getBoundingClientRect().left,
+  })), position => position.translate === '' && Math.abs(position.left - guideX) <= 1);
+  assert.equal(settledGuide.translate, '');
+  assert.ok(Math.abs(settledGuide.left - guideX) <= 1, `Expected left ${settledGuide.left} to snap to guide ${guideX}`);
   await guide.focus();
   await page.keyboard.press('Delete');
   await guide.waitFor({ state: 'detached' });
   await tools.getByRole('button', { name: 'Undo', exact: true }).click();
-  await direct.and(reactFrame.locator('[style]:not([style*="translate"])')).waitFor();
+  await waitForStyles(direct, { translate: 'none' });
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
   assert.deepEqual(errors, []);
   console.log('PASS: dragging the element body snaps to guides, supports Escape, and saves one undoable move');
 
   await layersPanel.getByRole('button', { name: 'Edited on the canvas', exact: true }).click();
   await moveBorder.waitFor();
-  const borderBox = await moveBorder.boundingBox();
-  assert.ok(borderBox);
-  const borderX = borderBox.x + borderBox.width / 4;
-  const borderY = borderBox.y + 3;
-  assert.ok(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('glide-canvas-move-border'),
-    { x: borderX, y: borderY }));
+  const hit = await page.waitForFunction(() => {
+    const border = document.querySelector('.glide-canvas-move-border');
+    if (!border) return false;
+    const bounds = border.getBoundingClientRect();
+    const x = bounds.x + bounds.width / 4;
+    const y = bounds.y + 3;
+    return document.elementFromPoint(x, y) === border && { x, y };
+  });
+  const { x: borderX, y: borderY } = await hit.jsonValue();
   await page.mouse.move(borderX, borderY);
   await page.mouse.down();
   await page.mouse.move(borderX + 24, borderY, { steps: 5 });
   await direct.and(reactFrame.locator('[style*="translate:"]')).waitFor();
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
   await page.mouse.up();
-  await waitForSource(project, code => /direct-edit-fixture[^>]*translate:\s*['"]/.test(code));
-  await direct.and(reactFrame.locator('[style*="translate:"]')).waitFor();
+  await waitForSource(project, css => /\.direct-edit-fixture\s*\{[^}]*translate:/.test(css), 'fixture.css');
+  assert.equal(await direct.evaluate(el => el.style.translate), '');
   await tools.getByRole('button', { name: 'Undo', exact: true }).click();
-  await direct.and(reactFrame.locator('[style]:not([style*="translate"])')).waitFor();
+  await waitForStyles(direct, { translate: 'none' });
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeStaging);
   assert.deepEqual(errors, []);
   console.log('PASS: the selection border moves a layer and retains the resize and inline text entry points');
@@ -704,7 +739,7 @@ document.body.append(<section className="legacy-layout-fixture">
   assert.equal(await page.locator('.canvas-drop-line').count(), 0);
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeFlow);
   await page.mouse.up();
-  await sourceContainer.locator(':scope > div:first-child[style*="position: absolute"]').waitFor();
+  await waitForStyles(card, { position: 'absolute' });
   const absoluteRect = await card.evaluate(node => node.getBoundingClientRect().toJSON());
   assert.ok(Math.abs(absoluteRect.x - initial.x - 28) <= 2 && Math.abs(absoluteRect.y - initial.y - 14) <= 2);
   const absoluteSource = fs.readFileSync(appFile, 'utf8');
@@ -712,12 +747,14 @@ document.body.append(<section className="legacy-layout-fixture">
   await page.getByRole('option', { name: 'Auto move', exact: true }).click();
   await dragLayoutCard(sourceContainer.getByText('Stay in place', { exact: true }), .8);
   await page.mouse.up();
-  await sourceContainer.locator(':scope > div:nth-child(2)[style*="position: static"]').filter({ hasText: 'Move this card' }).waitFor();
+  await sourceContainer.locator(':scope > div:nth-child(2)').filter({ hasText: 'Move this card' }).waitFor();
+  await waitForStyles(card, { position: 'static' });
   await tools.getByRole('button', { name: 'Undo', exact: true }).click();
-  await sourceContainer.locator(':scope > div:first-child[style*="position: absolute"]').waitFor();
+  await waitForStyles(card, { position: 'absolute' });
   assert.equal(fs.readFileSync(appFile, 'utf8'), absoluteSource);
   await tools.getByRole('button', { name: 'Undo', exact: true }).click();
-  await sourceContainer.locator(':scope > div:first-child:not([style*="position: absolute"])').filter({ hasText: 'Move this card' }).waitFor();
+  await sourceContainer.locator(':scope > div:first-child').filter({ hasText: 'Move this card' }).waitFor();
+  await waitForStyles(card, { position: 'static' });
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeFlow);
   assert.deepEqual(errors, []);
   console.log('PASS: absolute mode preserves the chosen pixels, and Auto mode returns the card to flow');
@@ -810,7 +847,7 @@ document.body.append(<section className="inspector-test-grid">
   const cssSource = page.getByRole('combobox', { name: 'Edit styles in' });
   await gridLayer.click();
   await cssSource.click();
-  await page.getByRole('option', { name: '.inspector-test-grid · Base · inspector.css' }).click();
+  await page.getByRole('option', { name: '.inspector-test-grid · Base · inspector.css', exact: true }).click();
   const columns = page.getByRole('textbox', { name: 'Columns', exact: true });
   await columns.and(page.locator('input[value="repeat(3, 1fr)"]')).waitFor();
   await columns.fill('2');
@@ -818,7 +855,7 @@ document.body.append(<section className="inspector-test-grid">
   await waitForSource(project, css => css.includes('repeat(2, minmax(0, 1fr))'), 'inspector.css');
   assert.match(fs.readFileSync(inspectorCss, 'utf8'), /max-width: 600px\) \{\s*\.inspector-test-grid \{ grid-template-columns: 1fr;/);
   await cssSource.click();
-  await page.getByRole('option', { name: '.inspector-test-grid · (max-width: 600px) · inspector.css' }).click();
+  await page.getByRole('option', { name: '.inspector-test-grid · (max-width: 600px) · inspector.css', exact: true }).click();
   await columns.fill('minmax(0, 1fr)');
   await columns.press('Enter');
   await waitForSource(project, css => css.includes('grid-template-columns: minmax(0, 1fr);'), 'inspector.css');
@@ -856,12 +893,12 @@ document.body.append(<section className="inspector-test-grid">
   assert.doesNotMatch(fs.readFileSync(appFile, 'utf8'), /color: '#eeeeee'/);
   await page.getByRole('combobox', { name: 'Border style', exact: true }).click();
   await page.getByRole('option', { name: 'Dashed', exact: true }).click();
-  await renderedFirst.and(reactFrame.locator('button[style*="border-style: dashed"]')).waitFor();
+  await waitForStyles(renderedFirst, {"border-style": "dashed"});
   const lineHeight = page.getByRole('textbox', { name: 'Line height', exact: true });
   await lineHeight.fill('1.4');
   await lineHeight.press('Enter');
-  await waitForSource(project, code => /lineHeight:\s*['"]1\.4['"]/.test(code));
-  await renderedFirst.and(reactFrame.locator('button[style*="line-height: 1.4"]')).waitFor();
+  await waitForSource(project, css => /line-height:\s*1\.4/.test(css), 'inspector.css');
+  assert.equal(await renderedFirst.evaluate(el => el.style.lineHeight), '');
   await page.getByRole('textbox', { name: 'Text content', exact: true }).fill('Inspector edited');
   await page.getByRole('button', { name: 'Apply text', exact: true }).click();
   await inspectorGrid.getByRole('button', { name: 'Inspector edited', exact: true }).waitFor();
@@ -869,8 +906,8 @@ document.body.append(<section className="inspector-test-grid">
   await page.getByText('Build shadow', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Shadow X', exact: true }).fill('-3');
   await page.getByRole('button', { name: 'Apply shadow', exact: true }).click();
-  await waitForSource(project, code => /boxShadow:\s*['"]-3px 4px 12px 0px/.test(code));
-  await renderedFirst.and(reactFrame.locator('button[style*="box-shadow:"]')).waitFor();
+  await waitForSource(project, css => /box-shadow:\s*-3px 4px 12px 0px/.test(css), 'inspector.css');
+  await waitForStyles(renderedFirst, { 'box-shadow': 'rgba(0, 0, 0, 0.18) -3px 4px 12px 0px' });
   console.log('PASS: inspector writes border style, unitless line height, literal text, and shadow controls');
 
   const beforeBatch = fs.readFileSync(appFile, 'utf8');
@@ -881,10 +918,10 @@ document.body.append(<section className="inspector-test-grid">
   await batchFill.fill('#117766');
   await batchFill.press('Enter');
   for (const chip of [renderedFirst, renderedSecond]) {
-    await chip.and(reactFrame.locator('button[style*="background-color: rgb(17, 119, 102)"]')).waitFor();
+    await waitForStyles(chip, {"background-color": "rgb(17, 119, 102)"});
   }
   await tools.getByRole('button', { name: 'Undo', exact: true }).click();
-  await renderedSecond.and(reactFrame.locator('button[style*="background-color: rgb(51, 51, 51)"]')).waitFor();
+  await waitForStyles(renderedSecond, {"background-color": "rgb(51, 51, 51)"});
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeBatch, 'One undo restores both selected layers');
   assert.deepEqual(errors, []);
   console.log('PASS: right-panel inline reset follows CSS and one undo restores a two-layer edit');
@@ -894,17 +931,17 @@ document.body.append(<section className="inspector-test-grid">
   await mode.selectOption('staged');
   await batchFill.fill('#aa3300');
   await batchFill.press('Enter');
-  for (const chip of [renderedFirst, renderedSecond]) {
-    await chip.and(reactFrame.locator('button[style*="background-color: rgb(170, 51, 0)"]')).waitFor();
-  }
+  await review.waitFor();
+  await waitForStyles(renderedSecond, { 'background-color': 'rgb(51, 51, 51)' });
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeBatch);
   await review.click();
   await diff.getByRole('button', { name: 'Apply changes', exact: true }).waitFor();
+  await diff.getByText(/#aa3300/).first().waitFor();
   await diff.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await diff.waitFor({ state: 'hidden' });
-  await renderedSecond.and(reactFrame.locator('button[style*="background-color: rgb(51, 51, 51)"]')).waitFor();
+  await waitForStyles(renderedSecond, {"background-color": "rgb(51, 51, 51)"});
   assert.equal(fs.readFileSync(appFile, 'utf8'), beforeBatch);
-  console.log('PASS: staged two-layer changes preview together and discard without touching source');
+  console.log('PASS: staged two-layer changes appear together in the source diff and discard without touching source');
 
 
 

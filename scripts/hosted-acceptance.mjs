@@ -158,7 +158,7 @@ try {
   await workbenchButton.and(workbenchFrame.locator('[style*="translate:"]')).waitFor();
   assert.equal(read(), beforeMove);
   await page.mouse.up();
-  await waitForSource(code => code.includes('translate:'), 'workbench body drag');
+  await waitForSource(css => css.includes('translate:'), 'workbench body drag', 'responsive.css');
   console.log('PASS: React workbench drags the selected element across origins through the hosted bridge');
 
   const responsiveButton = workbenchFrame.getByRole('button', { name: 'Responsive button', exact: true });
@@ -175,7 +175,7 @@ try {
     await page.getByRole('option', { name: label, exact: true }).click();
   }
   await responsiveButton.click();
-  await expectTarget('Auto · Inline');
+  await expectTarget('Auto · .responsive · Base');
   assert.deepEqual(await responsiveButton.evaluate(dimensions), ['220px', '48px']);
   await setViewport('Tablet');
   await expectTarget('Auto · .responsive · (max-width: 780px)');
@@ -211,7 +211,7 @@ try {
   assert.match(read('responsive.css'), /\.responsive \{ width: 220px; height: 48px; \}/);
   assert.match(read('responsive.css'), /\.responsive \{ width: 160px; \}/);
   await setViewport('Desktop');
-  await expectTarget('Auto · Inline');
+  await expectTarget('Auto · .responsive · Base');
   assert.deepEqual(await responsiveButton.evaluate(dimensions), ['220px', '48px']);
   await setViewport('Mobile');
   await expectTarget('Auto · .responsive · (width <= 600px)');
@@ -224,7 +224,7 @@ try {
   await east.and(page.locator(':enabled')).press('Shift+ArrowRight');
   assert.equal(read('responsive.css'), beforeDraft);
   await setViewport('Desktop');
-  await expectTarget('Auto · Inline');
+  await expectTarget('Auto · .responsive · Base');
   await page.getByRole('button', { name: 'Review changes' }).click();
   const diff = page.getByRole('dialog', { name: 'Source changes' });
   await diff.getByText(/width: 160px; height: 42px;/).first().waitFor();
@@ -238,8 +238,7 @@ try {
 
   await setViewport('Mobile');
   await workbenchFrame.getByRole('button', { name: 'Overlapping rules', exact: true }).click();
-  await page.getByRole('alert').filter({ hasText: 'Several media rules match' }).waitFor();
-  assert.equal(await east.isDisabled(), true);
+  await expectTarget('Auto · New class in responsive.css');
   await source.click();
   await page.getByRole('option', { name: '.conflict-b · (width <= 600px) · responsive.css' }).click();
   await east.and(page.locator(':enabled')).press('Shift+ArrowRight');
@@ -250,7 +249,7 @@ try {
   assert.equal(read(), appBefore);
   assert.ok(read('responsive.css').includes('@media (min-width: 1200px), (orientation: portrait)'));
   assert.notEqual(read('responsive.css'), cssBefore);
-  console.log('PASS: competing selectors ask for an explicit CSS destination and keep that choice on resize');
+  console.log('PASS: an explicit choice among competing selectors stays selected on resize');
 
   const sizeButton = workbenchFrame.getByRole('button', { name: 'Responsive size modes', exact: true });
   const widthMode = page.getByRole('combobox', { name: 'Width mode', exact: true });
@@ -261,7 +260,7 @@ try {
       .and(page.locator(`input[value="${value}"]`)).waitFor();
   }
   await sizeButton.click();
-  await expectTarget('Auto · Inline');
+  await expectTarget('Auto · .size-modes · Base');
   await widthMode.filter({ hasText: 'Hug' }).waitFor();
   await expectValue('Text color', 'rgb(8, 10, 12)');
   for (const [preset, rule, margin] of [
@@ -288,7 +287,7 @@ try {
   assert.equal(read('responsive.css').split(mobileRule)[0], beforeSizeMode.split(mobileRule)[0]);
   assert.equal(read(), appBefore);
   await setViewport('Desktop');
-  await expectTarget('Auto · Inline');
+  await expectTarget('Auto · .size-modes · Base');
   await widthMode.filter({ hasText: 'Hug' }).waitFor();
   console.log('PASS: Properties shows inherited values and the same sizing controls at every width');
 
@@ -306,20 +305,42 @@ try {
   const conflictFrame = await (await conflict.elementHandle()).ownerFrame();
   await panelWidth.fill('150');
   await panelWidth.press('Enter');
-  await waitForSource(code => code.includes("width: '150px', height: '30px'"), 'Auto edits the winning inline width');
-  await conflictFrame.waitForFunction(() => getComputedStyle(document.querySelector('.inline-conflict')).width === '150px');
+  await waitForSource(css => /\.inline-conflict\s*\{[^}]*width: 150px/.test(css), 'Auto moves inline width into CSS', 'responsive.css');
+  await conflictFrame.waitForFunction(() => {
+    const element = document.querySelector('.inline-conflict');
+    return element && getComputedStyle(element).width === '150px';
+  });
+  assert.doesNotMatch(read(), /width: '140px'/);
   const widthOnly = read();
+  const widthOnlyCss = read('responsive.css');
   await margin.fill('20');
   await margin.press('Enter');
-  await waitForSource(code => code.includes("marginLeft: '20px'"), 'Auto edits the inline margin shorthand via its longhand');
-  await conflictFrame.waitForFunction(() => getComputedStyle(document.querySelector('.inline-conflict')).marginLeft === '20px');
-  assert.equal(read('responsive.css'), beforeConflict);
+  await waitForSource(css => {
+    const [base, mobile] = css.split('@media (width <= 600px)');
+    return /\.inline-conflict\s*\{[^}]*width: 140px[^}]*margin: 4px/.test(base)
+      && /\.inline-conflict\s*\{[^}]*width: 150px[^}]*margin-left: 20px/.test(mobile);
+  }, 'Auto preserves inline width and margin in Base and writes only overrides in Mobile', 'responsive.css');
+  await conflictFrame.waitForFunction(() => {
+    const element = document.querySelector('.inline-conflict');
+    if (!element) return false;
+    const style = getComputedStyle(element);
+    return [style.marginTop, style.marginRight, style.marginBottom, style.marginLeft].join(' ') === '4px 4px 4px 20px';
+  });
+  await setViewport('Desktop');
+  await conflictFrame.waitForFunction(() => {
+    const style = getComputedStyle(document.querySelector('.inline-conflict'));
+    return style.width === '140px' && style.marginLeft === '4px';
+  });
+  await setViewport('Mobile');
   const undo = page.getByRole('button', { name: 'Undo', exact: true });
   await undo.click();
-  await waitForSource(code => code === widthOnly, 'undo the inline margin edit');
+  await waitForSource(code => code === widthOnly && read('responsive.css') === widthOnlyCss, 'undo the inline margin migration');
   await undo.click();
-  await waitForSource(code => code === beforeConflictInline, 'undo the inline width edit');
-  await conflictFrame.waitForFunction(() => getComputedStyle(document.querySelector('.inline-conflict')).width === '140px');
+  await waitForSource(code => code === beforeConflictInline && read('responsive.css') === beforeConflict, 'undo the inline width migration');
+  await conflictFrame.waitForFunction(() => {
+    const element = document.querySelector('.inline-conflict');
+    return element && getComputedStyle(element).width === '140px';
+  });
   await conflict.click();
   await expectValue('Width', '140px');
   await expectValue('Left margin', '4px');
@@ -327,34 +348,31 @@ try {
   await source.click();
   await page.getByRole('option', { name: '.inline-conflict · (width <= 600px) · responsive.css', exact: true }).click();
   await east.and(page.locator(':enabled')).press('Shift+ArrowRight');
-  await page.getByRole('alert').filter({ hasText: 'Inline styles override width.' }).waitFor();
-  await panelWidth.fill('150');
-  await panelWidth.press('Enter');
-  await properties.getByRole('alert').filter({ hasText: 'Inline styles override width.' }).waitFor();
-  await margin.fill('20');
-  await margin.press('Enter');
-  await properties.getByRole('alert').filter({ hasText: 'Inline styles override margin-left.' }).waitFor();
-  assert.equal(read('responsive.css'), beforeConflict);
-  assert.equal(read(), beforeConflictInline);
-
+  await waitForSource(css => /\.inline-conflict\s*\{[^}]*width: 150px/.test(css), 'explicit CSS also moves an inline width', 'responsive.css');
+  assert.doesNotMatch(read(), /width: '140px'/);
+  await undo.click();
+  await waitForSource(code => code === beforeConflictInline && read('responsive.css') === beforeConflict, 'undo the explicit migration');
+  await conflict.click();
   await source.click();
   await page.getByRole('option', { name: 'Auto · .inline-conflict · (width <= 600px) · responsive.css', exact: true }).click();
   await height.fill('51');
   await height.press('Enter');
   await waitForSource(css => css.includes('height: 51px !important;'), 'edit an existing important declaration', 'responsive.css');
-  await expectValue('Height', '51px');
-  await conflictFrame.waitForFunction(() => getComputedStyle(document.querySelector('.inline-conflict')).height === '51px');
+  await conflictFrame.waitForFunction(() => {
+    const element = document.querySelector('.inline-conflict');
+    return element && getComputedStyle(element).height === '51px';
+  });
   assert.deepEqual(await conflict.evaluate(dimensions), ['140px', '51px']);
-  assert.equal(read(), beforeConflictInline);
-  console.log('PASS: Auto edits winning inline and important values, and explicit CSS blocks overridden writes');
+  assert.doesNotMatch(read(), /height: '30px'/);
+  console.log('PASS: Auto and explicit CSS migrate inline values, preserve shorthand sides, and edit important rules');
 
   const beforeMoveInline = read();
   const beforeMoveCss = read('responsive.css');
   const migrate = page.getByRole('button', { name: 'Move inline styles…', exact: true });
   const migration = page.getByRole('dialog', { name: 'Move inline styles', exact: true });
+  await conflict.click();
   async function reviewWidthMigration() {
     await migrate.click();
-    await migration.getByRole('checkbox', { name: 'height: 30px', exact: true }).uncheck();
     await migration.getByRole('checkbox', { name: 'margin: 4px', exact: true }).uncheck();
     await migration.getByRole('button', { name: 'Review changes', exact: true }).click();
     await migration.getByLabel('Diff for App.tsx', { exact: true }).waitFor();
@@ -370,19 +388,21 @@ try {
   await reviewWidthMigration();
   await migration.getByRole('button', { name: 'Apply migration', exact: true }).click();
   await migration.waitFor({ state: 'hidden' });
-  await waitForSource(css => css.includes('.inline-conflict { width: 140px; }'), 'migrated base width', 'responsive.css');
-  await waitForSource(code => /className="inline-conflict" style=\{\{\s*height: ['"]30px['"],\s*margin: ['"]4px['"]/.test(code), 'remove only the selected inline width');
+  await waitForSource(css => /\.inline-conflict\s*\{[^}]*width: 140px;/.test(css.split('@media (width <= 600px)')[0]),
+    'migrated base width', 'responsive.css');
+  await waitForSource(code => /className="inline-conflict" style=\{\{\s*margin: ['"]4px['"]/.test(code), 'remove only the selected inline width');
   await conflict.and(workbenchFrame.locator(':not([style*="width: 140px"])')).waitFor();
   assert.equal(await conflict.evaluate(element => getComputedStyle(element).width), '100px');
   await setViewport('Desktop');
   assert.equal(await conflict.evaluate(element => getComputedStyle(element).width), '140px');
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await waitForSource(code => code === beforeMoveInline && read('responsive.css') === beforeMoveCss, 'one Undo restores both files');
+  await conflict.and(workbenchFrame.locator('[style*="width: 140px"]')).waitFor();
   console.log('PASS: reviewed inline migration, cancellation, responsive visibility and one-step undo');
 
   await setViewport('Mobile');
   const mediaOnly = workbenchFrame.getByRole('button', { name: 'Media-only base', exact: true });
-  await mediaOnly.click();
+  await page.getByRole('complementary', { name: 'Layers panel' }).getByRole('button', { name: 'Media-only base', exact: true }).click();
   await expectTarget('Auto · .media-only · (width <= 600px)');
   await migrate.click();
   await migration.getByRole('combobox', { name: 'Base CSS rule' }).filter({ hasText: 'New base CSS rule' }).waitFor();

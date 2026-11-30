@@ -22,7 +22,7 @@ describe('StyleX source edits', () => {
     const code = fixture("const styles = stylex.create({ card: { color: 'red' } })");
     expect(sources(code)).toEqual([{
       variable: 'styles', key: 'card', createLine: 2, createColumn: 16, order: 0,
-      conditional: false, editable: true,
+      conditional: false, editable: true, dedicated: true,
     }]);
     expect(stylexSources(code, 3, 1)).toEqual([]);
     expect(stylexPropertyValues(code, sources(code)[0])).toEqual([

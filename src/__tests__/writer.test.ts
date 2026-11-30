@@ -1,5 +1,36 @@
 import { describe, expect, test } from 'vitest';
-import { findJSXElementAt, updateClassName, updateJSXText } from '../../packages/ast-writer/src/writer.js';
+import { findJSXElementAt, transformJSXBatch, updateClassName, updateJSXText } from '../../packages/ast-writer/src/writer.js';
+
+describe('append-module-class', () => {
+  const write = (input: string, key = 'card') =>
+    transformJSXBatch(input, [{ line: 2, column: input.split('\n')[1].indexOf('<section') + 1,
+      change: { type: 'append-module-class', value: { binding: 'styles', key } } }]).code;
+
+  test.each([
+    ['', 'card', 'className={styles.card}'],
+    ['', 'card-accent', /className=\{styles\[['"]card-accent['"]\]\}/],
+    [' className="a b"', 'card', 'className={`a b ${styles.card}`}'],
+    [' className={dynamic}', 'card', 'className={`${dynamic} ${styles.card}`}'],
+    [' className={dynamic + " foo"}', 'card', 'className={`${dynamic + " foo"} ${styles.card}`}'],
+    [' className={cn("a", dynamic)}', 'card', 'className={cn("a", dynamic, styles.card)}'],
+    [' className={clsx("a", dynamic)}', 'card', 'className={clsx("a", dynamic, styles.card)}'],
+    [' className={classnames("a", dynamic)}', 'card', 'className={classnames("a", dynamic, styles.card)}'],
+  ] as const)('appends idempotently to %s using key %s', (attribute, key, expected) => {
+    const input = `import styles from './Card.module.css';\nconst App = () => <section${attribute} />;`;
+    const output = write(input, key);
+    if (typeof expected === 'string') expect(output).toContain(expected);
+    else expect(output).toMatch(expected);
+    expect(write(output, key)).toBe(output);
+  });
+
+  test('refuses absent, shadowed, and type-only CSS Module bindings', () => {
+    for (const [importLine, component] of [
+      ['', 'const App = () => <section />;'],
+      ["import styles from './Card.module.css';", 'const App = (styles) => <section />;'],
+      ["import type styles from './Card.module.css';", 'const App = () => <section />;'],
+    ]) expect(() => write(importLine + '\n' + component)).toThrow(/^INVALID_TARGET:/);
+  });
+});
 
 describe('AST Write-back Engine', () => {
   test('should find a JSX opening element by coordinates', () => {

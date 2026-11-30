@@ -448,7 +448,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       flex: cs.flex,
       flexGrow: cs.flexGrow,
       alignSelf: cs.alignSelf,
-      inlineStyle: (el.getAttribute && el.getAttribute('style')) || ''
+      inlineStyle: el.getAttribute?.('style') ?? null
     };
     window.parent.postMessage({
       type: 'glide:overlay',

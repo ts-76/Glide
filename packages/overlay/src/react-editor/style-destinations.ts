@@ -1,8 +1,8 @@
-import { camelToKebab, styleStates, type InspectorRule, type StyleSources, type StyleState, type StylexStyleSource } from '@srivarsank/core';
+import { isGeneratedStylesheet, camelToKebab, styleStatePattern, baseStyleSelector as baseSelector, type InspectorRule, type StyleSources, type StylesheetCandidate, type StyleState, type StylexStyleSource } from '@srivarsank/core';
 import type { CssDestination } from './editor-model.js';
 
 export type StyleDestination =
-  | { kind: 'inline' }
+  | { kind: 'new-rule'; file: string; selector: string; media?: string | null; className?: string; alternatives?: string[]; module?: { binding: string; key: string } }
   | { kind: 'tailwind'; breakpoint?: string; state?: StyleState }
   | { kind: 'stylex'; source: StylexStyleSource; condition: { pseudo?: string; media?: string } }
   | { kind: 'css'; destination: CssDestination };
@@ -14,6 +14,8 @@ export interface DestinationContext {
   state?: StyleState;
   sources?: StyleSources;
   rules: readonly CssDestination[];
+  stylesheets?: readonly string[];
+  matchedRules?: readonly InspectorRule[];
   inlineHas(property: string): boolean;
   inlineImportant?(property: string): boolean;
   cssHas(destination: CssDestination, property: string): boolean;
@@ -89,9 +91,7 @@ export function stylexCondition(source: StylexStyleSource, property: string, wid
   return { ...(pseudo && { pseudo }), ...(media && { media }) };
 }
 
-const statePattern = new RegExp(`(?<![\\\\:]):(${styleStates.join('|')})(?![\\w-])`, 'g');
-const selectorStates = (selector: string) => [...selector.matchAll(statePattern)].map(match => match[1]);
-const baseSelector = (selector: string) => selector.replace(statePattern, '');
+const selectorStates = (selector: string) => [...selector.matchAll(styleStatePattern)].map(match => match[1]);
 function targetsState(selector: string, state: StyleState) {
   // Functional and attribute selectors can mention a state without targeting it.
   if (/[()\[\]]/.test(selector)) return false;
@@ -121,7 +121,6 @@ function activeCssRules(context: DestinationContext) {
 }
 
 export function importantCssRule(context: DestinationContext, property: string) {
-  if (context.inlineImportant?.(property)) return;
   const key = camelToKebab(property);
   return activeCssRules(context).filter(({ source }) => source.important?.includes(key)).at(-1);
 }
@@ -144,9 +143,137 @@ const shorthands: Record<string, string[]> = {
   top: ['inset'], right: ['inset'], bottom: ['inset'], left: ['inset'],
 };
 
+export const newRuleKey = (file: string) => JSON.stringify(['new-rule', file]);
+const isModule = (file: string) => /\.module\.(css|scss)$/i.test(file);
+
+function newRuleFiles(context: DestinationContext) {
+  const imports = context.sources?.stylesheets ?? [];
+  const matched = [...new Set((context.matchedRules ?? context.rules.map(({ rule }) => rule)).map(rule => rule.file))];
+  const loaded = context.stylesheets ?? [];
+  const usableGlobal = (file: string) => /\.(css|scss)$/i.test(file) && !isModule(file) && !isGeneratedStylesheet(file)
+    && !imports.some(candidate => sameFile(candidate.file, file) && candidate.reason);
+  const uniqueGlobal = (files: readonly string[]) => {
+    const usable = files.filter(usableGlobal);
+    return usable.length === 1 ? usable[0] : undefined;
+  };
+  const candidates: StylesheetCandidate[] = imports.filter(candidate => !candidate.reason && !isGeneratedStylesheet(candidate.file)
+    && (candidate.module ? !!candidate.binding : usableGlobal(candidate.file)));
+  for (const file of [...matched, ...loaded].filter(usableGlobal)) {
+    if (!candidates.some(candidate => sameFile(candidate.file, file))) candidates.push({ file, module: false });
+  }
+  const global = imports.filter(candidate => !candidate.module && usableGlobal(candidate.file)).at(-1)?.file
+    ?? uniqueGlobal(matched) ?? uniqueGlobal(loaded);
+  return { candidates, global };
+}
+
+/** Name a stylesheet like the rule labels do, adding parent folders only when names collide. */
+export function stylesheetLabel(file: string, files: readonly string[] = []) {
+  const parts = file.split(/[\\/]/).filter(Boolean);
+  const others = files.filter(other => !sameFile(other, file)).map(other => other.split(/[\\/]/).filter(Boolean));
+  for (let depth = 1; depth < parts.length; depth++) {
+    const tail = parts.slice(-depth).join('/');
+    if (!others.some(other => other.slice(-depth).join('/') === tail)) return tail;
+  }
+  return parts.join('/');
+}
+
+export function newRuleOptions(context: DestinationContext) {
+  if (!context.sources?.suggestedClass) return [];
+  const files = newRuleFiles(context).candidates.map(({ file }) => file);
+  return files.map(file => ({ value: newRuleKey(file), label: 'New class in ' + stylesheetLabel(file, files) }));
+}
+
+export function unresolvedDestination(context: DestinationContext) {
+  if (context.preferred !== 'auto') return 'Choose an available editing source.';
+  return newRuleOptions(context).length ? 'Choose a stylesheet for the new class.'
+    : "Import a stylesheet to edit this layer's styles.";
+}
+
+export function resolveNewRule(context: DestinationContext): Extract<StyleDestination, { kind: 'new-rule' }> | undefined {
+  const { sources, state, preferred } = context;
+  if (!sources?.suggestedClass) return;
+  const { candidates, global } = newRuleFiles(context);
+  const rules = context.matchedRules ?? context.rules.map(({ rule }) => rule);
+  const existingClass = sources.staticClasses.find(name => /^[a-z_][\w-]*$/i.test(name)
+    && !rules.some(rule => baseSelector(rule.selector) === '.' + name));
+  const knownFiles = [...rules.map(rule => rule.file), ...(context.stylesheets ?? [])];
+  const candidate = preferred === 'auto'
+    ? (existingClass && global ? undefined : candidates.find(candidate => candidate.module))
+      ?? candidates.find(candidate => global && sameFile(candidate.file, global))
+    : candidates.find(candidate => newRuleKey(candidate.file) === preferred
+      || knownFiles.some(file => sameFile(file, candidate.file) && newRuleKey(file) === preferred));
+  if (!candidate) return;
+  const suffix = state ? ':' + state : '';
+  if (candidate.module && candidate.binding) {
+    const key = sources.suggestedClass.moduleKey;
+    return { kind: 'new-rule', file: candidate.file, selector: '.' + key + suffix, module: { binding: candidate.binding, key },
+      ...(sources.suggestedClass.moduleAlternatives && { alternatives: sources.suggestedClass.moduleAlternatives }) };
+  }
+  const className = existingClass ?? sources.suggestedClass.className;
+  return { kind: 'new-rule', file: candidate.file, selector: '.' + className + suffix,
+    ...(!existingClass && { className,
+      ...(sources.suggestedClass.classAlternatives && { alternatives: sources.suggestedClass.classAlternatives }) }) };
+}
+
+export function dedicatedInlineDestination(context: DestinationContext, destination: StyleDestination): StyleDestination | undefined {
+  const tailwind = destination.kind === 'tailwind' ? destination : undefined;
+  const sharedVariant = tailwind && tailwindScopeOptions(context.sources).some(option =>
+    option.value === context.tailwindScope && option.variant);
+  if ((tailwind && !sharedVariant) || destination.kind === 'stylex' && destination.source.dedicated) return destination;
+  const css = destination.kind === 'css' ? destination.destination.rule : undefined;
+  const selector = css?.selector ?? (destination.kind === 'new-rule' ? destination.selector : '');
+  const base = baseSelector(selector);
+  const classes = /^\.[a-z_][\w-]*(?:\.[a-z_][\w-]*)*$/i.test(base) ? base.slice(1).split('.') : [];
+  const global = (name: string) => !!context.sources?.staticClasses.includes(name);
+  const module = (name: string, file: string) => !!context.sources?.cssModules.some(source => source.editable
+    && !source.conditional && source.local === name && sameFile(source.file, file));
+  const attached = (name: string, file: string) => isModule(file) ? module(name, file) : global(name);
+  if (css && classes.some(name => attached(name, css.file) && context.sources?.dedicatedClasses?.includes(name))) return destination;
+  if (destination.kind === 'new-rule' && (destination.className || destination.module
+    || classes.some(name => context.sources?.dedicatedClasses?.includes(name)))) return destination;
+
+  const file = css?.file ?? (destination.kind === 'new-rule' ? destination.file : undefined);
+  const condition = destination.kind === 'stylex' ? destination.condition : undefined;
+  const state = (context.state ?? tailwind?.state ?? selectorStates(selector).at(0) ?? condition?.pseudo?.slice(1)) as StyleState | undefined;
+  const fresh = { ...context, state, sources: context.sources && { ...context.sources, staticClasses: [] } };
+  const rule = (file && resolveNewRule({ ...fresh, preferred: newRuleKey(file) })) || resolveNewRule({ ...fresh, preferred: 'auto' });
+  if (!rule) return;
+
+  const candidates = classes.length ? classes : [...selector.matchAll(/\.([a-z_][\w-]*)/gi)].map(match => match[1]);
+  const matching = candidates.filter(name => attached(name, rule.file)).at(-1);
+  const name = rule.module?.key ?? rule.className;
+  const breakpoint = tailwind?.breakpoint && context.sources?.tailwind.breakpoints.find(item => item.name === tailwind.breakpoint);
+  return { ...rule, selector: '.' + name + (matching ? '.' + matching : '') + (state ? ':' + state : ''),
+    media: css?.media ?? condition?.media?.replace(/^@media\s*/i, '') ?? (breakpoint ? `(min-width: ${breakpoint.minWidth}px)` : null) };
+}
+
+/** True when removing an inline flow offset would expose another authored offset. */
+export function hasAuthoredFlowOffset(context: DestinationContext, property: 'position' | 'translate', reset: string) {
+  const defaultValue = (value: unknown) => value === reset || value === 'initial' || value === 'unset';
+  const active = (rule: InspectorRule) => (!rule.media || rule.matchesViewport || rule.matchesMedia)
+    && !selectorStates(rule.selector).length;
+  const rules = context.rules.filter(({ rule }) => active(rule));
+  return rules.some(({ source }) =>
+    (Object.hasOwn(source.declarations, property) && !defaultValue(source.declarations[property]))
+    || Object.hasOwn(source.readOnly ?? {}, property) || Object.hasOwn(source.declarations, 'all'))
+    || !!context.matchedRules?.some(rule => {
+      if (!active(rule) || !rule.cascade) return false;
+      const read = rules.find(entry => ruleKey(entry.rule) === ruleKey(rule));
+      return rule.cascade.properties.includes('all')
+        || (rule.cascade.properties.includes(property) && !Object.hasOwn(read?.source.declarations ?? {}, property));
+    })
+    || !!context.sources?.tailwind.classes.some(source => source.property === property
+      && source.className.split(':').at(-1) !== (property === 'position' ? 'static' : 'translate-none'))
+    || !!context.sources?.stylex.some(source => source.values.some(value => value.property === property
+      && [value.value, ...Object.values(value.conditions)].some(authored => authored != null && !defaultValue(authored))));
+}
+
+export function propertyShorthands(property: string) {
+  return (shorthands[property] ?? []).map(camelToKebab);
+}
+
 export function resolveStyleDestination(context: DestinationContext, property: string): StyleDestination | undefined {
   const { preferred, sources, state, width } = context;
-  const inline: StyleDestination = { kind: 'inline' };
   const breakpoint = tailwindBreakpoint(sources, width)?.name;
   const tailwind: StyleDestination = { kind: 'tailwind', breakpoint, state };
   const stylex = (source: StylexStyleSource): Extract<StyleDestination, { kind: 'stylex' }> => ({
@@ -155,24 +282,22 @@ export function resolveStyleDestination(context: DestinationContext, property: s
   const css = (destination: CssDestination): StyleDestination => ({ kind: 'css', destination });
   const scoped = context.rules.find(({ rule }) => ruleKey(rule) === preferred);
   const stylexSources = (sources?.stylex ?? []).filter(source => source.editable).sort((a, b) => b.order - a.order);
-  if (preferred === 'inline') return inline;
   if (preferred === 'tailwind') return sources?.tailwind.available ? tailwind : undefined;
   const explicitStylex = stylexSources.find(source => stylexKey(source) === preferred);
   if (explicitStylex) return stylex(explicitStylex);
   const rules = activeCssRules(context);
   const matchingCss = (rule: CssDestination) => css(cssTarget(rule, rules, state) ?? rule);
   if (scoped) return matchingCss(scoped);
-  if (preferred !== 'auto') return;
+  if (preferred !== 'auto') return resolveNewRule(context);
   const important = importantCssRule(context, property);
   if (important) return css(important);
-  if (context.inlineHas(property)) return inline;
   const variants = [breakpoint, state].filter(Boolean);
   const authoredTailwind = sources?.tailwind.classes.some(item =>
     camelToKebab(item.property) === camelToKebab(property) && (!item.variants.length
       || (item.variants.length === variants.length && item.variants.every(variant => variants.includes(variant)))));
   if (sources?.tailwind.available
       && (authoredTailwind || context.tailwindValues?.(breakpoint, state)[property] != null)) return tailwind;
-  const sets = [property, ...(shorthands[property] ?? [])].map(camelToKebab);
+  const sets = [camelToKebab(property), ...propertyShorthands(property)];
   const authoredStylex = stylexSources.map(stylex).find(destination =>
     destination.source.values.some(value => sets.includes(camelToKebab(value.property)))
       || context.stylexValues?.(destination)[property] != null);
@@ -190,12 +315,15 @@ export function resolveStyleDestination(context: DestinationContext, property: s
   if (authoredCss) return css(authoredCss);
   const baseCss = state && context.rules.filter(({ rule }) => (!rule.media || rule.matchesViewport)
     && !selectorStates(rule.selector).length).filter(setsProperty).at(-1);
-  if (baseCss) return matchingCss(baseCss);
+  if (baseCss && cssTarget(baseCss, rules, state)) return matchingCss(baseCss);
   if (sources?.tailwind.available) return tailwind;
   if (stylexSources[0]) return stylex(stylexSources[0]);
   const fallback = defaultCssRule(rules) ?? (state && defaultCssRule(context.rules.filter(({ rule }) => !selectorStates(rule.selector).length)))
-    ?? moduleBaseRule(sources, rules);
-  return fallback ? matchingCss(fallback) : inline;
+    ?? moduleBaseRule(sources, rules)
+    ?? context.rules.filter(({ rule }) => !rule.media && !selectorStates(rule.selector).length
+      && sources?.staticClasses?.some(name => rule.selector === '.' + name)).at(-1);
+  const target = fallback && cssTarget(fallback, rules, state);
+  return target ? css(target) : resolveNewRule(context);
 }
 
 /** A CSS module class is the element's own stylesheet, so a new property goes to its base rule. */
@@ -207,7 +335,6 @@ export function moduleBaseRule(sources: StyleSources | undefined, rules: readonl
 
 export function destinationReadOnly(destination: StyleDestination | undefined, property: string, state?: StyleState) {
   if (!destination) return 'Choose an available editing source.';
-  if (destination.kind === 'inline' && state) return 'Inline styles cannot target :' + state + '.';
   if (destination.kind === 'css') {
     const { rule, source } = destination.destination;
     if (state && !targetsState(rule.selector, state)) return 'No authored :' + state + ' rule is available for this source.';
@@ -228,21 +355,47 @@ function sameFile(left: string, right: string) {
 
 export const isGeneratedRuleError = (reason: string) => reason.startsWith('GENERATED_RULE:');
 
-/** Replace compiled module selectors with their authored counterparts. */
+/** Expose authored module targets while retaining unmatched compiled rules for cascade checks. */
 export function authoredCssRules(previewRules: readonly InspectorRule[], sources: StyleSources | undefined, width: number) {
   const modules = sources?.cssModules.filter(source => source.rules.length) ?? [];
-  return [
-    ...previewRules.filter(rule => !rule.generated && !modules.some(source => sameFile(source.file, rule.file)
-      && (rule.selector === source.selector || rule.selector.split(/[^\w-]+/).some(name =>
-        name.split(/[_-]+/).includes(source.local))))),
-    ...modules.flatMap(source => source.rules.map(({ media }) => {
-      const matchesViewport = media && (matchesStyleWidth(media, width) || previewRules.some(rule =>
-        rule.matchesViewport && rule.media === media && sameFile(source.file, rule.file)));
-      return {
-        rule: { file: source.file, selector: source.selector, media,
-          ...(matchesViewport ? { matchesViewport: true as const } : {}) },
-        disabled: source.editable ? undefined : source.reason ?? 'This CSS module source is read-only.',
-      };
-    })),
-  ].map(candidate => 'rule' in candidate ? candidate : { rule: candidate, disabled: undefined });
+  type Candidate = { rule: InspectorRule; disabled?: string; cascadeOnly?: true };
+  const authored = new Map<string, Candidate>();
+  for (const source of modules) {
+    if (isGeneratedStylesheet(source.file)) continue;
+    for (const { media, selector = source.selector } of source.rules) {
+      const matchesViewport = media && matchesStyleWidth(media, width);
+      const rule: InspectorRule = { file: source.file, selector, media, ...(matchesViewport && { matchesViewport: true }) };
+      authored.set(ruleKey(rule), { rule, disabled: source.editable ? undefined : source.reason ?? 'This CSS module source is read-only.' });
+    }
+  }
+
+  function matchesModuleSelector(compiled: string, selector: string) {
+    if (compiled === selector) return true;
+    const compound = /^((?:\.[\w-]+)+)(:[\w-]+)?$/;
+    const actual = compound.exec(compiled);
+    const local = compound.exec(selector);
+    if (!actual || !local || actual[2] !== local[2]) return false;
+    const classes = actual[1].slice(1).split('.');
+    const names = local[1].slice(1).split('.');
+    return classes.length === names.length && names.every((name, index) => classes[index] === name
+      || new RegExp('(?:^|[_-])' + name + '(?:[_-]|$)').test(classes[index]));
+  }
+
+  const result: Candidate[] = [];
+  for (const rule of previewRules) {
+    if (rule.generated || isGeneratedStylesheet(rule.file)) continue;
+    if (!isModule(rule.file)) {
+      result.push({ rule });
+      continue;
+    }
+    const matches = [...authored].filter(([, candidate]) => sameFile(candidate.rule.file, rule.file)
+      && candidate.rule.media?.replace(/\s+/g, '') === rule.media?.replace(/\s+/g, '')
+      && matchesModuleSelector(rule.selector, candidate.rule.selector));
+    if (matches.length === 1) {
+      const [key, candidate] = matches[0];
+      authored.delete(key);
+      result.push({ ...candidate, rule: { ...rule, ...candidate.rule } });
+    } else if (rule.cascade) result.push({ rule, cascadeOnly: true });
+  }
+  return [...result, ...authored.values()];
 }

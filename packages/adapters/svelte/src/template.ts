@@ -52,6 +52,9 @@ function staticAttribute(node: any, name: string): { attribute: any; value: stri
   if (node.attributes.some((item: any) => item.type === 'SpreadAttribute')) {
     throw new Error(`UNSUPPORTED_OPERATION: ${name} may come from a spread attribute.`);
   }
+  if (name === 'style' && node.attributes.some((item: any) => item.type === 'StyleDirective')) {
+    throw new Error('UNSUPPORTED_OPERATION: Preserve the dynamic Svelte style directive in source.');
+  }
   const matches = node.attributes.filter((item: any) => item.type === 'Attribute' && item.name === name);
   if (matches.length > 1) throw new Error('UNSUPPORTED_OPERATION: Duplicate attributes are ambiguous.');
   const attribute = matches[0];
@@ -63,11 +66,16 @@ function staticAttribute(node: any, name: string): { attribute: any; value: stri
   return { attribute, value: parts.map((part: any) => part.data).join('') };
 }
 
-function setAttribute(code: string, line: number, column: number, name: string, next: (current: string) => string): string {
+function setAttribute(code: string, line: number, column: number, name: string, next: (current: string) => string | null): string {
   const node = target(code, line, column);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(node, name);
-  const text = `${name}="${escape(next(current?.value ?? ''))}"`;
+  const previous = current?.value ?? '';
+  const value = next(previous);
+  if (value === previous) return code;
+  if (value === null) return current
+    ? replace(code, code.slice(0, current.attribute.start).trimEnd().length, current.attribute.end, '') : code;
+  const text = `${name}="${escape(value)}"`;
   if (current) return replace(code, current.attribute.start, current.attribute.end, text);
   const offset = node.start + 1 + node.name.length;
   return replace(code, offset, offset, ' ' + text);
@@ -86,6 +94,15 @@ export function readSvelteClassAt(code: string, line: number, column: number): s
 
 export function setSvelteClassAt(code: string, line: number, column: number, classes: string): string {
   return setAttribute(code, line, column, 'class', () => classes);
+}
+
+export function readSvelteStyleAt(code: string, line: number, column: number): string | null {
+  const node = target(code, line, column);
+  return node ? staticAttribute(node, 'style')?.value ?? '' : null;
+}
+
+export function editSvelteStyleAt(code: string, line: number, column: number, edit: (style: string) => string | null): string {
+  return setAttribute(code, line, column, 'style', edit);
 }
 
 export function setSvelteStyleAt(code: string, line: number, column: number, styles: Record<string, string>): string {

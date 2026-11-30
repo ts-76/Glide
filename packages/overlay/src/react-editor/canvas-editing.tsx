@@ -116,6 +116,10 @@ function InsertCanvas({ editor, tool, scale, moveMode }: {
   </div>;
 }
 
+function movesInRule(scope: StyleScope) {
+  return !!scope.destination && (scope.preferred !== 'auto' || !!scope.destination.rule.media);
+}
+
 export function CanvasEditing({ editor, snapshot, scale, viewportWidth, viewportHeight, moveMode, styleScope, guides = noGuides }: {
   editor: EditorSession;
   snapshot: ReturnType<EditorSession['getSnapshot']>;
@@ -134,7 +138,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportWidth, viewport
   const [landing, setLanding] = useState<CanvasLanding | null>(null);
   const [alignment, setAlignment] = useState<Partial<Point>>({});
   const canEdit = !snapshot.insertTool && !styleScope.state && styleScope.canvasReady
-    && (styleScope.preferred === 'auto' || styleScope.preferred === 'inline' || !!styleScope.destination) && styleScope.ready && styleScope.width === viewportWidth && canEditCanvasSelection(snapshot, selection);
+    && styleScope.ready && styleScope.width === viewportWidth && canEditCanvasSelection(snapshot, selection);
   const rect = selection?.rect;
   const hasHandles = snapshot.sourceReady && selection?.sharedInstances === 1;
   const translate = parseTranslate(selection?.styles.translate);
@@ -185,8 +189,12 @@ export function CanvasEditing({ editor, snapshot, scale, viewportWidth, viewport
     if (!Object.keys(styles).length || liveScope.current !== scope || !canEditCanvasSelection(editor.getSnapshot(), target)) return;
     editor.reportActionError(null);
     try {
-      if (scope.destination) await editor.writeCssStyles(target, scope.destination, styles);
-      else await editor.writeStyles(target, styles);
+      await editor.writeDestinationStyles(target, {
+        ...scope, rules: scope.destinations,
+        cssHas(destination, property) {
+          return editor.cssHas(destination, property);
+        },
+      }, styles);
     } catch (error) {
       editor.reportActionError((error instanceof Error ? error.message : 'Glide could not update the layer.').replace(/^[A-Z_]+: /, ''));
     }
@@ -253,7 +261,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportWidth, viewport
     if (!resize || resize.pointerId !== event.pointerId) return;
     if (!resize.preview && !Object.keys(editAt(resize, event).styles).length) return;
     resize.preview = editAt(resize, event, true);
-    if (!('direction' in resize.gesture) && !resize.styleScope.destination) {
+    if (!('direction' in resize.gesture) && !movesInRule(resize.styleScope)) {
       if (resize.mode === 'auto' && resize.layerMove === undefined) resize.layerMove = editor.prepareLayerMove(resize.target.instanceId);
       resize.point = dragPoint(resize, event);
     }
@@ -285,7 +293,7 @@ export function CanvasEditing({ editor, snapshot, scale, viewportWidth, viewport
       editor.selectCanvasPoint(currentPoint, !!drag.isShift);
       return;
     }
-    if (!point || (drag.styleScope.destination && drag.mode === 'auto')) {
+    if (!point || (movesInRule(drag.styleScope) && drag.mode === 'auto')) {
       await save(drag.target, styles, drag.styleScope);
       return;
     }

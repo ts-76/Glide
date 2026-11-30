@@ -1,4 +1,4 @@
-import { MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type SourcePreviewFile, type StylexChange, type StyleState, type SourcePreviewResult } from '@srivarsank/core';
+import { MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type AppendModuleClassChange, type SourcePreviewFile, type StylexChange, type StyleState, type SourcePreviewResult } from '@srivarsank/core';
 
 type Variant = { group: string; option: string };
 
@@ -8,11 +8,12 @@ export interface StagedEdit {
   line: number;
   column: number;
   hash?: string | null;
-  change: { type: 'style'; value: Record<string, string>; authoringRepresentation: 'inline' }
-    | { type: 'style'; value: Record<string, string>; authoringRepresentation: 'tailwind'; breakpoint?: string; pseudoState?: StyleState; variant?: Variant }
+  newRuleFile?: string;
+  change: { type: 'style'; value: Record<string, string>; authoringRepresentation: 'tailwind'; breakpoint?: string; pseudoState?: StyleState; variant?: Variant }
     | StylexChange
+    | AppendModuleClassChange
     | { type: 'remove-style'; value: string[]; removeEmptyAttribute?: boolean }
-    | { type: 'css-rule'; value: { selector: string; media: string | null; property: string; value: string | null; moveToEnd?: boolean; createBase?: boolean } }
+    | { type: 'css-rule'; value: { selector: string; media: string | null; property: string; value: string | null; moveToEnd?: boolean; important?: boolean; createBase?: boolean; createScoped?: boolean; baseOf?: { selector: string; media: string | null } } }
     | { type: 'append-class'; value: string }
     | { type: 'text'; value: string; wholeLiteral?: boolean };
 }
@@ -58,10 +59,7 @@ export function createStagedChanges(options: {
   function show(draft: Draft) {
     const { change } = draft.edit;
     for (const target of draft.targets) {
-      if (change.type === 'style' && change.authoringRepresentation === 'inline') {
-        options.postToPreview({ type: 'glide:preview-style', sourceId: target.source, instanceId: target.instanceId,
-          styles: change.value, channel: 'staged' });
-      } else if (change.type === 'text') {
+      if (change.type === 'text') {
         options.postToPreview({ type: 'glide:optimistic-text', source: target.source, instanceId: target.instanceId,
           value: change.value, channel: 'staged', previousValue: target.originalText });
         // previousValue describes an inline edit already in the DOM. A new frame has its own baseline.
@@ -76,7 +74,9 @@ export function createStagedChanges(options: {
       ? [change.value.selector, change.value.media, change.value.property]
       : change.type === 'style' && change.authoringRepresentation === 'tailwind'
         ? ['tailwind', change.breakpoint, change.pseudoState, change.variant?.group, change.variant?.option]
-        : change.type === 'stylex' ? [change.variable, change.key, change.condition?.pseudo, change.condition?.media] : [];
+        : change.type === 'stylex' ? [change.variable, change.key, change.condition?.pseudo, change.condition?.media]
+          : change.type === 'append-class' ? [change.value]
+            : change.type === 'append-module-class' ? [change.value.binding, change.value.key] : [];
     return JSON.stringify([edit.file, edit.line, edit.column, kind, ...scope]);
   }
 
@@ -84,7 +84,6 @@ export function createStagedChanges(options: {
     if (state.mode !== 'staged' || state.applying) throw new Error('Wait for the staged save to finish.');
     const next = new Map(drafts);
     const affected = new Set<string>();
-    const clearTargets = new Map<string, PreviewTarget>();
     for (const { edit, target } of entries) {
       for (const draft of next.values()) {
         if (draft.edit.file === edit.file && draft.edit.expectedDigest !== edit.expectedDigest) {
@@ -101,26 +100,19 @@ export function createStagedChanges(options: {
         if (existing?.edit.change.type === 'style') {
           nextChange = { ...change, value: { ...existing.edit.change.value, ...change.value } };
         }
-      } else if (change.type === 'style' || change.type === 'remove-style') {
-        const properties = change.type === 'style' ? Object.keys(change.value) : change.value;
-        const opposite = keyOf(edit, change.type === 'style' ? 'remove-style' : 'style');
-        const prior = next.get(opposite);
-        if (prior?.edit.change.type === 'style') {
-          for (const preview of prior.targets) clearTargets.set(preview.instanceId, preview);
-          affected.add(opposite);
-          const value = Object.fromEntries(Object.entries(prior.edit.change.value).filter(([name]) => !properties.includes(name)));
-          if (Object.keys(value).length) next.set(opposite, { ...prior, edit: { ...prior.edit, change: { ...prior.edit.change, value } } });
-          else next.delete(opposite);
-        } else if (prior?.edit.change.type === 'remove-style') {
-          const value = prior.edit.change.value.filter(name => !properties.includes(name));
-          if (value.length) next.set(opposite, { ...prior, edit: { ...prior.edit, change: { ...prior.edit.change, value } } });
-          else next.delete(opposite);
-        }
-        if (change.type === 'style' && existing?.edit.change.type === 'style') {
-          nextChange = { ...change, value: { ...existing.edit.change.value, ...change.value } };
-        } else if (change.type === 'remove-style' && existing?.edit.change.type === 'remove-style') {
-          nextChange = { ...change, value: [...new Set([...existing.edit.change.value, ...change.value])] };
-        }
+      } else if (change.type === 'remove-style' && existing?.edit.change.type === 'remove-style') {
+        nextChange = { ...change, value: [...new Set([...existing.edit.change.value, ...change.value])] };
+      } else if (change.type === 'css-rule' && existing?.edit.change.type === 'css-rule') {
+        nextChange = { ...change, value: { ...change.value,
+          ...(existing.edit.change.value.createBase && { createBase: true, baseOf: existing.edit.change.value.baseOf }),
+          ...(existing.edit.change.value.createScoped && { createScoped: true }),
+          ...(existing.edit.change.value.moveToEnd && { moveToEnd: true }),
+          ...(existing.edit.change.value.important && { important: true }),
+        } };
+      } else if (change.type === 'css-rule' && (change.value.createBase || change.value.createScoped)
+          && [...next.values()].some(({ edit: draft }) => draft.file === edit.file && draft.change.type === 'css-rule'
+            && draft.change.value.selector === change.value.selector && draft.change.value.media === change.value.media)) {
+        nextChange = { ...change, value: { ...change.value, createBase: undefined, createScoped: undefined, baseOf: undefined } };
       }
       const targets = existing?.targets.filter(item => item.instanceId !== target?.instanceId) ?? [];
       next.set(key, { edit: { ...edit, change: nextChange }, targets: target ? [...targets, { ...target }] : targets });
@@ -136,11 +128,6 @@ export function createStagedChanges(options: {
     if (new TextEncoder().encode(JSON.stringify(edits)).byteLength > 128 * 1024) {
       throw new Error('Review the current draft before staging more text or styles.');
     }
-    // A reset has no live CSSOM equivalent when a shorthand is involved.
-    // Remove any draft override for the layer, then replay its remaining styles.
-    for (const target of clearTargets.values()) {
-      options.postToPreview({ type: 'glide:clear-preview', sourceId: target.source, instanceId: target.instanceId, channel: 'staged' });
-    }
     drafts.clear();
     for (const [key, draft] of next) {
       drafts.set(key, draft);
@@ -151,6 +138,23 @@ export function createStagedChanges(options: {
 
   async function stage(edit: StagedEdit, target: PreviewTarget) {
     stageMany([{ edit, target }]);
+  }
+
+  function newRuleNames(ref: Pick<StagedEdit, 'file' | 'line' | 'column'>, stylesheet: string, module: boolean) {
+    const used = new Set<string>();
+    let own: string | undefined;
+    for (const { edit } of drafts.values()) {
+      const { change } = edit;
+      if (!edit.newRuleFile || (module ? change.type !== 'append-module-class' || edit.newRuleFile !== stylesheet
+        : change.type !== 'append-class')) continue;
+      const name = change.type === 'append-class' ? change.value
+        : change.type === 'append-module-class' ? change.value.key : undefined;
+      if (!name) continue;
+      if (edit.file === ref.file && edit.line === ref.line && edit.column === ref.column
+          && edit.newRuleFile === stylesheet) own = name;
+      else used.add(name);
+    }
+    return { own, used };
   }
 
   function cssValues(file: string, selector: string, media: string | null) {
@@ -169,8 +173,7 @@ export function createStagedChanges(options: {
     for (const draft of drafts.values()) {
       if (draft.edit.file !== edit.file || draft.edit.line !== edit.line || draft.edit.column !== edit.column) continue;
       const { change } = draft.edit;
-      if (change.type === 'style' && change.authoringRepresentation === 'inline') Object.assign(values, change.value);
-      else if (change.type === 'remove-style') for (const property of change.value) values[property] = null;
+      if (change.type === 'remove-style') for (const property of change.value) values[property] = null;
     }
     return values;
   }
@@ -219,7 +222,7 @@ export function createStagedChanges(options: {
     const pending: Review = { status: 'loading' };
     update({ review: pending });
     try {
-      const result = await options.requestPreview([...drafts.values()].map(draft => draft.edit));
+      const result = await options.requestPreview([...drafts.values()].map(({ edit: { newRuleFile: _, ...edit } }) => edit));
       if (state.review !== pending) return;
       update({ review: result.success ? { status: 'ready', files: result.files } : { status: 'error', error: result.error } });
     } catch (error) {
@@ -233,7 +236,7 @@ export function createStagedChanges(options: {
 
   async function apply() {
     if (state.applying || state.review.status !== 'ready' || !state.review.files.length) return;
-    const edits = [...drafts.values()].map(draft => draft.edit);
+    const edits = [...drafts.values()].map(({ edit: { newRuleFile: _, ...edit } }) => edit);
     update({ applying: true });
     try {
       await options.apply(edits);
@@ -252,7 +255,7 @@ export function createStagedChanges(options: {
     setMode(mode: Mode) {
       if (!drafts.size && !state.applying) update({ mode });
     },
-    stage, stageMany, cssValues, inlineValues, stylexValues, tailwindValues, review, apply, replay,
+    stage, stageMany, newRuleNames, cssValues, inlineValues, stylexValues, tailwindValues, review, apply, replay,
     discard() {
       if (!state.applying && drafts.size) clear(false);
     },

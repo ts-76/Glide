@@ -1,11 +1,11 @@
-import { camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type ComponentOwner, type InspectorRule, type EditorShortcut, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement, type StyleSources, type StyleState } from '@srivarsank/core';
+import { baseStyleSelector as baseSelector, camelToKebab, editorShortcut, trustedWindowMessage, MAX_STAGED_FILES, MAX_STAGED_OPERATIONS, type ComponentOwner, type InspectorRule, type EditorShortcut, type SourcePreviewResult, type WorkbenchDrag, type CanvasPlacement, type StyleSources, type StyleState } from '@srivarsank/core';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceMapping, type SelectionRemap } from '../source-mapping.js';
-import { authoredCssRules, isGeneratedRuleError, destinationReadOnly, importantCssRule, resolveStyleDestination, tailwindScopeOptions, defaultTailwindScope, type DestinationContext } from './style-destinations.js';
+import { authoredCssRules, isGeneratedRuleError, destinationReadOnly, dedicatedInlineDestination, hasAuthoredFlowOffset, newRuleKey, resolveNewRule, resolveStyleDestination, unresolvedDestination, type StyleDestination, tailwindScopeOptions, defaultTailwindScope, type DestinationContext } from './style-destinations.js';
 import type { EditorConfig } from '../editor-html.js';
 import { canReparentLayer } from './layer-reorder.js';
 import { createStagedChanges, type StagedEdit } from './staged.js';
-import { declarationProperties, inlineDeclarations, inlineOverrides } from './style-cascade.js';
+import { assertMigrationCascade, authoredInlineDeclarations, declarationProperties, equivalentProperties, expandedInlineValues, inlineDeclarations, inlineOverrides, kebabToCamel, overlappingInlineDeclarations } from './style-cascade.js';
 import {
   canEditCanvasSelection, canInsert, insertTools, layerPath, layerShape, structureActions,
   type CssDestination, type EditorSnapshot, type InlineMigrationDestination, type InsertTool, type InspectorSource, type Layer, type LayerDropPosition,
@@ -562,20 +562,6 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     }
   }
 
-  async function writeStyles(target: Selection, styles: Partial<Record<StyleProperty, string>>) {
-    validateStyles(styles);
-    return editProperties(target, { type: 'style', value: styles, authoringRepresentation: 'inline' }, () => {
-      const selection = snapshot.selection;
-      if (selection?.instanceId === target.instanceId) {
-        const sizing = { ...selection.sizing };
-        for (const key of ['width', 'height', 'flexGrow', 'flexBasis'] as const) {
-          if (styles[key] !== undefined) sizing[key] = styles[key];
-        }
-        update({ selection: { ...selection, sizing, styles: { ...selection.styles, ...styles } } });
-      }
-    });
-  }
-
   async function styleRules(instanceId: string, signal?: AbortSignal) {
     const { rules, stylesheets } = await readInspector('preview', { type: 'glide:inspector-rules', instanceId }, signal);
     return {
@@ -614,7 +600,8 @@ export function createEditorSession(config: EditorConfig, location: Location) {
   }
 
   async function readAuthoredCssRules(rules: InspectorRule[], sources: StyleSources | undefined, width: number, signal?: AbortSignal) {
-    const entries = await Promise.all(authoredCssRules(rules, sources, width).map(async ({ rule, disabled }) => {
+    const entries = await Promise.all(authoredCssRules(rules, sources, width).map(async ({ rule, disabled, cascadeOnly }) => {
+      if (cascadeOnly) return { rule, cascadeOnly };
       if (disabled) return { rule, reason: disabled };
       try {
         return { rule, destination: await readCssRule(rule, signal) };
@@ -628,22 +615,28 @@ export function createEditorSession(config: EditorConfig, location: Location) {
   }
 
   async function readStyleSources(target: Selection, signal?: AbortSignal) {
-    const { file, line, column, expectedDigest } = selectedEdit(target);
+    const { file, line, column, expectedDigest, hash } = selectedEdit(target);
     const revision = snapshot.styleRulesRevision;
-    const owners = target.owners?.map(owner => {
+    const sources = await inspectStyleSources({ file, line, column, expectedDigest, hash }, target.owners, signal);
+    const current = selectedEdit(target);
+    if ((sources.editScopes && (revision !== snapshot.styleRulesRevision
+          || JSON.stringify(target.owners) !== JSON.stringify(snapshot.selection?.owners)))
+        || current.expectedDigest !== expectedDigest || current.file !== file || current.line !== line || current.column !== column) {
+      throw new Error('Glide could not read the current style sources.');
+    }
+    if (sources.editScopes) scopeRevisions.set(sources, revision);
+    return sources;
+  }
+
+  async function inspectStyleSources(ref: ElementEditRef, componentOwners?: ComponentOwner[], signal?: AbortSignal) {
+    const { file, line, column, expectedDigest } = ref;
+    const owners = componentOwners?.map(owner => {
       const ref = sourceRef(owner.source);
       return { name: owner.name, props: owner.props, ...ref, expectedDigest: ref && digests.get(ref.file) || undefined };
     });
     const { sources } = await readInspector('server', { type: 'inspect-style-sources', file, line, column, expectedDigest,
       ...(owners?.length && { owners }) }, signal);
-    const current = selectedEdit(target);
-    if (!sources || (sources.editScopes && (revision !== snapshot.styleRulesRevision
-          || JSON.stringify(target.owners) !== JSON.stringify(snapshot.selection?.owners)))
-        || sources.digest !== expectedDigest || current.expectedDigest !== expectedDigest
-        || current.file !== file || current.line !== line || current.column !== column) {
-      throw new Error('Glide could not read the current style sources.');
-    }
-    if (sources.editScopes) scopeRevisions.set(sources, revision);
+    if (!sources || sources.digest !== expectedDigest) throw new Error('Glide could not read the current style sources.');
     return sources;
   }
 
@@ -685,42 +678,259 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     return ref ? staged.stylexValues(ref, destination.source, destination.condition) : {};
   }
 
-  async function writeDestinationStyles(target: Selection, context: DestinationContext, styles: Partial<Record<StyleProperty, string>>) {
+  type ElementEditRef = ReturnType<typeof selectedEdit>;
+  type Styles = Partial<Record<StyleProperty, string>>;
+  type NewRule = Extract<StyleDestination, { kind: 'new-rule' }>;
+
+  async function readAutoStyleContext(ref: ElementEditRef, instanceId: string, width: number, readSources = inspectStyleSources(ref)) {
+    const [sources, preview] = await Promise.all([readSources, styleRules(instanceId)]);
+    const entries = await readAuthoredCssRules(preview.rules, sources, width);
+    const rules = entries.flatMap(entry => entry.destination ? [entry.destination] : []);
+    return {
+      preferred: 'auto', width, sources, rules, stylesheets: preview.stylesheets,
+      matchedRules: entries.map(entry => entry.rule),
+      inlineHas: () => false,
+      cssHas,
+    } satisfies DestinationContext;
+  }
+
+  async function structureStyleTarget(ref: ElementEditRef, instanceId: string) {
+    const [sources, preview] = await Promise.all([inspectStyleSources(ref), styleRules(instanceId)]);
+    if (sources.tailwind.available) return { kind: 'tailwind' } as const;
+    const matchedRules = authoredCssRules(preview.rules, sources, frame?.clientWidth ?? 0).map(({ rule }) => rule);
+    const rule = resolveNewRule({
+      preferred: 'auto', width: frame?.clientWidth ?? 0, sources: { ...sources, staticClasses: [] },
+      rules: [], matchedRules, stylesheets: preview.stylesheets, inlineHas: () => false, cssHas: () => false,
+    });
+    if (!rule) throw new Error('Import a stylesheet to insert layers here.');
+    return { kind: 'stylesheet', file: rule.file } as const;
+  }
+
+  function ruleInsertion(context: DestinationContext, source: InspectorSource, rule: NewRule) {
+    const media = rule.media?.replace(/^@media\s*/i, '').replace(/\s+/g, '');
+    const base = baseSelector(rule.selector);
+    const baseOffset = base !== rule.selector && context.rules.find(candidate =>
+      canonical(candidate.rule.file) === canonical(rule.file) && candidate.rule.selector === base
+      && candidate.rule.media === null)?.source.ruleOffset;
+    const offsets = source.insertionOffsets;
+    const offset = media ? offsets?.media.find(entry => entry.condition.replace(/\s+/g, '') === media)?.offset
+      ?? (offsets && Number.MAX_SAFE_INTEGER)
+      : typeof baseOffset === 'number' ? baseOffset + 1 : offsets?.base;
+    return { file: rule.file, offset };
+  }
+
+  async function stylesheetSource(file: string) {
+    const { styles } = await readInspector('server', { type: 'inspect-stylesheet', file });
+    if (!styles) throw new Error('Glide could not read this stylesheet.');
+    aliases.set(normalize(file), normalize(styles.file));
+    return styles;
+  }
+
+  function cssEdit(source: InspectorSource, selector: string, media: string | null, property: string, value: string,
+    options?: { createBase?: boolean; createScoped?: boolean; moveToEnd?: boolean; important?: boolean; baseOf?: { selector: string; media: string | null } }): StagedEdit {
+    return { file: source.file, expectedDigest: source.digest, line: 1, column: 1,
+      change: { type: 'css-rule', value: { selector, media, property, value, ...options } } };
+  }
+
+  function removeInline(ref: ElementEditRef, keys: string[]): StagedEdit {
+    return { ...ref, change: { type: 'remove-style', value: keys, removeEmptyAttribute: true } };
+  }
+
+  async function inspectInline(ref: ElementEditRef, inlineStyle?: string) {
+    const { styles } = await readInspector('server', { type: 'inspect-inline-styles', ...ref });
+    if (!styles || styles.digest !== ref.expectedDigest) throw new Error('Glide could not read the element’s inline styles.');
+    return authoredInlineDeclarations(styles.declarations, inlineStyle);
+  }
+
+  async function destinationEdits(ref: ElementEditRef, context: DestinationContext, styles: Styles,
+    inline: Awaited<ReturnType<typeof inspectInline>>, target?: Selection, created?: Map<string, NewRule>, restoreFlow = false): Promise<StagedEdit[]> {
     const properties = Object.keys(styles);
-    if (!properties.length) return;
-    if (context.sources && selectedEdit(target).expectedDigest !== context.sources.digest) {
+    if (!properties.length) return [];
+    validateStyles(styles);
+    if (context.sources && ref.expectedDigest !== context.sources.digest) {
       throw new Error('The style sources changed. Wait for Properties to refresh.');
     }
-    const destination = resolveStyleDestination(context, properties[0]);
-    if (snapshot.stagedMode && target.sharedInstances !== 1 && (destination?.kind !== 'tailwind' || !context.sources?.editScopes)) {
+    const routing = restoreFlow && context.sources
+      ? { ...context, sources: { ...context.sources, stylex: [] } } : context;
+    let destination = resolveStyleDestination(routing, properties[0]);
+    if (!destination) throw new Error(unresolvedDestination(context));
+    if (snapshot.stagedMode && target && target.sharedInstances !== 1
+        && (destination.kind !== 'tailwind' || !context.sources?.editScopes)) {
       throw new Error('Use Instant to edit layers that share this source.');
+    }
+    const moving = inline.length ? overlappingInlineDeclarations(inline, properties) : [];
+    const original = destination;
+    const requiresDedicated = moving.length > 0 || restoreFlow;
+    if (requiresDedicated) {
+      destination = dedicatedInlineDestination(context, destination);
+      if (!destination) throw new Error('Choose an authored stylesheet for this layer’s styles.');
     }
     for (const property of properties) {
       const reason = destinationReadOnly(destination, property, context.state);
       if (reason) throw new Error(reason);
-      if (destination?.kind === 'inline' && importantCssRule(context, property)) {
-        throw new Error(`An authored !important rule overrides inline ${camelToKebab(property)}.`);
+    }
+    const edited = new Set(properties.map(camelToKebab));
+    const scoped = destination.kind === 'tailwind' ? !!(destination.breakpoint || destination.state)
+      : destination.kind === 'stylex' ? !!(destination.condition.media || destination.condition.pseudo)
+        : destination.kind === 'css' ? !!destination.destination.rule.media
+          || baseSelector(destination.destination.rule.selector) !== destination.destination.rule.selector
+          : !!destination.media || baseSelector(destination.selector) !== destination.selector;
+    const preserve = scoped ? moving : moving.filter(item => !edited.has(item.property));
+    for (const { property, value } of preserve) {
+      if (!value || property === 'all' || /\b(?:url|(?:-webkit-)?image-set)\s*\(/i.test(value)) {
+        throw new Error(`${property} cannot be moved safely. Remove or move it in source first.`);
       }
     }
-    if (!destination) return;
-    switch (destination.kind) {
-      case 'inline': return writeStyles(target, styles);
-      case 'css': return writeCssStyles(target, destination.destination, styles);
-      case 'tailwind': {
-        validateStyles(styles);
-        const { ref, variant } = tailwindTarget(target, context.sources, context.tailwindScope);
-        const change = { type: 'style', value: styles, authoringRepresentation: 'tailwind',
-          breakpoint: destination.breakpoint, pseudoState: destination.state, variant } as const;
-        if (!context.sources?.editScopes) return editProperties(target, change, () => {});
-        const edit = { ...ref, change };
-        if (snapshot.stagedMode) return staged.stageMany([{ edit }]);
-        return submit({ type: 'edit', ...edit }, () => {});
+    const preservedValues = preserve.length && (destination.kind === 'tailwind' || destination.kind === 'stylex')
+      ? expandedInlineValues(preserve, new Set(scoped ? [] : properties.flatMap(property =>
+        declarationProperties(camelToKebab(property), styles[property as StyleProperty]!).flatMap(equivalentProperties))))
+      : preserve.map(({ property, value }) => [property, value] as const);
+    const baseValues = Object.fromEntries(preservedValues.map(([property, value]) => [kebabToCamel(property), value]));
+    const values: Record<string, string> = scoped ? styles : { ...baseValues, ...styles };
+    const edits: StagedEdit[] = moving.length ? [removeInline(ref, moving.map(item => item.key))] : [];
+
+    if (requiresDedicated && (destination.kind === 'tailwind' || destination.kind === 'stylex')) {
+      assertMigrationCascade(context, destination, Object.keys(values));
+      if (scoped && preserve.length) {
+        assertMigrationCascade(context, destination.kind === 'tailwind' ? { kind: 'tailwind' } : { ...destination, condition: {} },
+          Object.keys(baseValues), { baseScope: true });
       }
-      case 'stylex':
-        validateStyles(styles);
-        return editProperties(target, { type: 'stylex', variable: destination.source.variable,
-          key: destination.source.key, styles, condition: destination.condition }, () => {});
     }
+    if (destination.kind === 'tailwind') {
+      const tailwind = target ? tailwindTarget(target, context.sources, context.tailwindScope) : { ref, variant: undefined };
+      const write = (value: Record<string, string>, breakpoint?: string, pseudoState?: StyleState) =>
+        edits.push({ ...tailwind.ref, change: { type: 'style', value, authoringRepresentation: 'tailwind',
+          breakpoint, pseudoState, variant: tailwind.variant } });
+      if (scoped && preserve.length) write(baseValues);
+      write(values, destination.breakpoint, destination.state);
+    } else if (destination.kind === 'stylex') {
+      const { variable, key } = destination.source;
+      if (scoped && preserve.length) edits.push({ ...ref, change: { type: 'stylex', variable, key, styles: baseValues, condition: {} } });
+      edits.push({ ...ref, change: { type: 'stylex', variable, key, styles: values, condition: destination.condition } });
+    } else {
+      if (requiresDedicated && destination.kind === 'css') {
+        // Updating the important declaration itself preserves its existing priority.
+        assertMigrationCascade(context, destination, Object.keys(values), { replaceImportant: !restoreFlow });
+      }
+      const source = destination.kind === 'css' ? destination.destination.source : await stylesheetSource(destination.file);
+      if (destination.kind === 'new-rule') {
+        destination = reservedNewRule(ref, destination, source.file, created, source.classNames);
+        if (requiresDedicated) assertMigrationCascade(context, destination, Object.keys(values), ruleInsertion(context, source, destination));
+      }
+      let createBase = destination.kind === 'new-rule';
+      if (destination.kind === 'new-rule' && created) {
+        const key = (rule: NewRule) => JSON.stringify([source.file, rule.selector, rule.media ?? null]);
+        createBase = !created.has(key(destination));
+        created.set(key(destination), destination);
+      }
+      const rule = destination.kind === 'css' ? destination.destination.rule : { selector: destination.selector, media: destination.media ?? null };
+      if (destination.kind === 'new-rule') {
+        const attachment = { ...ref, ...(snapshot.stagedMode && { newRuleFile: source.file }) };
+        if (destination.module) edits.push({ ...attachment, change: { type: 'append-module-class', value: destination.module } });
+        else if (destination.className) edits.push({ ...attachment, change: { type: 'append-class', value: destination.className } });
+      }
+      const write = (targetSource: InspectorSource, selector: string, media: string | null,
+        declarations: Record<string, string>, create: boolean, baseOf?: { selector: string; media: string | null },
+        priorities?: string[]) => {
+        for (const [index, [property, value]] of Object.entries(declarations).entries()) {
+          const name = camelToKebab(property);
+          edits.push(cssEdit(targetSource, selector, media, name, value, {
+            ...(create && index === 0 && (media !== null ? { createScoped: true } : { createBase: true, ...(baseOf && { baseOf }) })),
+            ...(priorities?.includes(name) && { important: true }),
+            ...(requiresDedicated && !targetSource.important?.includes(name) && !priorities?.includes(name) && { moveToEnd: true }),
+          }));
+        }
+      };
+      if (scoped && preserve.length) {
+        const selector = baseSelector(rule.selector);
+        let base = context.rules.find(candidate => candidate.rule.selector === selector && candidate.rule.media === null
+          && canonical(candidate.source.file) === canonical(source.file))?.source;
+        if (!base && !(destination !== original && destination.kind === 'new-rule')) {
+          try {
+            base = (await readCssRule({ file: source.file, selector, media: null })).source;
+          } catch (error) {
+            if (!(error instanceof Error && isGeneratedRuleError(error.message))) throw error;
+          }
+        }
+        if (base && base.digest !== source.digest) throw new Error('The stylesheet changed before saving. Try again.');
+        for (const property of Object.keys(baseValues)) {
+          const reason = base?.readOnly?.[camelToKebab(property)];
+          if (reason) throw new Error(reason);
+        }
+        if (requiresDedicated) {
+          const baseRule = { ...rule, file: source.file, selector, media: null };
+          const placement: NewRule = { kind: 'new-rule', ...baseRule };
+          const css = base && context.rules.find(candidate => candidate.source === base);
+          assertMigrationCascade(context, css ? { kind: 'css', destination: css } : placement,
+            Object.keys(baseValues), { baseScope: true,
+              ...(base ? { file: source.file, offset: base.ruleOffset } : ruleInsertion(context, source, placement)) });
+        }
+        write(base ?? { ...source, important: [] }, selector, null, baseValues, !base,
+          destination.kind === 'css' && !/^\.[a-z_][\w-]*$/i.test(selector)
+            ? { selector: rule.selector, media: rule.media } : undefined);
+      }
+      const priorities = destination !== original && original.kind === 'css' ? original.destination.source.important : undefined;
+      write(source, rule.selector, rule.media, values, createBase, undefined, priorities);
+    }
+    return edits;
+  }
+
+  async function saveStyleEdits(edits: StagedEdit[], applied: Applied = () => {}) {
+    if (!edits.length) return;
+    if (snapshot.stagedMode) staged.stageMany(edits.map(edit => ({ edit })));
+    else await submit({ type: 'batch-edit', edits }, applied);
+  }
+
+  async function writeDestinationStyles(target: Selection, context: DestinationContext, styles: Styles) {
+    const ref = selectedEdit(target);
+    const inline = target.inlineStyle !== undefined || Object.keys(styles).some(context.inlineHas)
+      ? await inspectInline(ref, target.inlineStyle) : [];
+    const edits = await destinationEdits(ref, context, styles, inline, target);
+    if (JSON.stringify(selectedEdit(target)) !== JSON.stringify(ref)) throw new Error('The selected source changed before saving. Try again.');
+    await saveStyleEdits(edits);
+  }
+
+  async function writeAutoStyles(target: Selection, styles: Styles) {
+    const ref = selectedEdit(target);
+    const context = await readAutoStyleContext(ref, target.instanceId, frame?.clientWidth ?? 0, readStyleSources(target));
+    if (JSON.stringify(selectedEdit(target)) !== JSON.stringify(ref)) throw new Error('The selected source changed before saving. Try again.');
+    return writeDestinationStyles(target, context, styles);
+  }
+
+  function reservedNewRule(ref: Pick<StagedEdit, 'file' | 'line' | 'column'>, rule: NewRule, file: string,
+    created?: Map<string, NewRule>, stylesheetNames: string[] = []): NewRule {
+    const proposed = rule.module?.key ?? rule.className;
+    if (!proposed || (!snapshot.hasDraft && !created?.size && !stylesheetNames.length)) return rule;
+    const { own, used } = staged.newRuleNames(ref, file, !!rule.module);
+    for (const name of stylesheetNames) used.add(name);
+    for (const candidate of created?.values() ?? []) {
+      const name = rule.module
+        ? canonical(candidate.file) === file ? candidate.module?.key : undefined
+        : candidate.className;
+      if (name) used.add(name);
+    }
+    const available = [proposed, ...(rule.alternatives ?? [])].find(name => !used.has(name));
+    let name = own ?? available;
+    if (!name) {
+      let n = 2;
+      do { name = proposed + (rule.module ? '' : '-') + n++; } while (used.has(name));
+    }
+    const suffix = rule.selector.slice(proposed.length + 1);
+    return { ...rule, selector: '.' + name + suffix,
+      ...(rule.module ? { module: { ...rule.module, key: name } } : { className: name }) };
+  }
+
+  function newRuleValues(target: Selection, destination: NewRule) {
+    const file = canonical(destination.file);
+    const ref = sourceRef(target.source);
+    const rule = ref ? reservedNewRule(ref, destination, file) : destination;
+    return staged.cssValues(file, rule.selector, rule.media ?? null);
+  }
+
+  function cssHas(destination: CssDestination, property: string) {
+    const values = cssValues(destination);
+    const css = inlineDeclarations(Object.entries(values).flatMap(([name, value]) => value == null ? [] : [name + ':' + value]).join(';'));
+    return equivalentProperties(property).some(name => values[name] != null || inlineOverrides(css, name));
   }
 
   function cssValues(destination: CssDestination) {
@@ -738,40 +948,54 @@ export function createEditorSession(config: EditorConfig, location: Location) {
   async function previewInlineMigration(target: Selection, inline: InspectorSource, destination: InlineMigrationDestination, keys: string[]) {
     const ref = migrationSource(target);
     if (ref.expectedDigest !== inline.digest) throw new Error('The layer changed. Reopen Move inline styles.');
-    const className = destination.kind === 'new' && !destination.selector
-      ? `glide-layer-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}` : undefined;
-    const maxDeclarations = MAX_STAGED_OPERATIONS - (className ? 2 : 1);
+    const requestedSelector = destination.kind === 'existing' ? destination.rule.selector : destination.selector;
+    const file = destination.kind === 'existing' ? destination.rule.file : destination.file;
+    if (destination.kind === 'existing' && destination.rule.media !== null) throw new Error('Choose a base CSS rule.');
+    if (destination.kind === 'new' && requestedSelector && !inline.staticClasses?.includes(requestedSelector.slice(1))) {
+      throw new Error('Choose a class that is statically authored on this layer.');
+    }
+    const context = await readAutoStyleContext(ref, target.instanceId, frame?.clientWidth ?? 0);
+    let existingCss: CssDestination | undefined;
+    let rule: NewRule | undefined;
+    let selector = requestedSelector;
+    let source: InspectorSource | undefined;
+    if (requestedSelector) {
+      const original = destination.kind === 'existing'
+        ? { kind: 'css' as const, destination: await readCssRule(destination.rule) }
+        : { kind: 'new-rule' as const, file, selector: requestedSelector };
+      const planned = dedicatedInlineDestination({
+        ...context, preferred: newRuleKey(file),
+      }, original);
+      if (!planned) throw new Error('Choose an authored stylesheet for this layer’s inline styles.');
+      if (planned.kind === 'new-rule') rule = planned;
+      if (planned.kind === 'css') {
+        existingCss = planned.destination;
+        source = existingCss.source;
+      }
+    } else {
+      const className = `glide-layer-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+      rule = { kind: 'new-rule', file, selector: '.' + className, className };
+    }
+    if (rule) {
+      source = await stylesheetSource(rule.file);
+      rule = reservedNewRule(ref, rule, source.file, undefined, source.classNames);
+      selector = rule.selector;
+    }
+    if (!source || !selector) throw new Error('Choose an authored stylesheet rule.');
+
+    // The migration dialog explicitly targets Base. Responsive rules retain their overrides.
+    if (existingCss) assertMigrationCascade(context, { kind: 'css', destination: existingCss }, keys, { baseScope: true });
+    if (rule) assertMigrationCascade(context, rule, keys, { ...ruleInsertion(context, source, rule), baseScope: true });
+
+    const maxDeclarations = MAX_STAGED_OPERATIONS - (rule?.className || rule?.module ? 2 : 1);
     const chosen = new Set(keys);
     if (!chosen.size || chosen.size > maxDeclarations
       || keys.some(key => !Object.hasOwn(inline.declarations, key))) {
       throw new Error(`Choose 1–${maxDeclarations} current inline declarations.`);
     }
-    let selector: string;
-    let source: InspectorSource | undefined;
-    if (destination.kind === 'existing') {
-      if (destination.rule.media !== null) throw new Error('Choose a base CSS rule.');
-      selector = destination.rule.selector;
-      ({ source } = await readCssRule(destination.rule));
-    } else {
-      selector = destination.selector ?? `.${className}`;
-      if (!className && !inline.staticClasses?.includes(selector.slice(1))) {
-        throw new Error('Choose a class that is statically authored on this layer.');
-      }
-      ({ styles: source } = await readInspector('server', { type: 'inspect-stylesheet', file: destination.file }));
-      if (!source) throw new Error('Glide could not read this stylesheet.');
-    }
-    const rendered = inlineDeclarations(target.inlineStyle);
-    const declarations = Object.entries(inline.declarations).map(([key, raw]) => {
-      const property = camelToKebab(key);
-      const browserValue = rendered?.getPropertyValue(property) ?? '';
-      // JSX numeric lengths may acquire px when React renders the style.
-      const value = CSS.supports(property, raw) ? raw
-        : /^-?[\d.]+$/.test(raw) && /^-?[\d.]+px$/.test(browserValue) && Number(raw) === parseFloat(browserValue)
-          ? browserValue : '';
-      return { key, property, value, affected: declarationProperties(property, value) };
-    });
+    const declarations = authoredInlineDeclarations(inline.declarations, target.inlineStyle);
     const remaining = new Set(declarations.filter(item => !chosen.has(item.key)).flatMap(item => item.affected));
-    const { file, digest, declarations: baseDeclarations, important: priorities } = source;
+    const { declarations: baseDeclarations, important: priorities } = source;
     const important = new Set((priorities ?? []).flatMap(property => declarationProperties(property, baseDeclarations[property])));
     const edits: StagedEdit[] = declarations.filter(item => chosen.has(item.key)).map(({ property, value, affected }, index) => {
       if (!/^(?:-[a-z]+-)?[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(property) || !value || property === 'all'
@@ -784,17 +1008,14 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       if (important.has('all') || affected.some(name => important.has(name))) {
         throw new Error(`An important declaration in the base rule overrides ${property}.`);
       }
-      return {
-        file, expectedDigest: digest, line: 1, column: 1,
-        change: { type: 'css-rule', value: {
-          selector, media: null, property, value, moveToEnd: true,
-          ...(destination.kind === 'new' && index === 0 && { createBase: true }),
-        } },
-      };
+      return cssEdit(source, selector, null, property, value, {
+        moveToEnd: true, ...(rule && index === 0 && { createBase: true }),
+      });
     });
     migrationSource(target);
-    if (className) edits.push({ ...ref, change: { type: 'append-class', value: className } });
-    edits.push({ ...ref, change: { type: 'remove-style', value: [...chosen], removeEmptyAttribute: true } });
+    if (rule?.module) edits.push({ ...ref, change: { type: 'append-module-class', value: rule.module } });
+    else if (rule?.className) edits.push({ ...ref, change: { type: 'append-class', value: rule.className } });
+    edits.push(removeInline(ref, [...chosen]));
     const preview = await previewBatch(edits);
     if (!preview.success) throw new Error(preview.error.replace(/^[A-Z_]+: /, ''));
     return { edits, files: preview.files };
@@ -805,29 +1026,8 @@ export function createEditorSession(config: EditorConfig, location: Location) {
     await submit({ type: 'batch-edit', edits }, () => {});
   }
 
-  async function writeCssStyles(target: Selection, destination: CssDestination, styles: Partial<Record<StyleProperty, string>>) {
-    selectedEdit(target);
-    validateStyles(styles);
-    const { rule: { selector, media }, source } = destination;
-    for (const property of Object.keys(styles)) {
-      const reason = source.readOnly?.[camelToKebab(property)] ?? source.readOnly?.[property];
-      if (reason) throw new Error(reason);
-    }
-    const inline = inlineDeclarations(target.inlineStyle);
-    const blocked = Object.keys(styles).map(camelToKebab).filter(property => inlineOverrides(inline, property, source.important));
-    if (blocked.length) {
-      throw new Error(`Inline styles override ${blocked.join(', ')}. Edit them in This layer (inline), or use Move inline styles to make them responsive.`);
-    }
-    const edits: StagedEdit[] = Object.entries(styles).map(([property, value]) => ({
-      file: source.file, expectedDigest: source.digest, line: 1, column: 1,
-      change: { type: 'css-rule', value: { selector, media, property: camelToKebab(property), value } },
-    }));
-    if (snapshot.stagedMode) staged.stageMany(edits.map(edit => ({ edit })));
-    else await submit({ type: 'batch-edit', edits }, () => {});
-  }
-
   function resetInlineStyle(target: Selection, property: StyleProperty) {
-    return editProperties(target, { type: 'remove-style', value: [property] }, () => {
+    return editProperties(target, { type: 'remove-style', value: [property], removeEmptyAttribute: true }, () => {
       if (snapshot.selection?.instanceId === target.instanceId) {
         sendToPreview({ type: 'glide:refresh-inspector-selection', instanceId: target.instanceId });
       }
@@ -854,25 +1054,45 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         || ids.length !== snapshot.selectedIds.length || ids.some(id => !snapshot.selectedIds.includes(id))) {
       throw new Error('The selection changed before Glide could save. Try again.');
     }
-    const changes = entries.map(({ layer, ref }) => {
-      const expectedDigest = digests.get(canonical(ref.file));
-      const liveLayer = layerPath(snapshot.layers, layer.instanceId)?.at(-1);
-      if (!expectedDigest || !liveLayer || liveSource(layer.id) !== liveSource(liveLayer.id)) {
-        throw new Error('The selected source changed before saving. Try again.');
+    const created = new Map<string, NewRule>();
+    const changes = await Promise.all(entries.map(async ({ layer, ref }) => {
+      const expectedDigest = digests.get(ref.file);
+      if (!expectedDigest) throw new Error('The selected source changed before saving. Try again.');
+      const source = { ...ref, expectedDigest };
+      const inlineStyle = snapshot.selectedStyles[layer.instanceId]?.inlineStyle;
+      try {
+        const [context, inline] = await Promise.all([
+          readAutoStyleContext(source, layer.instanceId, frame?.clientWidth ?? 0),
+          inspectInline(source, inlineStyle),
+        ]);
+        return { layer, ref: source, context, inline };
+      } catch (error) {
+        throw new Error(`Cannot edit ${layer.name}. ${error instanceof Error ? error.message : String(error)}`);
       }
-      const edit: StagedEdit = { ...ref, file: canonical(ref.file), expectedDigest,
-        change: { type: 'style', value: styles, authoringRepresentation: 'inline' } };
-      return { edit, target: { source: liveLayer.id, instanceId: liveLayer.instanceId } };
-    });
-    if (snapshot.stagedMode) {
-      staged.stageMany(changes);
-    } else {
-      await submit({ type: 'batch-edit', edits: changes.map(({ edit }) => edit) }, () => {
-        const selectedStyles = { ...snapshot.selectedStyles };
-        for (const id of ids) selectedStyles[id] = { ...selectedStyles[id], ...styles };
-        update({ selectedStyles });
-      });
+    }));
+    const edits: StagedEdit[] = [];
+    for (const { layer, ref, context, inline } of changes) {
+      try {
+        edits.push(...await destinationEdits(ref, context, styles, inline, undefined, created));
+      } catch (error) {
+        throw new Error(`Cannot edit ${layer.name}. ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
+    if (snapshot.saving || snapshot.interacting || snapshot.connection !== 'ready'
+        || ids.length !== snapshot.selectedIds.length || ids.some(id => !snapshot.selectedIds.includes(id))
+        || changes.some(({ layer, ref }) => {
+          const live = layerPath(snapshot.layers, layer.instanceId)?.at(-1);
+          const current = live && sourceRef(liveSource(live.id));
+          return !current || current.file !== ref.file || current.line !== ref.line || current.column !== ref.column
+            || current.hash !== ref.hash || digests.get(ref.file) !== ref.expectedDigest;
+        })) {
+      throw new Error('The selection changed before Glide could save. Try again.');
+    }
+    await saveStyleEdits(edits, () => {
+      const selectedStyles = { ...snapshot.selectedStyles };
+      for (const id of ids) selectedStyles[id] = { ...selectedStyles[id], ...styles };
+      update({ selectedStyles });
+    });
   }
 
   function batchStyle(instanceId: string, property: StyleProperty) {
@@ -948,7 +1168,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       const layer = paths[0]?.at(-1);
       if (!layer || paths.length !== selectedIds.length) throw new Error('Select an authored layer.');
       if (selectedIds.length === 1 && layer.children.length && !/^(svg|table|select)$/.test(selection.tag)) {
-        if (!selection.styles.display?.includes('flex')) await writeStyles(selection, { display: 'flex', flexDirection: 'column' });
+        if (!selection.styles.display?.includes('flex')) await writeAutoStyles(selection, { display: 'flex', flexDirection: 'column' });
         return;
       }
       const parent = paths[0]?.at(-2);
@@ -964,7 +1184,14 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         throw new Error('Repeated layers share source code. Select their container to add auto layout.');
       }
       const anchor = selection.source;
-      await mutate(selection, { type: 'auto-layout', sources, direction: 'column' }, remaps => {
+      const parentRef = sourceRef(liveSource(parent.id));
+      const selected = selectedEdit(selection);
+      if (!parentRef || parentRef.file !== selected.file) throw new Error('Choose an authored parent for auto layout.');
+      const styleTarget = await structureStyleTarget({ ...parentRef, expectedDigest: selected.expectedDigest }, parent.instanceId);
+      if (JSON.stringify(selectedEdit(selection)) !== JSON.stringify(selected)
+          || selectedIds.length !== snapshot.selectedIds.length
+          || selectedIds.some((id, index) => id !== snapshot.selectedIds[index])) throw new Error('The selection changed before saving. Try again.');
+      await mutate(selection, { type: 'auto-layout', sources, direction: 'column', styleTarget }, remaps => {
         selectAfterRender = { source: mapping.remap(anchor, remaps), parent: true };
       });
     } catch (error) {
@@ -1064,10 +1291,27 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         throw new Error('These layers need distinct source elements in the same file.');
       }
       const selected = snapshot.selection;
-      const restoreFlowHere = () => selected && selected.instanceId === move.id && flow &&
-        (flow.position || flow.translate) ? writeStyles(selected, {
+      const restoreFlowEdits = async (): Promise<StagedEdit[]> => {
+        if (!selected || selected.instanceId !== move.id || (!flow?.position && !flow?.translate)) return [];
+        const ref = selectedEdit(selected);
+        const inline = selected.inlineStyle !== undefined ? await inspectInline(ref, selected.inlineStyle) : [];
+        const offsets: Styles = {
           ...(flow.position && { position: 'static' }), ...(flow.translate && { translate: 'none' }),
-        }) : undefined;
+        };
+        const removed = inline.filter(item => Object.hasOwn(offsets, item.property));
+        const auto = await readAutoStyleContext(ref, selected.instanceId, frame?.clientWidth ?? 0, readStyleSources(selected));
+        const context = { ...auto, tailwindScope: 'element' };
+        const removalsOnly = removed.filter(({ property }) => {
+          const offset = property as 'position' | 'translate';
+          return !hasAuthoredFlowOffset(auto, offset, offsets[offset]!);
+        });
+        for (const item of removalsOnly) delete offsets[item.property as StyleProperty];
+        const edits = removalsOnly.length ? [removeInline(ref, removalsOnly.map(item => item.key))] : [];
+        edits.push(...await destinationEdits(ref, context, offsets, inline, selected, undefined, true));
+        if (JSON.stringify(selectedEdit(selected)) !== JSON.stringify(ref)) throw new Error('The selected source changed before saving. Try again.');
+        return edits;
+      };
+      const restoreFlowHere = async () => saveStyleEdits(await restoreFlowEdits());
       let change;
       if (reorder) {
         const originalIndex = peers.indexOf(sourceLayer);
@@ -1082,7 +1326,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
         change = { type: 'reparent', parentId: authoredParent,
           ...(sibling && { siblingId: sibling, position }) };
       }
-      await submit({ type: 'edit', ...ref, expectedDigest, change: { ...change, flow } }, remaps => {
+      const styleEdits = await restoreFlowEdits();
+      const structuralEdit = { ...ref, expectedDigest, change: { ...change, ...(styleEdits.length ? {} : { flow }) } };
+      await submit({ type: 'batch-edit', edits: [...styleEdits, structuralEdit] }, remaps => {
         restoreIndex = undefined;
         selectAfterRender = { source: mapping.remap(move.source, remaps), parent: false };
       });
@@ -1272,8 +1518,12 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       const dx = draw ? end.x - start.x : 0;
       const dy = draw ? end.y - start.y : 0;
       const flow = display === 'flex' || display === 'inline-flex';
+      const parent = findLayers(snapshot.layers, source, true)[0];
+      const styleTarget = await structureStyleTarget({ ...ref, expectedDigest }, parent.instanceId);
+      if (!isCurrent()) return;
+      if (expectedDigest !== digests.get(ref.file) || !ownSource()) throw new Error('The source changed. Try drawing again.');
       const change = {
-        type: 'insert', elementType: tool,
+        type: 'insert', elementType: tool, styleTarget,
         ...(draw && { width: Math.max(1, Math.round(Math.abs(dx))), height: Math.max(1, Math.round(Math.abs(dy))) }),
         ...(!flow && { x: Math.round(hit.x + Math.min(0, dx)), y: Math.round(hit.y + Math.min(0, dy)) }),
         // The same point inside the container, used when the writer can make it the containing block.
@@ -1400,9 +1650,9 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       canvasDragListeners.add(listener);
       return () => { canvasDragListeners.delete(listener); };
     },
-    writeStyles,
+    writeAutoStyles,
     writeText,
-    styleRules, readStyleSources, readAuthoredCssRules, writeDestinationStyles, stagedStylexValues, stagedTailwindValues, readInlineStyles, inlineValues, readCssRule, cssValues, writeCssStyles, resetInlineStyle,
+    styleRules, readStyleSources, readAuthoredCssRules, writeDestinationStyles, stagedStylexValues, stagedTailwindValues, readInlineStyles, inlineValues, readCssRule, cssValues, cssHas, newRuleValues, resetInlineStyle,
     previewInlineMigration, applyInlineMigration,
     writeSelectedStyles, batchStyle,
     sourceDigest(file: string) { return digests.get(canonical(file)); },
@@ -1455,7 +1705,7 @@ export function createEditorSession(config: EditorConfig, location: Location) {
       else sendToPreview({ type: 'glide:hover-element-exit' });
     },
     write(target: Selection, property: StyleProperty, value: string) {
-      return writeStyles(target, { [property]: value });
+      return writeAutoStyles(target, { [property]: value });
     },
   };
 }

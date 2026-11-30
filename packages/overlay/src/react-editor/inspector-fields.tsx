@@ -42,7 +42,7 @@ export function useStyleAction({ editor, selection, property, styleAccess }: Fie
         const cssValue = styles[property];
         if (cssValue !== undefined) showPendingValue(cssValue);
         if (styleAccess?.writeMany) await styleAccess.writeMany(styles);
-        else if (!styleAccess) await editor.writeStyles(selection, styles);
+        else if (!styleAccess) await editor.writeAutoStyles(selection, styles);
         else if (cssValue !== undefined && Object.keys(styles).length === 1) await styleAccess.write(property, cssValue);
         else throw new Error('This style source cannot save multiple values together.');
       }

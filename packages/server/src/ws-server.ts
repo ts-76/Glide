@@ -9,7 +9,7 @@ import { getEditorHTML } from '@srivarsank/overlay';
 import { buildComponentTree, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, buildBridgeScript, MAX_STAGED_OPERATIONS } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar from 'chokidar';
-import { parseJSXElements, listWorkspaceObjects } from '@srivarsank/ast-writer';
+import { parseJSXElements } from '@srivarsank/ast-writer';
 import { createAnnotationRoutes } from './annotation-routes.js';
 import { AnnotationStore } from './annotation-store.js';
 import { HistoryStore } from './history-manager.js';
@@ -513,7 +513,7 @@ export class GlideServer {
                     type: 'tree',
                     file: filePath,
                     tree,
-                    workspaceObjects: listWorkspaceObjects(code, filePath),
+                    workspaceObjects: this.mutations.workspaceObjects(code, filePath),
                     digest: contentDigest(code),
                     generation: this.fileGenerations.get(normPath) || 0
                   });
@@ -617,7 +617,7 @@ export class GlideServer {
                     file,
                     requestedFile,
                     tree,
-                    workspaceObjects: /\.[jt]sx?$/.test(file) ? listWorkspaceObjects(code, file) : [],
+                    workspaceObjects: /\.[jt]sx?$/.test(file) ? this.mutations.workspaceObjects(code, file) : [],
                     digest: contentDigest(code),
                     generation: this.fileGenerations.get(normPath) || 0
                   }));

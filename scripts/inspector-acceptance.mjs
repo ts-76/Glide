@@ -10,11 +10,13 @@ import { glideSourceStamping } from '../dist/vite-plugin.js';
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'glide-inspector-')));
 const filename = join(root, 'App.tsx');
-const original = `function h(tag, attrs, ...children) {
+const stylesheet = join(root, 'fixture.css');
+const original = `import './fixture.css';
+function h(tag, attrs, ...children) {
   const element = document.createElement(tag);
   for (const [name, value] of Object.entries(attrs || {})) {
     if (name === 'style') Object.assign(element.style, value);
-    else element.setAttribute(name, value);
+    else element.setAttribute(name === 'className' ? 'class' : name, value);
   }
   element.append(...children);
   return element;
@@ -37,6 +39,7 @@ async function reservePort() {
 try {
   await writeFile(join(root, 'index.html'), '<!doctype html><html><head></head><body><script type="module" src="/App.tsx"></script></body></html>');
   await writeFile(filename, original);
+  await writeFile(stylesheet, '/* Acceptance fixture */\n');
   vite = await createViteServer({
     root, configFile: false, esbuild: { jsxFactory: 'h' },
     plugins: [glideSourceStamping({ editor: false })],
@@ -64,10 +67,11 @@ try {
   const width = page.getByRole('textbox', { name: 'Width', exact: true });
   await width.fill('240');
   await width.press('Enter');
-  await frame.locator('h1[style*="width: 240px"][style*="height: 120px"]').waitFor();
-  const resized = await readFile(filename, 'utf8');
-  assert.match(resized, /width:\s*['"]240px['"]/);
-  assert.match(resized, /height:\s*['"]120px['"]/);
+  await heading.and(frame.locator('h1[class]:not([style*="width"]):not([style*="height"])')).waitFor();
+  assert.deepEqual(await heading.evaluate(el => [getComputedStyle(el).width, getComputedStyle(el).height]), ['240px', '120px']);
+  const resized = await readFile(stylesheet, 'utf8');
+  assert.match(resized, /width:\s*240px/);
+  assert.match(resized, /height:\s*120px/);
   await undo.click();
   await frame.locator('h1[style*="width: 160px"][style*="height: 80px"]').waitFor();
   assert.equal(await readFile(filename, 'utf8'), original);
@@ -85,10 +89,11 @@ try {
   const middleCenter = alignment.getByRole('button', { name: 'Middle center', exact: true });
   assert.equal(await middleCenter.evaluate(button => button === document.activeElement), true);
   await middleCenter.press('Enter');
-  await frame.locator('h1[style*="justify-content: center"][style*="align-items: center"]').waitFor();
-  const aligned = await readFile(filename, 'utf8');
-  assert.match(aligned, /justifyContent:\s*['"]center['"]/);
-  assert.match(aligned, /alignItems:\s*['"]center['"]/);
+  await heading.and(frame.locator('h1[class]:not([style*="justify-content"]):not([style*="align-items"])')).waitFor();
+  assert.deepEqual(await heading.evaluate(el => [getComputedStyle(el).justifyContent, getComputedStyle(el).alignItems]), ['center', 'center']);
+  const aligned = await readFile(stylesheet, 'utf8');
+  assert.match(aligned, /justify-content:\s*center/);
+  assert.match(aligned, /align-items:\s*center/);
   await undo.click();
   await frame.locator('h1[style*="justify-content: start"][style*="align-items: start"]').waitFor();
   assert.equal(await readFile(filename, 'utf8'), original);

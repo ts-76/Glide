@@ -1,5 +1,6 @@
 import postcss, { type AtRule, type Declaration, type Root, type Rule } from 'postcss';
 import * as scss from 'postcss-scss';
+import { baseStyleSelector, styleStates } from '@srivarsank/core';
 
 export const editableStylesheet = /\.(?:css|scss)$/i;
 const sassIndentation = /\.sass$/i;
@@ -132,6 +133,18 @@ export function listCssModuleRules(source: string, selector: string, file: strin
       ? [{ media: entries[0].media }] : []);
 }
 
+/** Compounds authored by Glide can be mapped back from the compiled module classes. */
+export function listModuleCompoundSelectors(source: string, file: string, classes: string[]): string[] {
+  const output = new Set<string>();
+  const names = new Set(classes);
+  parseStylesheet(source, file).walkRules(rule => {
+    const selector = rule.selector.trim();
+    if (/^((?:\.[a-z_][\w-]*){2,})(?::[\w-]+)?$/i.test(selector)
+      && baseStyleSelector(selector).slice(1).split('.').every(name => names.has(name))) output.add(selector);
+  });
+  return [...output];
+}
+
 /**
  * Add a declaration after the rule's own declarations. Sass deprecates declarations after nested rules,
  * so in a rule with nested blocks the new one goes before the first of them.
@@ -202,6 +215,17 @@ function sassFunctions(root: Root, file: string): Set<string> | undefined {
   return names;
 }
 
+export function workspaceClassDeclarations(root: Root, selector: string, file: string) {
+  const declarations = new Map<string, Declaration>();
+  for (const { media, container, readOnly } of collectRules(root, selector, file).matches) {
+    if (media !== null || readOnly) continue;
+    for (const node of container.nodes ?? []) {
+      if (node.type === 'decl' && (!declarations.get(node.prop)?.important || node.important)) declarations.set(node.prop, node);
+    }
+  }
+  return [...declarations.values()];
+}
+
 export function inspectCssRule(source: string, target: CssRuleTarget, file = 'style.css') {
   const root = parseStylesheet(source, file);
   const rule = findRule(root, target, file);
@@ -221,11 +245,22 @@ export function inspectCssRule(source: string, target: CssRuleTarget, file = 'st
     if (node.important) important.add(property);
   }
   return {
+    ruleOffset: rule.source?.start?.offset,
     declarations: Object.fromEntries([...declarations].filter(([property]) => !ambiguous.has(property))),
-    important: [...important].filter(property => !ambiguous.has(property)),
+    important: [...important],
     ...(Object.keys(readOnly).length && {
       readOnly: Object.fromEntries(Object.entries(readOnly).filter(([property]) => !ambiguous.has(property))),
     }),
+  };
+}
+
+/** Top-level insertion positions used by createRule. */
+export function stylesheetInsertionOffsets(root: Root) {
+  const media = root.nodes.filter(node => node.type === 'atrule' && node.name.toLowerCase() === 'media');
+  return {
+    base: media[0]?.source?.start?.offset ?? Number.MAX_SAFE_INTEGER,
+    media: media.flatMap(node => node.type === 'atrule' && node.source?.end?.offset !== undefined
+      ? [{ condition: node.params, offset: node.source.end.offset }] : []),
   };
 }
 
@@ -244,17 +279,76 @@ function checkDeclarationValue(property: string, value: unknown): asserts value 
   }
 }
 
-function createBaseRule(root: Root, target: CssRuleTarget): Rule {
-  if (target.media !== null || !/^\.[a-zA-Z_][\w-]*$/.test(target.selector) || target.selector.length > 128) {
-    throw new Error('INVALID_TARGET: A new base rule requires a simple class selector.');
+const newSelector = new RegExp(`^((?:\\.[a-zA-Z_][\\w-]*)+)(?::(?:${styleStates.join('|')}))?$`);
+
+export function isTailwindEntry(root: Root): boolean {
+  return root.nodes.some(node => node.type === 'atrule' && (node.name === 'tailwind'
+    || (node.name === 'import' && /^(['"])tailwindcss(?:[\/'"])/.test(node.params))));
+}
+
+export function stylesheetClassNames(root: Root, file: string): Set<string> {
+  const names = new Set<string>();
+  const nested = /\.scss$/i.test(file);
+  const classSelector = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\[(?:[^\]\\]|\\[\s\S])*\]|\\[\s\S]|\.((?:[\w\u0080-\uFFFF-]|\\(?:[a-f\d]{1,6}\s?|[^\r\n\f]))+)/gi;
+  root.walkRules(rule => {
+    let selectors = postcss.list.comma(rule.selector);
+    if (nested && rule.selector.includes('&')) {
+      const ancestors: string[] = [];
+      for (let parent = rule.parent; parent?.type && parent.type !== 'root'; parent = parent.parent) {
+        if (parent.type === 'rule') ancestors.unshift(parent.selector);
+      }
+      try { selectors = [...ancestors, rule.selector].reduce(nestedSelectors, [] as string[]); }
+      catch { /* Keep authored tokens when the expanded list is too large. */ }
+    }
+    for (const selector of selectors) {
+      for (const [, name] of selector.matchAll(classSelector)) {
+        if (name) names.add(name.replace(/\\(?:([a-f\d]{1,6})\s?|([\s\S]))/gi,
+          (_, hex: string | undefined, escaped: string) => hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : escaped));
+      }
+    }
+  });
+  return names;
+}
+
+function createRule(root: Root, target: CssRuleTarget, file: string, baseOf?: CssRuleTarget): Rule {
+  const selector = typeof target.selector === 'string' && newSelector.exec(target.selector);
+  const derived = baseOf && typeof baseOf.selector === 'string' && baseOf.selector.length <= 4096
+    && (baseOf.media !== null || baseOf.selector !== target.selector) && baseStyleSelector(baseOf.selector) === target.selector;
+  if (derived) findRule(root, baseOf, file);
+  if ((!derived && (!selector || target.selector.length > 256)) || (target.media !== null && !selector)) {
+    throw new Error('INVALID_TARGET: A new rule requires a simple class selector or a supported class state.');
   }
-  if (root.nodes.some(node => node.type === 'rule' && node.selector.trim() === target.selector)) {
+  if (target.media !== null && typeof target.media !== 'string') throw new Error('INVALID_TARGET: Choose a valid media scope.');
+  if (collectRules(root, target.selector, file).matches.some(match => mediaScope(match.media) === mediaScope(target.media))
+    || (target.media === null && root.nodes.some(node => node.type === 'rule' && node.selector.trim() === target.selector))) {
     throw new Error('INVALID_TARGET: A base rule for this selector already exists. Select that rule.');
   }
   const rule = postcss.rule({ selector: target.selector });
+  if (target.media !== null) {
+    if (typeof target.media !== 'string' || target.media.length > 4096
+      || !target.media.trim() || /[{};\\]/.test(target.media)) {
+      throw new Error('INVALID_TARGET: Choose a valid media scope.');
+    }
+    const params = target.media.replace(/^@media\s*/i, '').trim();
+    const media = root.nodes.filter(node => node.type === 'atrule' && node.name.toLowerCase() === 'media'
+      && mediaScope(node.params) === mediaScope(params)).at(-1);
+    if (media?.type === 'atrule') media.append(rule);
+    else {
+      const scope = postcss.atRule({ name: 'media', params, nodes: [rule] });
+      // Validate serialization before attaching an at-rule built from a protocol string.
+      const parsed = postcss.parse(scope.toString());
+      if (parsed.nodes.length !== 1 || parsed.first?.type !== 'atrule' || parsed.first.params !== params
+        || parsed.first.nodes?.length !== 1) throw new Error('INVALID_TARGET: Choose a valid media scope.');
+      root.append(scope);
+    }
+    return rule;
+  }
+  const base = selector && target.selector !== selector[1] && root.nodes.find(node =>
+    node.type === 'rule' && node.selector.trim() === selector[1]);
   // Keep responsive declarations later in the stylesheet.
   const firstMedia = root.nodes.find(node => node.type === 'atrule' && node.name.toLowerCase() === 'media');
-  if (firstMedia) root.insertBefore(firstMedia, rule);
+  if (base) root.insertAfter(base, rule);
+  else if (firstMedia) root.insertBefore(firstMedia, rule);
   else root.append(rule);
   return rule;
 }
@@ -262,27 +356,24 @@ function createBaseRule(root: Root, target: CssRuleTarget): Rule {
 export function transformCssRules(source: string, changes: unknown[], file = 'style.css'): string {
   const root = parseStylesheet(source, file);
   const functions = sassFunctions(root, file);
-  const tailwind = root.nodes.some(node => node.type === 'atrule' && (node.name === 'tailwind'
-    || (node.name === 'import' && /^(['"])tailwindcss(?:[\/'"])/.test(node.params))));
+  const tailwind = isTailwindEntry(root);
   for (const value of changes) {
-    const change = value as CssRuleTarget & { property?: unknown; value?: unknown; moveToEnd?: unknown; createBase?: unknown };
+    const change = value as CssRuleTarget & { property?: unknown; value?: unknown; moveToEnd?: unknown; important?: unknown; createBase?: unknown; createScoped?: unknown; baseOf?: CssRuleTarget };
     const property = change?.property;
     if (typeof property !== 'string' || !cssProperty.test(property) || property.length > 128) {
       throw new Error('INVALID_VALUE: A kebab-case CSS property is required.');
     }
-    if (change.createBase === true && change.value === null) {
+    const create = change.createBase === true || change.createScoped === true;
+    if (create && (change.media === null ? change.createScoped === true : change.createBase === true)) {
+      throw new Error('INVALID_TARGET: Choose whether to create a base or media rule.');
+    }
+    if (create && change.value === null) {
       throw new Error('INVALID_VALUE: Add a declaration to create a base rule.');
     }
-    if (change.createBase === true && (tailwind || /^\.x[a-z0-9]{5,}$/i.test(change.selector))) {
+    if (create && (tailwind || /(?:^|\.)x[a-z0-9]{5,}(?=[.:]|$)/i.test(change.selector))) {
       throw new Error('GENERATED_RULE: A generated CSS selector cannot become an authored rule.');
     }
-    if (change.createBase === true && (functions || /\.module\.css$/i.test(file))) {
-      throw new Error('UNSUPPORTED_OPERATION: Select an existing CSS Modules or SCSS rule.');
-    }
-    const rule = change.createBase === true ? createBaseRule(root, change) : findRule(root, change, file);
-    if (change.moveToEnd === true && change.media !== null) {
-      throw new Error('INVALID_TARGET: Choose a base CSS rule for moved declarations.');
-    }
+    const rule = create ? createRule(root, change, file, change.baseOf) : findRule(root, change, file);
     const declarations = (rule.nodes ?? []).filter((node): node is Declaration =>
       node.type === 'decl' && node.prop.toLowerCase() === property);
     if (declarations.length > 1) throw new Error('AMBIGUOUS_TARGET: The rule declares that property more than once.');
@@ -299,14 +390,15 @@ export function transformCssRules(source: string, changes: unknown[], file = 'st
       if (declaration) {
         if (change.moveToEnd === true) {
           if (declaration.important) {
-            throw new Error('UNSUPPORTED_OPERATION: Choose a base CSS rule without an important declaration for this property.');
+            throw new Error('UNSUPPORTED_OPERATION: Choose a CSS rule without an important declaration for this property.');
           }
           // Moved declarations retain their order relative to any base shorthand.
           declaration.remove();
           rule.append(declaration);
         }
         declaration.value = value;
-      } else appendDeclaration(rule, postcss.decl({ prop: property, value }));
+        if (change.important === true) declaration.important = true;
+      } else appendDeclaration(rule, postcss.decl({ prop: property, value, important: change.important === true }));
     }
   }
   const code = functions ? root.toString(scss.stringify) : root.toString();
