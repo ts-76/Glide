@@ -152,3 +152,9 @@ test-site/
 .glide-annotations.json*
 .glide-annotation-subscriptions.json*
 .harness/dev/*/notes/
+
+# Local work logs, design-check settings and probe scripts
+.harness/
+.impeccable/
+scripts/.explore.mjs
+scripts/.sample-probe.mjs
